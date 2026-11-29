@@ -645,6 +645,125 @@ th {
   }
 }
 
+.workspace--explorer {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.explorer {
+  display: grid;
+  gap: 1rem;
+}
+
+.explorer-card {
+  min-width: 0;
+  padding: clamp(1rem, 2.8vw, 1.6rem);
+  border: 1px solid #d9e2ed;
+  border-radius: 0.85rem;
+  background: #fff;
+}
+
+.explorer-search {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.explorer-search .form-grid {
+  grid-template-columns: minmax(0, 38rem) auto;
+  align-items: end;
+  justify-content: start;
+}
+
+.explorer-card-header,
+.explorer-hash,
+.explorer-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.explorer-table-wrap {
+  margin-top: 0.9rem;
+  overflow-x: auto;
+}
+
+.explorer-table {
+  width: 100%;
+  min-width: 43rem;
+}
+
+.explorer-table :where(time, small) {
+  display: block;
+  color: #4d637a;
+  font-size: 0.8rem;
+}
+
+.explorer-table .explorer-addresses {
+  white-space: nowrap;
+}
+
+@media (max-width: 44rem) {
+  .explorer-table {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .explorer-table :where(th, td):nth-child(4) {
+    display: none;
+  }
+
+  .explorer-table :where(th, td) {
+    padding-inline: 0.25rem;
+  }
+
+  .explorer-table code {
+    overflow-wrap: anywhere;
+  }
+}
+
+.explorer-pagination {
+  justify-content: flex-end;
+  margin-top: 1rem;
+  font-size: 0.88rem;
+}
+
+.explorer-card > .tx-detail {
+  margin-top: 0.8rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.explorer-hash code,
+.explorer-detail-pairs dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.explorer-detail-pairs {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  padding-block: 0.75rem;
+}
+
+.explorer-events {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0;
+  list-style: none;
+}
+
+.tx-detail summary {
+  color: #234663;
+  cursor: pointer;
+}
+
+.status[data-status="成功"] {
+  border-color: #bedece;
+  color: #125849;
+  background: #ebf8f2;
+}
+
 .audit-violation {
   background: #fff0ed;
 }
