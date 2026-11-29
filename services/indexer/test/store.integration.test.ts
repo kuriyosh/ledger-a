@@ -17,6 +17,7 @@ import {
 } from "../src/db/schema.ts";
 import { IndexerStore } from "../src/db/store.ts";
 import { decoder } from "../src/decode.ts";
+import { chainQuery } from "../src/query.ts";
 import type { ChainBlock } from "../src/rpc.ts";
 
 const databaseUrl = process.env.TEST_INDEXER_DATABASE_URL;
@@ -196,6 +197,38 @@ test.skipIf(!databaseUrl)(
       expect(
         changes.find((row) => row.blockNumber === 1n)?.travelRuleRef,
       ).toEqual(Buffer.from(refId.slice(2), "hex"));
+
+      const attributes = block(
+        2n,
+        `0x${"c".repeat(64)}` as Hex,
+        secondHash,
+        [],
+      );
+      attributes.transactions = attributes.transactions.map((transaction) => ({
+        ...transaction,
+        type: 126,
+        from: "0xdeaddeaddeaddeaddeaddeaddeaddeaddead0001",
+        to: "0x4200000000000000000000000000000000000015",
+      }));
+      await expect(
+        derived.append(await derived.tip(), attributes),
+      ).resolves.toBe(true);
+      const query = chainQuery(database.db, decoder(contracts));
+      const unfiltered = await query.transactions({ limit: 1 });
+      expect(unfiltered.transactions).toMatchObject([
+        { kind: "L1_ATTRIBUTES" },
+      ]);
+      const recent = await query.transactions({
+        limit: 1,
+        includeL1Attributes: false,
+      });
+      expect(recent.transactions).toMatchObject([{ blockNumber: "1" }]);
+      expect(recent.nextBefore).toBe("1:0");
+      expect(
+        (await query.transactions({ limit: 10, block: 0n, address: sender }))
+          .transactions,
+      ).toMatchObject([{ blockNumber: "0" }]);
+
       const last = await store.tip();
       if (!last) throw new Error("Expected an indexed block");
       const wrong = { number: 0n, hash: zeroHash };

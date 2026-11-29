@@ -100,7 +100,15 @@ export function indexerRoutes(
     c.json(
       await chain.transactions(
         parse(
-          page.extend({ address: address.optional(), kind: txKind.optional() }),
+          page.extend({
+            address: address.optional(),
+            block: height.optional(),
+            kind: txKind.optional(),
+            includeL1Attributes: z
+              .enum(["true", "false"])
+              .transform((value) => value === "true")
+              .optional(),
+          }),
           c.req.query(),
         ),
       ),

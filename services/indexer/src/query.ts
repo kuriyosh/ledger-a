@@ -7,6 +7,7 @@ import {
   exists,
   lt,
   lte,
+  ne,
   or,
   type SQL,
   sql,
@@ -211,7 +212,14 @@ export function chainQuery(
         return { blocks: page.items, nextBefore: page.nextBefore };
       });
     },
-    transactions(input: Page & { address?: Address; kind?: string }) {
+    transactions(
+      input: Page & {
+        address?: Address;
+        block?: bigint;
+        kind?: string;
+        includeL1Attributes?: boolean;
+      },
+    ) {
       return snapshot(async (reader, state) => {
         let address: SQL | undefined;
         if (input.address) {
@@ -242,11 +250,17 @@ export function chainQuery(
           .where(
             and(
               address,
+              input.block === undefined
+                ? undefined
+                : eq(transactions.blockNumber, input.block),
               lte(
                 transactions.blockNumber,
                 state.derivedBlock ?? state.startBlock - 1n,
               ),
               input.kind ? eq(transactions.kind, input.kind) : undefined,
+              input.includeL1Attributes === false
+                ? ne(transactions.kind, "L1_ATTRIBUTES")
+                : undefined,
               beforePosition(
                 input.before,
                 transactions.blockNumber,

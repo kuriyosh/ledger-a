@@ -178,7 +178,7 @@ DB の作り直し。
 |---|---|
 | `/v1/status` | 取り込み済みブロック、確定段階ごとのブロック番号、規則の有効フラグ、Registry のバージョン |
 | `/v1/blocks?limit=&before=` | ブロックの一覧 |
-| `/v1/txs?limit=&before=&address=&kind=` | 取引の一覧 |
+| `/v1/txs?limit=&before=&address=&block=&kind=&includeL1Attributes=` | 取引の一覧。 `block` は L2 ブロック番号。`includeL1Attributes=false` で L1 属性取引を除外する |
 | `/v1/txs/:hash` | 取引の詳細 |
 | `/v1/registry/accounts?vaspId=&status=&registeredFromBlock=&limit=&after=` | アカウントの現在の状態の一覧。`registeredFromBlock` を指定すると、そのブロック以降に登録されたアカウントだけを返す |
 | `/v1/registry/accounts/:address?limit=&before=` | 現在の状態と変更履歴 |
