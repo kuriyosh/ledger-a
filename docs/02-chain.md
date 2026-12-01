@@ -245,6 +245,8 @@ PostExec 種別の取引は、ビルダーが合成するシステム取引と�
 | EIP-7702 取引（種別 4） | 同上 |
 | Deposit 取引（種別 0x7E） | ブロックに入る。失敗 Deposit になる。状態変更は巻き戻る。nonce は 1 増える。mint された ETH は残る。レシートは失敗 |
 
+![KYC で拒否された通常の L2 取引と L1 Deposit の扱い](figures/l2-kyc-rejections.drawio.svg)
+
 検査しないもの。
 
 - 取引の宛先（`to`）。
@@ -513,6 +515,8 @@ DevNet 上の確認は検証ノード（10 節）と E2E（[10-dev-ops.md](10-de
 設定は `chain/compose/docker-compose.ha.yml` にある。
 
 ### 11.1 構成
+
+![3 組の op-conductor が Raft でリーダーを選ぶ。Gateway と op-batcher はリーダーに接続する。](figures/ha-topology.drawio.svg)
 
 | 組 | サービス |
 |---|---|

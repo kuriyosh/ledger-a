@@ -3,6 +3,8 @@
 OP Stack を使った金融向け Ethereum L2 の DevNet。KYC 済みの顧客アドレスと、許可された運営アカウントが取引できる。
 デモでは、トークンの送金と交換、KYC による取引制限、受付順の監査、Sequencer の切替を確認できる。
 
+![デモの 7 場面。口座開設、交換、送金、規則の検査、遮断、監査、Sequencer の切替](docs/figures/demo-scenes.drawio.svg)
+
 ## セットアップ
 
 mise 2026.7.10 以降、Docker Compose 2.24.4 以降、Docker Buildx、Git を用意する。リポジトリのルートで実行する。Windows では WSL2 を使う。手順は [開発と運用](docs/10-dev-ops.md#11-windowswsl2) を参照する。

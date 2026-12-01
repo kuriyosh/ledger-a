@@ -46,27 +46,7 @@
 | 3 | VASP A | 「入金（デモ）」で 2,000,000 tJPY を反映する | 「発行」の取引が出る |
 | 4 | ユーザー A | ホームに残高が出る | - |
 
-```mermaid
-sequenceDiagram
-  participant U as 佐藤（ユーザー画面）
-  participant VA as vasp-a
-  participant GW as gateway
-  participant L2 as L2
-  participant DT as demo-tools（発行体）
-
-  U->>VA: POST /v1/customers
-  Note over VA: 氏名などを DB に保存。kyc_status = pending
-  VA-->>U: customerId
-  Note over VA: 管理者が承認
-  VA->>VA: 鍵を生成して暗号化保存
-  VA->>GW: registerAccount(address, CUSTOMER, validUntil) の署名済み取引
-  GW->>L2: 通番順に転送
-  L2-->>VA: レシート（AccountUpdated）
-  Note over VA: kyc_status = approved
-  Note over DT: VASP 管理画面の「入金（デモ）」が POST /v1/issuer/mint を呼ぶ
-  DT->>GW: mint(佐藤, 2,000,000 tJPY) の署名済み取引
-  GW->>L2: 転送
-```
+![場面 1。口座開設、承認、チェーンへの登録、tJPY の入金](figures/scene-1-onboarding.drawio.svg)
 
 確認点。
 
@@ -87,28 +67,7 @@ sequenceDiagram
 | 4 | ユーザー A | 1,000 tUSD の見積もりを取り、30 秒待ってから「期限切れの見積もりで実行」を押す | 失敗した取引が出る。理由は `QuoteExpired` |
 | 5 | ユーザー A | 残高が変わっていない | - |
 
-```mermaid
-sequenceDiagram
-  participant U as 佐藤（ユーザー画面）
-  participant VA as vasp-a
-  participant VB as vasp-b（maker）
-  participant GW as gateway
-  participant L2 as L2
-
-  U->>VA: POST /v1/me/swaps/quote（buyAmount = 10,000 tUSD）
-  VA->>VB: POST /vasp/v1/rfq/quotes（署名付きリクエスト）
-  VB->>VB: レート計算、自己勘定の鍵で Quote に署名
-  VB-->>VA: quote, signature
-  VA-->>U: 見積もり（1,552,000 tJPY、期限 30 秒）
-  U->>VA: POST /v1/me/swaps
-  VA->>VA: 佐藤の鍵で 2 件に署名（approve、fill）
-  VA->>GW: POST /relay/v1/forward（2 件）
-  GW->>GW: 通番を採番、Receipt に署名
-  GW->>L2: LedgerForwarder.executeAll
-  Note over L2: tJPY: 佐藤 → 自己勘定 / tUSD: 自己勘定 → 佐藤
-  GW-->>VA: txHash, Receipt
-  VA-->>U: 完了
-```
+![場面 2。署名付き見積もりの取得、交換への署名、L2 での実行](figures/scene-2-swap.drawio.svg)
 
 確認点。
 
@@ -128,32 +87,7 @@ sequenceDiagram
 | 4 | ユーザー B | Lim さんの残高が 10,000 tUSD になる | - |
 | 5 | VASP B | アラート（高額の受領）が出る | - |
 
-```mermaid
-sequenceDiagram
-  participant U as 佐藤（ユーザー画面）
-  participant VA as vasp-a
-  participant VB as vasp-b
-  participant GW as gateway
-  participant L2 as L2
-
-  U->>VA: POST /v1/me/transfers（宛先、受取人名、10,000 tUSD）
-  VA->>L2: isHolder(宛先)、requiresTravelRule(佐藤, 宛先)
-  L2-->>VA: true、true
-  VA->>VB: POST /vasp/v1/travel-rule/transfers（電文、署名付き）
-  Note over VB: 受取人を照合。pending で保存
-  Note over VB: 管理者が承認。署名用の鍵で承認に署名
-  VA->>VB: GET /vasp/v1/travel-rule/transfers/:refId
-  VB-->>VA: approved、attestation、signature
-  VA->>VA: 佐藤の鍵で transferWithTravelRule に署名
-  VA->>GW: POST /relay/v1/forward
-  GW->>L2: LedgerForwarder.execute
-  Note over L2: TravelRuleCompliance.consume が署名を検証
-  Note over L2: tUSD: 佐藤 → Lim。TravelRuleTransfer(refId)
-  GW-->>VA: txHash, Receipt
-  VA->>VB: POST …/:refId/confirm（txHash）
-  VB->>L2: Transfer を検知
-  Note over VB: 入金を記録。AML 規則 LARGE_AMOUNT に該当
-```
+![場面 3。受取 VASP の承認を得て送金し、着金を確認する流れ](figures/scene-3-transfer.drawio.svg)
 
 確認点。
 
@@ -188,23 +122,7 @@ sequenceDiagram
 - 手順 2〜4 は、op-reth の標準の検証（残高、手数料）を通る条件で送る。返るエラーは規則による拒否だけになる（[08-web.md](08-web.md) の 10.1）。
 - 手順 6 と 7 は、登録済みの利用者でも、ルールに反する移転はチェーンが止めることを示す。
 
-```mermaid
-sequenceDiagram
-  participant AT as 外部者（demo-tools）
-  participant L1 as Sepolia
-  participant ON as op-node
-  participant OR as op-reth
-  participant GW as gateway
-
-  AT->>L1: OptimismPortal.depositTransaction（mint 0.001 ETH、DepositProbe.poke の呼び出し）
-  L1-->>ON: TransactionDeposited
-  ON->>OR: Deposit 取引を含むブロックを構築
-  Note over OR: 送信者が未登録 → 失敗 Deposit。poke は実行されない。mint だけ反映
-  AT->>OR: eth_sendRawTransaction（直接）
-  OR-->>AT: ledgera: sender not allowed
-  AT->>GW: eth_sendRawTransaction
-  GW-->>AT: ledgera: sender not allowed（Receipt なし）
-```
+![場面 4。未登録の外部者による L1 Deposit と L2 直接送信の結果](figures/scene-4-enforcement.drawio.svg)
 
 確認点。
 
@@ -230,31 +148,7 @@ sequenceDiagram
 | 4 | コンソーシアム | 実行する | 「実行」の取引が出る。登録簿の Lim さんの状態が「遮断」になる |
 | 5 | ユーザー B | Lim さんが Lee さんに 100 tUSD を送る | 失敗した取引が出る。理由は `SignerNotAllowed` |
 
-```mermaid
-sequenceDiagram
-  participant VB as vasp-b
-  participant CS as consortium
-  participant GW as gateway
-  participant L2 as L2
-  participant UB as Lim（ユーザー画面）
-
-  VB->>CS: POST /v1/proposals（BLOCK_ACCOUNT、署名付き）
-  CS->>L2: ConsortiumSafe.nonce()、getTransactionHash()
-  Note over CS: 構成員 1 が承認
-  CS->>GW: approveHash(safeTxHash) の署名済み取引
-  GW->>L2: 転送（ApproveHash イベント）
-  Note over CS: 構成員 2 が承認
-  CS->>GW: approveHash(safeTxHash)
-  GW->>L2: 転送
-  Note over CS: 構成員 2 が実行
-  CS->>GW: execTransaction(...)
-  GW->>L2: 転送
-  Note over L2: KycRegistry.blockAccount → AccountUpdated（status = BLOCKED）
-  UB->>VB: POST /v1/me/transfers（Lee へ 100 tUSD）
-  VB->>GW: POST /relay/v1/forward（submitOnRevert）
-  GW->>L2: LedgerForwarder.execute
-  Note over L2: LedgerForwarder が署名者を検査し、SignerNotAllowed で revert
-```
+![場面 5。構成員 2 人の承認で口座を遮断し、その口座の送金が失敗する流れ](figures/scene-5-block-account.drawio.svg)
 
 手順 5 の説明。代理送信では、取引の送信者は VASP B の代理送信用アカウントになる。実行層が見るのはこのアカウントで、Lim さんではない。遮断された Lim さんの署名は `LedgerForwarder` が止める。送金に限らず、`approve` などトークンを動かさない操作も止まる。
 
@@ -286,28 +180,7 @@ sequenceDiagram
 
 手順 3 と 4 の間に Gateway のコミット取引が入ることがある。その場合、m は n + 2 以降になる。違反は 1 件のまま。
 
-```mermaid
-sequenceDiagram
-  participant VA as vasp-a
-  participant VB as vasp-b
-  participant GW as gateway
-  participant L2 as L2
-  participant AU as auditor
-
-  Note over GW: reorder-next が待機中
-  VA->>GW: 送金 X（relayer-a）
-  Note over GW: seq n を採番して Receipt に署名。X を保留
-  VB->>GW: 送金 Y（relayer-b）
-  Note over GW: seq m を採番して Receipt に署名（m は n より後）
-  GW->>L2: Y を転送
-  GW->>L2: X を転送
-  GW-->>VB: Receipt（seq m）
-  GW-->>VA: Receipt（seq n）
-  Note over L2: ブロック内の順は Y、X
-  AU->>GW: GET /v1/log
-  AU->>L2: ブロックを取得
-  Note over AU: C4: seq n の位置が、後の通番より後ろ → 違反
-```
+![場面 6。後の通番を先に転送し、監査ツールが順序逆転を検出する流れ](figures/scene-6-audit.drawio.svg)
 
 確認点。
 
@@ -318,6 +191,8 @@ sequenceDiagram
 - C1、C2、C3 は違反なし。Receipt とログ自体は正しいまま、順序だけが食い違う。
 
 ### 7.2 アドレスの追跡
+
+![監査者がアドレスを検索し、VASP B が開示を承認すると氏名が表示される。](figures/audit-disclosure.drawio.svg)
 
 | 手順 | 画面 | 操作 | 結果 |
 |---:|---|---|---|
@@ -349,22 +224,7 @@ VASP B が承認したら監査者画面へ戻る。開示の状態は 2 秒ご�
 | 5 | 監査者 | 到着順の監査を見る | 切替による違反が増えていない |
 | 6 | 端末 | `mise run ha-restore` | 止めた組がフォロワーとして追いつく |
 
-```mermaid
-sequenceDiagram
-  participant GW as gateway
-  participant C as op-conductor × 3
-  participant S1 as Sequencer 1（リーダー）
-  participant S2 as Sequencer 2
-
-  GW->>S1: 取引を転送（seq 1〜k）
-  Note over S1: 停止
-  C->>C: Raft で新しいリーダーを選出
-  C->>S2: Sequencer を開始
-  GW->>C: conductor_leader
-  C-->>GW: Sequencer 2
-  GW->>S2: 未取り込みの取引を通番順に再送
-  GW->>S2: 以後の取引を転送
-```
+![場面 7。Raft が新しいリーダーを選出し、Gateway が未取り込みの取引を再送する](figures/scene-7-failover.drawio.svg)
 
 確認点。
 

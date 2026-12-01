@@ -38,20 +38,7 @@ Registry の更新を、複数者の承認を経て実行する（要件 13、14
 
 ## 3. 状態
 
-```mermaid
-stateDiagram-v2
-  [*] --> open: 申請
-  open --> executable: 承認がしきい値に達した
-  open --> cancelled: 取り下げ（承認 0 件）
-  open --> cancelling: 取り下げ（承認 1 件以上）
-  executable --> executed: execTransaction が成功
-  executable --> failed: execTransaction が失敗
-  failed --> executed: 再実行が成功
-  executable --> cancelling: 取り下げ
-  failed --> cancelling: 取り下げ
-  cancelling --> cancelled: 取消取引が成功
-  cancelling --> executed: 元の操作が先に実行された
-```
+![コンソーシアム申請の承認、実行、取り下げによる状態遷移](figures/proposal-states.drawio.svg)
 
 各状態が L2 上で意味すること。
 
@@ -99,6 +86,8 @@ stateDiagram-v2
 申請した VASP は `GET /v1/proposals/:id` を 5 秒ごとに読み、アラートの状態を更新する。
 
 ### 4.4 取り下げ
+
+![現在と finalized の両方で承認 0 件かつ署名準備の記録がなければ、DB で取り下げる。それ以外は同じ Safe nonce の取消取引を実行する。](figures/safe-cancellation.drawio.svg)
 
 `cancelled` は「その申請の操作が L2 で実行できない」ことを保証する。DB の状態を変えるだけでは保証できない。L2 の承認（`approvedHashes`）は消せず、Safe の nonce が進むまで有効なため（03 章 8.2）。
 

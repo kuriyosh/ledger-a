@@ -26,23 +26,7 @@ L2 取引を受け付けるのは Gateway だけ。Gateway は次の 5 つを行
 
 ## 3. 処理の流れ
 
-```mermaid
-flowchart TD
-  A["受信"] --> B{"エンドポイント"}
-  B -->|"/rpc"| C["形式検査"]
-  B -->|"/relay"| D["代理送信の検査とシミュレーション"]
-  C --> E
-  D --> E
-  subgraph S["直列区間（同時に 1 件）"]
-    E["事前検査: 登録状態 / nonce / 残高"] --> F["代理送信なら取引を組み立てて署名"]
-    F --> G["通番を採番"]
-    G --> H["Receipt に署名"]
-    H --> I["ログに追記"]
-  end
-  I --> J["転送キュー"]
-  J --> K["Sequencer へ転送（通番順、1 件ずつ）"]
-  K --> L["応答: txHash と Receipt"]
-```
+![Gateway の処理。事前検査からログ追記までは直列で行い、通番順に転送する](figures/gateway-intake.drawio.svg)
 
 - 直列区間は非同期ミューテックスで守る。採番と DB への追記は 1 つの DB トランザクションで行う。
 - 受付時刻は直列区間に入った時点の時計の値。時計が戻った場合は前の受付時刻を使う。
@@ -100,6 +84,8 @@ JSON-RPC。
 - `SENDER_NOT_ALLOWED` の `message` は op-reth のプール検査と同じ文言にする（02 章 6.4）。
 
 ## 5. Receipt とログ
+
+![Receipt が直前のハッシュを参照して連なり、通番の範囲と末尾のハッシュを L2 に記録する。](figures/receipt-hash-chain.drawio.svg)
 
 形式は [03-contracts.md](03-contracts.md) の 7.2。JSON では次の形で返す。
 

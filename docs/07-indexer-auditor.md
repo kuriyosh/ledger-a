@@ -15,6 +15,8 @@ auditor は Gateway と indexer の DB を読まない。公開 API と L2 の R
 
 ### 2.1 取り込み
 
+![Indexer の取り込みと再編成時の分岐。分岐点より後の行を削除して再取得する](figures/indexer-reorg.drawio.svg)
+
 - 1 秒ごとに `eth_blockNumber` を読み、未取得のブロックを順に処理する。
 - ブロックごとに `eth_getBlockByNumber(n, true)` と `eth_getBlockReceipts(n)` を呼ぶ。
 - 開始位置は `INDEXER_START_BLOCK`（既定 0）。
@@ -31,6 +33,8 @@ DB の作り直し。
 - スキーマを消して起動すると、`INDEXER_START_BLOCK` から取り込み直す。結果は消す前と同じになる。
 
 確定段階。
+
+![L2 ブロックの生成、L1 への Batch 投稿、L1 での確定に対応する 3 段階](figures/block-finality.drawio.svg)
 
 - 5 秒ごとに op-node の `optimism_syncStatus` を呼び、`unsafe_l2`、`safe_l2`、`finalized_l2` のブロック番号を `chain_status` に保存する。
 - `unsafe_block` は観測した L2 の先端。 `safe_block` と `finalized_block` は取り込み済みの範囲に切り詰め、DB のブロックハッシュが L2 と一致することを確認する。
@@ -255,6 +259,8 @@ anvil モードでは `ROLLUP_RPC_URL` を空にする。確定段階はすべ�
 ## 3. 監査ツール
 
 ### 3.1 入力
+
+![監査ツールは Gateway の Receipt、L2 のコミット、L2 のブロックを照合する](figures/audit-evidence.drawio.svg)
 
 | 入力 | 取得元 |
 |---|---|
