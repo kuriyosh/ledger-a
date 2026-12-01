@@ -4,12 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "./api";
 import {
-  displayAmount,
-  ErrorNotice,
-  jsonPost,
-  Status,
-  shortAddress,
-} from "./ui";
+  type ChainTransaction,
+  type GatewayReceipt,
+  TransactionDetail,
+  transactionAmount,
+  transactionKinds,
+  transactionParticipants,
+} from "./transactions";
+import { ErrorNotice, jsonPost, Status, shortAddress } from "./ui";
 
 type ChainStatus = {
   indexedBlock: string;
@@ -19,27 +21,6 @@ type ChainStatus = {
   enforcementEnabled: boolean;
   registryVersion: string;
 };
-type Call = {
-  contract: string;
-  function: string;
-  args?: Record<string, unknown>;
-  signer?: string;
-  inner?: Call[];
-};
-type Tx = {
-  hash: string;
-  kind: string;
-  type: string;
-  from: string;
-  to: string | null;
-  value: string;
-  timestamp: string;
-  safety: string;
-  status: string;
-  call: Call | null;
-  failure: { kind: string; errorName?: string } | null;
-};
-type Receipt = { txHash: string; seq: string };
 type Registry = {
   address: string;
   vaspId: number;
@@ -54,20 +35,6 @@ const tabs = [
   ["network", "ネットワーク"],
 ] as const;
 type Tab = (typeof tabs)[number][0];
-const kinds: Record<string, string> = {
-  TOKEN_TRANSFER: "送金",
-  TOKEN_MINT: "発行",
-  TOKEN_BURN: "償却",
-  SWAP: "交換",
-  REGISTRY_UPDATE: "登録の更新",
-  SAFE_APPROVE: "承認",
-  SAFE_EXECUTE: "実行",
-  RECEIPT_COMMIT: "コミット",
-  L1_ATTRIBUTES: "L1 属性",
-  DEPOSIT: "Deposit",
-  CONTRACT_DEPLOY: "コントラクト配備",
-  OTHER: "その他",
-};
 const registryKind = ["未登録", "顧客", "自己勘定", "リレイヤー", "運営"];
 const registryStatus = ["未登録", "有効", "停止", "遮断", "失効"];
 const number = new Intl.NumberFormat("ja-JP");
@@ -76,97 +43,13 @@ const show = (value?: string | null) =>
 const validAddress = (address?: string) =>
   Boolean(address && /^0x[\da-fA-F]{40}$/.test(address));
 
-function calls(tx: Tx) {
-  return tx.call?.inner ?? (tx.call ? [tx.call] : []);
-}
-
-function participants(tx: Tx) {
-  const call = calls(tx).find((entry) =>
-    ["transfer", "transferWithTravelRule", "mint", "burn", "fill"].includes(
-      entry.function,
-    ),
-  );
-  const to = typeof call?.args?.to === "string" ? call.args.to : tx.to;
-  return { from: call?.signer ?? tx.from, to };
-}
-
-function amount(tx: Tx) {
-  const token = calls(tx).find(
-    (entry) =>
-      ["tJPY", "tUSD"].includes(entry.contract) &&
-      [
-        "transfer",
-        "transferWithTravelRule",
-        "mint",
-        "burn",
-        "approve",
-      ].includes(entry.function),
-  );
-  const value =
-    token?.args?.amount ?? token?.args?.value ?? token?.args?._value;
-  return typeof value === "string" && /^\d+$/.test(value)
-    ? `${displayAmount(value)} ${token?.contract}`
-    : null;
-}
-
-function TxDetail({ hash }: { hash: string }) {
-  const detail = useQuery({
-    queryKey: ["indexer", "tx", hash],
-    queryFn: () =>
-      api<Tx & { events: unknown[] }>("indexer", `/v1/txs/${hash}`),
-    refetchInterval: 2_000,
-  });
-  const receipt = useQuery({
-    queryKey: ["gateway", "receipt", hash],
-    queryFn: async () => {
-      const data = await api<{ receipts: Receipt[] }>(
-        "gateway",
-        "/v1/receipts/lookup",
-        jsonPost({ txHashes: [hash] }),
-      );
-      return data.receipts[0] ?? null;
-    },
-  });
-  return (
-    <div className="tx-detail">
-      <p>
-        <code>{hash}</code>
-      </p>
-      <ErrorNotice error={detail.error ?? receipt.error} />
-      {detail.data?.call && (
-        <>
-          <h3>呼び出し</h3>
-          <pre>{JSON.stringify(detail.data.call, null, 2)}</pre>
-        </>
-      )}
-      {detail.data?.failure && (
-        <>
-          <h3>失敗理由</h3>
-          <pre>{JSON.stringify(detail.data.failure, null, 2)}</pre>
-        </>
-      )}
-      {detail.data?.events.length ? (
-        <>
-          <h3>イベント</h3>
-          <pre>{JSON.stringify(detail.data.events, null, 2)}</pre>
-        </>
-      ) : null}
-      {receipt.data && (
-        <>
-          <h3>Receipt</h3>
-          <pre>{JSON.stringify(receipt.data, null, 2)}</pre>
-        </>
-      )}
-    </div>
-  );
-}
-
 function Transactions() {
   const [attributes, setAttributes] = useState(false);
   const [open, setOpen] = useState<string>();
   const list = useQuery({
     queryKey: ["indexer", "transactions"],
-    queryFn: () => api<{ transactions: Tx[] }>("indexer", "/v1/txs?limit=50"),
+    queryFn: () =>
+      api<{ transactions: ChainTransaction[] }>("indexer", "/v1/txs?limit=50"),
     refetchInterval: 2_000,
   });
   const registry = useQuery({
@@ -185,7 +68,7 @@ function Transactions() {
   const receipts = useQuery({
     queryKey: ["gateway", "receipts", hashes],
     queryFn: () =>
-      api<{ receipts: Receipt[] }>(
+      api<{ receipts: GatewayReceipt[] }>(
         "gateway",
         "/v1/receipts/lookup",
         jsonPost({ txHashes: hashes }),
@@ -236,7 +119,7 @@ function Transactions() {
       )}
       <ul className="tx-list">
         {rows.map((row) => {
-          const people = participants(row);
+          const people = transactionParticipants(row);
           return (
             <li key={row.hash}>
               <button
@@ -248,7 +131,7 @@ function Transactions() {
                 }
               >
                 <span className="tx-line">
-                  <strong>{kinds[row.kind] ?? row.kind}</strong>
+                  <strong>{transactionKinds[row.kind] ?? row.kind}</strong>
                   <time dateTime={row.timestamp}>
                     {new Date(row.timestamp).toLocaleTimeString("ja-JP")}
                   </time>
@@ -260,7 +143,7 @@ function Transactions() {
                 </span>
                 <span className="tx-line">
                   <span>
-                    {amount(row) ??
+                    {transactionAmount(row) ??
                       (row.type === "deposit"
                         ? "L1 経由"
                         : seqs.has(row.hash.toLowerCase())
@@ -268,7 +151,7 @@ function Transactions() {
                           : "—")}
                   </span>
                   <span className="tx-meta">
-                    {amount(row) &&
+                    {transactionAmount(row) &&
                       (row.type === "deposit"
                         ? "L1 経由"
                         : seqs.has(row.hash.toLowerCase())
@@ -284,7 +167,9 @@ function Transactions() {
                   <small>{row.failure.errorName ?? row.failure.kind}</small>
                 )}
               </button>
-              {open === row.hash && <TxDetail hash={row.hash} />}
+              {open === row.hash && (
+                <TransactionDetail hash={row.hash} linkToExplorer />
+              )}
             </li>
           );
         })}
@@ -455,7 +340,10 @@ function L1({
   const deposits = useQuery({
     queryKey: ["indexer", "deposits"],
     queryFn: () =>
-      api<{ transactions: Tx[] }>("indexer", "/v1/txs?kind=DEPOSIT&limit=10"),
+      api<{ transactions: ChainTransaction[] }>(
+        "indexer",
+        "/v1/txs?kind=DEPOSIT&limit=10",
+      ),
     refetchInterval: 2_000,
   });
   return (

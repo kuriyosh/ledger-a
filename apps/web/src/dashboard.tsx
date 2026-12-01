@@ -26,6 +26,7 @@ export function Dashboard({
       }),
   );
   const pathname = usePathname();
+  const explorer = pathname === "/explorer";
 
   return (
     <QueryClientProvider client={query}>
@@ -45,7 +46,7 @@ export function Dashboard({
           </span>
         </div>
       </header>
-      <nav className="role-nav" aria-label="役割">
+      <nav className="role-nav" aria-label="ダッシュボード">
         <div className="role-nav-content">
           {roles.map((role) => (
             <Link
@@ -56,13 +57,16 @@ export function Dashboard({
               {role.label}
             </Link>
           ))}
+          <Link href="/explorer" aria-current={explorer ? "page" : undefined}>
+            取引ビューアー
+          </Link>
         </div>
       </nav>
-      <div className="workspace">
+      <div className={explorer ? "workspace workspace--explorer" : "workspace"}>
         <main className="role-workspace" id="role-workspace">
           {children}
         </main>
-        <ChainPanel demo={demo} batcher={batcher} />
+        {!explorer && <ChainPanel demo={demo} batcher={batcher} />}
       </div>
     </QueryClientProvider>
   );

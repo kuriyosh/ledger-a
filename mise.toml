@@ -185,6 +185,20 @@ run = 'bash chain/scripts/app-compose.sh "${APP_MODE:-devnet}" up -d --build --w
 [tasks.app-down]
 run = 'bash chain/scripts/app-compose.sh "${APP_MODE:-devnet}" down'
 
+[tasks.compose-stop]
+description = "Stop existing containers by Compose project name"
+usage = 'arg "<project>" help="Compose project name"'
+run = '''
+set -eu
+project=${usage_project:?Set a Compose project name}
+container_ids=$(docker container ls --filter "label=com.docker.compose.project=$project" --quiet --no-trunc)
+if [ -z "$container_ids" ]; then
+  printf 'No active containers in Compose project %s\n' "$project"
+  exit 0
+fi
+printf '%s\n' "$container_ids" | xargs docker container stop
+'''
+
 [tasks.app-logs]
 run = 'bash chain/scripts/app-compose.sh "${APP_MODE:-devnet}" logs --follow'
 

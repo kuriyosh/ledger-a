@@ -292,6 +292,7 @@ Anvil は `chain/runtime/anvil/` に対応する 2 ファイルを作る。
 | `mise run chain-shell` | `ledgera-chain` ネットワークにつないだ Foundry コンテナのシェルを開く。op-reth に直接 `cast` を使うときに使う |
 | `mise run l2-bootstrap` | L2 の初期化（02 章 5 節）。`ledgera-chain` ネットワークにつないだ Foundry コンテナで実行する |
 | `mise run app-up`、`app-down`、`app-logs` | postgres、各サービス、web |
+| `mise run compose-stop <project>` | Compose プロジェクトのコンテナを一時停止（9.5 節） |
 | `mise run demo-seed` | 新しいデモ回を作る。登場人物と残高を作り、画面と監査の集計を新しい回に切り替える |
 | `mise run status` | DevNet のチェーン側サービス、L1・L2 のブロック高、safe ブロック、運営側の残高を表示する |
 | `mise run replica-up`、`replica-down`、`replica-reset`、`replica-compare` | 検証ノードの起動と停止、データの削除、ブロックハッシュの比較 |
@@ -609,6 +610,33 @@ DB を使う結合テストには、テストごとに空の PostgreSQL デー�
 - indexer の DB は L2 から取り込み直せる（07 章 2.1）。
 - Gateway の DB を失うと、受付ログの連鎖が途切れる。その場合は環境を作り直す。
 - VASP、コンソーシアム、監査ツール、demo-tools の DB も復旧しない。失ったら環境を作り直す。
+
+### 9.5 コンテナの停止と再開
+
+通常の停止には `down` タスクを使う。起動時と同じ Compose プロジェクト名、追加ファイル、環境変数を指定する。
+
+| 構成 | 停止コマンド（左から順に実行） |
+|---|---|
+| Anvil | `mise run anvil-down` |
+| DevNet | `mise run app-down`、`mise run chain-down` |
+| DevNet HA | `APP_MODE=devnet-ha mise run app-down`、`mise run ha-down` |
+
+コンテナを残して一時停止する場合は `compose-stop` を使う。元の Compose ファイルがない検証環境にも使える。
+
+```sh
+docker ps --filter label=com.docker.compose.project \
+  --format '{{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}'
+```
+
+最後の列から、停止するledgerAのプロジェクト名を選ぶ。アプリとチェーンの両方を止める場合は、アプリ側から実行する。
+
+```sh
+mise run compose-stop ledgera-app-devnet
+```
+
+稼働中と再起動中のコンテナが停止する。コンテナとボリュームは残る。
+
+再開するときは、停止時に表示されたIDを `docker start` に渡す。アプリとチェーンの両方を再開する場合は、チェーン側から起動する。
 
 ## 10. 困ったとき
 
