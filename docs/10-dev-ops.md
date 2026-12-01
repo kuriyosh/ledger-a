@@ -229,6 +229,8 @@ DEMO_MODE=true mise run anvil-down
 
 ## 2. 動作モード
 
+![目的に応じた anvil、devnet、devnet-ha の使い分け](figures/runtime-modes.drawio.svg)
+
 | モード | L2 | L1 | 使いどころ |
 |---|---|---|---|
 | anvil | anvil 1 台（chain ID 31337） | なし | コントラクト、サービス、画面の開発。結合テスト |
@@ -321,6 +323,8 @@ Anvil は `chain/runtime/anvil/` に対応する 2 ファイルを作る。
 
 ## 5. 初回の立ち上げ（devnet）
 
+![DevNet 初回起動の流れ。設定と鍵、Sepolia ETH、チェーン、アプリとデモ](figures/devnet-startup.drawio.svg)
+
 | 順 | 操作 | 確認 |
 |---:|---|---|
 | 1 | `.env` を書く。画面デモと E2E では `DEMO_MODE=true` を設定する | - |
@@ -401,6 +405,8 @@ DEMO_MODE=true mise run anvil-up
 | `docker-compose.enforcement-demo.yml` | L1 Deposit と直接送信の設定。DevNet または HA で `DEMO_MODE=true` のとき、アプリの起動時に自動で読み込む |
 
 ネットワーク。Docker ネットワークを 2 つに分ける。
+
+![Gateway、rpc-proxy、demo-tools が 2 つの Docker ネットワークに接続し、チェーンの RPC へ中継する。](figures/compose-rpc-boundaries.drawio.svg)
 
 | ネットワーク | 入るもの | 用途 |
 |---|---|---|
@@ -612,6 +618,8 @@ DB を使う結合テストには、テストごとに空の PostgreSQL デー�
 - VASP、コンソーシアム、監査ツール、demo-tools の DB も復旧しない。失ったら環境を作り直す。
 
 ### 9.5 コンテナの停止と再開
+
+![アプリから停止し、チェーンから再開する](figures/stop-and-resume.drawio.svg)
 
 通常の停止には `down` タスクを使う。起動時と同じ Compose プロジェクト名、追加ファイル、環境変数を指定する。
 

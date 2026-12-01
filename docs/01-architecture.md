@@ -2,65 +2,17 @@
 
 ## 1. 構成図
 
-```mermaid
-flowchart LR
-  subgraph WEB["デモ画面 web"]
-    UI_USER["ユーザー"]
-    UI_VASP["VASP 管理"]
-    UI_CONS["コンソーシアム"]
-    UI_AUD["監査者"]
-    UI_ATK["外部者"]
-    UI_CHAIN["チェーン表示"]
-  end
+### 画面とサービス
 
-  subgraph OFF["オフチェーン"]
-    VASPA["vasp-a"]
-    VASPB["vasp-b"]
-    CONS["consortium"]
-    GW["gateway"]
-    RPCP["rpc-proxy（読み取り専用）"]
-    IDX["indexer"]
-    AUD["auditor"]
-    DEMO["demo-tools"]
-    PG[("PostgreSQL")]
-  end
+![デモ画面の役割と接続先のサービス](figures/architecture-apps.drawio.svg)
 
-  subgraph L2["L2: ledgerA DevNet"]
-    RETH["op-reth 改造版"]
-    NODE["op-node"]
-    BATCH["op-batcher"]
-  end
+### 取引の送信
 
-  subgraph L1["L1: Sepolia"]
-    PORTAL["OptimismPortal"]
-    INBOX["Batch Inbox"]
-  end
+![VASP、Gateway、demo-tools から L1・L2 へ取引を送る経路](figures/architecture-writes.drawio.svg)
 
-  UI_USER --> VASPA
-  UI_USER --> VASPB
-  UI_VASP --> VASPA
-  UI_VASP --> VASPB
-  UI_CONS --> CONS
-  UI_AUD --> AUD
-  UI_ATK --> DEMO
-  UI_CHAIN --> IDX
+### データの取得と Batch 投稿
 
-  VASPA <-->|"トラベルルール / レート提示"| VASPB
-  VASPA -->|"メタ tx"| GW
-  VASPB -->|"メタ tx"| GW
-  VASPA -->|"凍結申請"| CONS
-  CONS -->|"署名済み tx"| GW
-  GW -->|"通番順に転送"| RETH
-  RPCP -->|"読み取りだけ中継"| RETH
-  NODE <-->|"Engine API"| RETH
-  NODE -->|"L1 を読む"| PORTAL
-  BATCH -->|"Batch 投稿"| INBOX
-  IDX -->|"ブロック取得"| RPCP
-  AUD -->|"受付ログ取得"| GW
-  AUD -->|"ブロック取得"| RPCP
-  DEMO -->|"外部者の直接送信"| RETH
-  DEMO -->|"Deposit"| PORTAL
-```
+![ブロックと受付ログの読み取り、Engine API、Sepolia への Batch 投稿](figures/architecture-reads.drawio.svg)
 
 vasp-a、vasp-b、consortium、demo-tools も、L2 の読み取りは rpc-proxy を通す（図では省略）。
 
@@ -111,6 +63,8 @@ vasp-a、vasp-b、consortium、demo-tools も、L2 の読み取りは rpc-proxy 
 
 ## 3. 検査の 5 層
 
+![Gateway と取引プールの早期拒否、状態遷移とコントラクトの検査](figures/validation-layers.drawio.svg)
+
 登録状態の検査は 5 か所にある。正当性の根拠は「状態遷移」に置く。
 
 | 層 | 場所 | 検査内容 | 位置づけ |
@@ -124,6 +78,8 @@ vasp-a、vasp-b、consortium、demo-tools も、L2 の読み取りは rpc-proxy 
 上の 2 層は運営者が外せる。下の 3 層はブロックの再実行で検証される。
 
 ## 4. データの置き場所
+
+![L2、Gateway、VASP、Indexer が持つデータと、参照できる人](figures/data-boundaries.drawio.svg)
 
 | データ | 置き場所 | 見える人 |
 |---|---|---|

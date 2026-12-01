@@ -13,6 +13,8 @@ ledgerA は、Registry で許可されたアドレスが取引する金融向け
 
 デモの操作手順と確認点は [09-flows.md](09-flows.md) に記載する。
 
+![デモの 7 場面。口座開設、交換、送金、規則の検査、遮断、監査、Sequencer の切替](figures/demo-scenes.drawio.svg)
+
 ## 2. スコープ
 
 ### 2.1 含むもの
