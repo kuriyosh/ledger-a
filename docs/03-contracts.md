@@ -21,18 +21,7 @@
 
 依存関係。
 
-```mermaid
-flowchart LR
-  FWD["LedgerForwarder"] --> TOKEN["LedgerToken"]
-  FWD --> SWAP["AtomicSwap"]
-  FWD --> REG
-  SWAP --> TOKEN
-  TOKEN --> REG["KycRegistry"]
-  TOKEN --> TRC["TravelRuleCompliance"]
-  TRC --> REG
-  SAFE["ConsortiumSafe"] --> REG
-  SAFE --> RLOG["ReceiptLog"]
-```
+![コントラクトの依存関係](figures/contract-dependencies.drawio.svg)
 
 ## 2. KycRegistry
 
@@ -208,18 +197,7 @@ interface IKycRegistry {
 
 状態遷移。
 
-```mermaid
-stateDiagram-v2
-  [*] --> ACTIVE: registerAccount / registerOperatorAccount
-  ACTIVE --> SUSPENDED: suspendAccount
-  SUSPENDED --> ACTIVE: reinstateAccount
-  ACTIVE --> BLOCKED: blockAccount
-  SUSPENDED --> BLOCKED: blockAccount
-  BLOCKED --> ACTIVE: unblockAccount
-  ACTIVE --> REVOKED: revokeAccount
-  SUSPENDED --> REVOKED: revokeAccount
-  REVOKED --> ACTIVE: registerAccount
-```
+![KYC アカウントの状態と、各状態を変える関数](figures/kyc-account-states.drawio.svg)
 
 ### 2.6 イベントとエラー
 
@@ -557,6 +535,8 @@ nonce は連番なので、同じ署名者のリクエストは署名した順�
 ## 6. AtomicSwap
 
 ### 6.1 役割
+
+![利用者から VASP B に tJPY、VASP B から利用者に tUSD が移る。片方が失敗すると両方が巻き戻る。](figures/atomic-swap.drawio.svg)
 
 マーケットメーカーが署名した Quote を、利用者が実行する。2 通貨の移転を 1 取引で行う。片方が失敗すれば全体が revert する。
 

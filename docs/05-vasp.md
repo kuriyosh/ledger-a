@@ -84,23 +84,7 @@ Gateway が受け付けた取引の取り込みを確認できない間は、取
 
 ### 4.1 処理の流れ
 
-```mermaid
-flowchart TD
-  A["送金依頼"] --> B{"宛先は Registry で有効か"}
-  B -->|"いいえ"| X1["failed: BENEFICIARY_NOT_ELIGIBLE"]
-  B -->|"はい"| C{"トラベルルールが要るか"}
-  C -->|"不要"| G["メタ tx を作成: transfer"]
-  C -->|"必要"| D["相手 VASP に電文を送る"]
-  D --> E{"承認"}
-  E -->|"却下"| X2["tr_rejected"]
-  E -->|"期限切れ"| X3["tr_expired"]
-  E -->|"承認"| F["メタ tx を作成: transferWithTravelRule"]
-  F --> H["Gateway に代理送信を依頼"]
-  G --> H
-  H --> I["レシートを待つ"]
-  I -->|"成功"| J["confirmed"]
-  I -->|"失敗"| X4["failed: 失敗理由"]
-```
+![VASP の送金処理。宛先確認、トラベルルールの承認、代理送信、結果確認](figures/vasp-transfer.drawio.svg)
 
 - 宛先の確認は `KycRegistry.isHolder(to)` で行う。
 - トラベルルールの要否は `TravelRuleCompliance.requiresTravelRule(from, to)` で判定する。
@@ -194,6 +178,8 @@ unsafe ブロックは消えることがある。原因は Sequencer の切替�
 
 ## 5. トラベルルール
 
+![個人情報を含む電文は VASP 間で送り、署名付き承認を L2 で検証する。](figures/travel-rule-data-flow.drawio.svg)
+
 ### 5.1 電文
 
 IVMS101 の項目名に合わせた簡略形。
@@ -224,7 +210,7 @@ IVMS101 の項目名に合わせた簡略形。
 }
 ```
 
-- `refId` は送付側が乱数で作る。電文の内容のうち、承認とイベントに含まれるのはこの値だけ。
+- `refId` は送付側が乱数で作る。承認と移転イベントにも同じ参照 ID を入れる。氏名や住所は電文にだけ含める。
 - 受取人の氏名は、送金依頼のときにユーザーが入力する。電文が必要な送金で氏名がなければ、`BENEFICIARY_NAME_REQUIRED` を記録する。
 - 送付側は参照 ID と電文を送信前に保存する。同じ送付 VASP が同じ電文を再送した場合は、保存済みの応答を返す。同じ参照 ID で本文が異なる場合は 409 とする。
 
