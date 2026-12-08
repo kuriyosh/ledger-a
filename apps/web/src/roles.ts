@@ -37,8 +37,8 @@ export const roles = [
   },
   {
     path: "/attacker",
-    label: "外部者",
-    description: "未登録アドレスの状態",
-    section: "ネットワーク",
+    label: "外部ユーザー",
+    description: "VASP 未登録のウォレット",
+    section: "ウォレット",
   },
 ] as const;

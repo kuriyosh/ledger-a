@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ApiError, api } from "./api";
 import { copyText } from "./browser";
+import { transactionOperation } from "./transaction-operation";
 import { displayAmount, ErrorNotice, jsonPost, Status } from "./ui";
 
 type Call = {
@@ -31,21 +32,6 @@ export type ChainTransaction = {
   failure: { kind: string; errorName?: string } | null;
 };
 export type GatewayReceipt = { txHash: string; seq: string };
-
-export const transactionKinds: Record<string, string> = {
-  TOKEN_TRANSFER: "送金",
-  TOKEN_MINT: "発行",
-  TOKEN_BURN: "償却",
-  SWAP: "交換",
-  REGISTRY_UPDATE: "登録の更新",
-  SAFE_APPROVE: "承認",
-  SAFE_EXECUTE: "実行",
-  RECEIPT_COMMIT: "コミット",
-  L1_ATTRIBUTES: "L1 属性",
-  DEPOSIT: "Deposit",
-  CONTRACT_DEPLOY: "コントラクト配備",
-  OTHER: "その他",
-};
 
 function calls(tx: ChainTransaction) {
   return tx.call?.inner ?? (tx.call ? [tx.call] : []);
@@ -125,6 +111,7 @@ export function TransactionDetail({
     enabled: detail.isSuccess,
   });
   const transaction = detail.data;
+  const operation = transaction && transactionOperation(transaction);
   const missing =
     detail.error instanceof ApiError && detail.error.status === 404;
 
@@ -158,9 +145,28 @@ export function TransactionDetail({
       ) : (
         <ErrorNotice error={detail.error} />
       )}
-      {transaction && (
+      {transaction && operation && (
         <>
+          <h3>{operation.title}</h3>
+          <p>{operation.description}</p>
+          {transaction.status !== "success" && (
+            <p className="error-notice">この操作は失敗しました。</p>
+          )}
           <dl className="detail-pairs explorer-detail-pairs">
+            {operation.fields.map((field) => (
+              <div key={field.label}>
+                <dt>{field.label}</dt>
+                <dd>
+                  {field.address ? (
+                    <Link href={explorerHref(field.value)}>
+                      <code>{field.value}</code>
+                    </Link>
+                  ) : (
+                    field.value
+                  )}
+                </dd>
+              </div>
+            ))}
             <div>
               <dt>ブロック番号</dt>
               <dd>
@@ -179,16 +185,28 @@ export function TransactionDetail({
               </dd>
             </div>
             <div>
-              <dt>送信元</dt>
+              <dt>取引の送信元</dt>
               <dd>
+                {operation.senderRole && (
+                  <span>
+                    {operation.senderRole}
+                    <br />
+                  </span>
+                )}
                 <Link href={explorerHref(transaction.from)}>
                   <code>{transaction.from}</code>
                 </Link>
               </dd>
             </div>
             <div>
-              <dt>宛先</dt>
+              <dt>呼び出し先</dt>
               <dd>
+                {transaction.call && (
+                  <span>
+                    {transaction.call.contract}（スマートコントラクト）
+                    <br />
+                  </span>
+                )}
                 {transaction.to ? (
                   <Link href={explorerHref(transaction.to)}>
                     <code>{transaction.to}</code>
@@ -242,6 +260,10 @@ export function TransactionDetail({
           {receipt.data && (
             <details>
               <summary>Gateway 受付証 · 通番 {receipt.data.seq}</summary>
+              <p>
+                Gateway
+                が取引を受け付けた順番と時刻を示す、署名付きのデータです。
+              </p>
               <pre>{JSON.stringify(receipt.data, null, 2)}</pre>
             </details>
           )}

@@ -3,12 +3,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "./api";
+import { transactionOperation } from "./transaction-operation";
 import {
   type ChainTransaction,
   type GatewayReceipt,
   TransactionDetail,
   transactionAmount,
-  transactionKinds,
   transactionParticipants,
 } from "./transactions";
 import { ErrorNotice, jsonPost, Status, shortAddress } from "./ui";
@@ -47,9 +47,12 @@ function Transactions() {
   const [attributes, setAttributes] = useState(false);
   const [open, setOpen] = useState<string>();
   const list = useQuery({
-    queryKey: ["indexer", "transactions"],
+    queryKey: ["indexer", "transactions", attributes],
     queryFn: () =>
-      api<{ transactions: ChainTransaction[] }>("indexer", "/v1/txs?limit=50"),
+      api<{ transactions: ChainTransaction[] }>(
+        "indexer",
+        `/v1/txs?limit=50&includeL1Attributes=${attributes}`,
+      ),
     refetchInterval: 2_000,
   });
   const registry = useQuery({
@@ -61,9 +64,7 @@ function Transactions() {
       ),
     refetchInterval: 2_000,
   });
-  const rows = (list.data?.transactions ?? []).filter(
-    (row) => attributes || row.kind !== "L1_ATTRIBUTES",
-  );
+  const rows = list.data?.transactions ?? [];
   const hashes = rows.map((row) => row.hash);
   const receipts = useQuery({
     queryKey: ["gateway", "receipts", hashes],
@@ -120,6 +121,7 @@ function Transactions() {
       <ul className="tx-list">
         {rows.map((row) => {
           const people = transactionParticipants(row);
+          const operation = transactionOperation(row);
           return (
             <li key={row.hash}>
               <button
@@ -131,14 +133,31 @@ function Transactions() {
                 }
               >
                 <span className="tx-line">
-                  <strong>{transactionKinds[row.kind] ?? row.kind}</strong>
+                  <strong>{operation.title}</strong>
                   <time dateTime={row.timestamp}>
                     {new Date(row.timestamp).toLocaleTimeString("ja-JP")}
                   </time>
                 </span>
+                {operation.fields.map((field) => (
+                  <small key={field.label}>
+                    {field.label}:{" "}
+                    {field.address ? (
+                      <code title={field.value}>
+                        {shortAddress(field.value)}
+                      </code>
+                    ) : (
+                      field.value
+                    )}
+                  </small>
+                ))}
                 <span className="tx-parties">
                   {party(people.from)}
-                  <small className="party-label">宛先</small>
+                  <small className="party-label">
+                    {row.kind === "REGISTRY_UPDATE" ||
+                    row.kind === "RECEIPT_COMMIT"
+                      ? `呼び出し先 ${row.call?.contract ?? ""}`
+                      : "宛先"}
+                  </small>
                   {party(people.to)}
                 </span>
                 <span className="tx-line">
@@ -370,7 +389,7 @@ function L1({
       </dl>
       {link.data && (
         <>
-          <h3 className="subhead">外部者の Deposit</h3>
+          <h3 className="subhead">外部ユーザーの Deposit</h3>
           <dl className="network-list">
             <div>
               <dt>L1 取引</dt>
@@ -461,11 +480,11 @@ function Network({ status }: { status?: ChainStatus }) {
           <dd>{show(status?.registryVersion)}</dd>
         </div>
         <div>
-          <dt>Gateway の最新通番</dt>
+          <dt>Gateway の最新受付通番</dt>
           <dd>{show(gateway.data?.lastSeq)}</dd>
         </div>
         <div>
-          <dt>コミット済み通番</dt>
+          <dt>受付ログを記録済みの通番</dt>
           <dd>{show(gateway.data?.lastCommittedSeq)}</dd>
         </div>
         <div>

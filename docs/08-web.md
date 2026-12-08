@@ -4,20 +4,22 @@
 
 1 つの Next.js アプリ（`apps/web`）に全役割の画面を入れる。
 
-![デモ画面。上に役割タブ、左に役割画面、右に常時表示するチェーン情報](figures/web-layout.drawio.svg)
-
-- 左は役割タブで切り替える。右のチェーン表示は切り替えても残る。
+- 左は利用者や各担当者のアプリ画面。利用者のウォレットには VASP 名を表示する。
+- 右は「デモ・検証用」パネル。役割の切り替え、デモ操作、送金・交換の検証操作、チェーン表示をまとめる。利用者向けの画面とは枠と背景色を分ける。
+- 「確認を飛ばして送る」は、左の送金フォームの内容を使う。「期限切れの見積もりで実行」も右側に表示する。
+- 役割を切り替えても、右側のチェーン表示は残る。取引ビューアーでも右側から役割を切り替えられる。
+- 狭い画面では、アプリ画面の下にデモ・検証用パネルを表示する。画面上部のリンクからパネルへ移動できる。
 - 取引一覧は 2 秒ごとに取得する。取引はブロックへの取り込みと Indexer の同期後に表示される。
 - 文言は日本語。
 
 | パス | 画面 |
 |---|---|
-| `/` | 役割の選択 |
+| `/` | `/user/a` に移動 |
 | `/user/a`、`/user/b` | ユーザー（VASP のウォレットアプリ） |
 | `/vasp/a`、`/vasp/b` | VASP 管理 |
 | `/consortium` | コンソーシアム |
 | `/auditor` | 監査者 |
-| `/attacker` | 外部者 |
+| `/attacker` | 外部ユーザー |
 | `/explorer` | L2 の取引ビューアー |
 
 ## 2. データの取得
@@ -65,6 +67,8 @@
 |---|---|
 | 「確認を飛ばして送る」 | `demo.skipChecks` を付けて送金する |
 | 「期限切れの見積もりで実行」 | 見積もりの期限後に、`demo.allowExpired` を付けて交換する |
+
+「確認を飛ばして送る」の横の i マークにポインターを重ねると、宛先の登録確認とトラベルルールの情報交換・承認を省く操作だと説明する。チェーン側の検証が残ることも示す。キーボードのフォーカスとタップでも説明を表示する。
 
 `DEMO_MODE` のときは、口座開設とログインのメールアドレス欄に、現在のデモ回の値を初期表示する（例: `sato.r3@example.com`）。回ごとに別の顧客になる（[09-flows.md](09-flows.md) の 9 節）。
 
@@ -139,15 +143,20 @@
 | 氏名 | 「非開示」と表示する | - |
 | 開示請求 | 理由を入力して所属 VASP に請求する。承認されると氏名が出る | `POST /v1/disclosures`、`GET /v1/disclosures/:id` |
 
-## 7. 外部者画面
+## 7. 外部ユーザー画面
 
-登録されていないアドレス（attacker）の操作画面。見た目はターミナル風にする。
+VASP に登録されていないアドレスのウォレット画面。通常のユーザーと同じ構成にする。利用者向けの画面は左側、検証用の操作とチェーン表示は右側に置く。
+
+Anvil でも設定済みの外部ユーザー用アドレスを表示し、コピーできる。登録状態の照会と検証操作は無効にする。「登録状態は未取得」と表示する。残高は取得しないため「—」と表示する。
 
 | 要素 | 内容 |
 |---|---|
-| 状態 | アドレス、Registry の状態（未登録）、Sepolia の残高、L2 の残高、`DepositProbe` のカウンタ |
-| 操作ボタン | 下の表 |
-| 出力 | 送った内容、RPC のエラー文、取引ハッシュ、レシートの状態を時系列で出す |
+| 登録状態 | 「外部ユーザー」「未登録」と表示する。送金が拒否される理由を示す |
+| 残高 | tJPY・tUSD の実残高、アドレス、手数料用の ETH 残高 |
+| 送金 | 通常のユーザーと同じ宛先・トークン・金額の入力欄。「送る」で L2 に直接送信する |
+| 交換 | 通常のユーザーと同じ入力欄。VASP の口座がないため見積もりは取得できない |
+| 履歴 | 画面を開いている間の送信結果。金額・宛先・拒否理由を表示する |
+| 右側の検証パネル | Gateway 経由の送金、ETH 送金、コントラクト配備、L1 Deposit。RPC エラーと取引ハッシュもここに表示する |
 
 | 操作 | demo-tools の API | 期待する結果 |
 |---|---|---|
@@ -158,7 +167,8 @@
 | Gateway 経由で送金 | 同（`route: gateway`） | 同上。Receipt は出ない |
 
 - L2 の残高が、取引に必要な残高（10.1 の表）に足りないときは、直接送信のボタンを無効にする。op-reth は規則の判定より先に残高を確かめる。足りないと残高不足のエラーが出て、規則による拒否を見せられない。最初に Deposit を行う。
-- 出力では、エラー文が `ledgera: sender not allowed` を含むときだけ「規則による拒否」と表示する。それ以外のエラーは文面をそのまま出す。
+- エラー文が `ledgera: sender not allowed` を含むときだけ、未登録による拒否と表示する。他のエラーはネットワークが受け付けなかった旨を示す。RPC のエラー文は右側の詳細に表示する。
+- Gateway 経由の送金にも、左側で入力した宛先・トークン・金額を使う。
 
 ## 8. チェーン表示
 
@@ -169,7 +179,8 @@
 | 列 | 内容 |
 |---|---|
 | 時刻 | ブロックの時刻 |
-| 種類 | `kind` に対応するラベル（送金、交換、登録の更新、承認、実行、Deposit など） |
+| 操作 | 関数に応じた操作名（アカウントの登録・停止・停止解除、Gateway 受付ログの記録、トークンの送金・交換など） |
+| 操作の対象 | 停止対象などのアドレス。受付ログの記録では対象の受付通番 |
 | 送り手 → 受け手 | アドレスの短縮形と、Registry の種別と所属（例: 顧客 / VASP A） |
 | 金額 | トークンと数量 |
 | 結果 | 成功、または失敗と理由 |
@@ -177,10 +188,13 @@
 | 通番 | Gateway の通番。Deposit は「L1 経由」 |
 
 - 新しい取引が上に入る。L1 属性取引（`L1_ATTRIBUTES`）は既定で隠す。
-- 行を開くと、復号した呼び出し、イベント、失敗理由、Receipt を表示する。
+- 行を開くと、操作の説明、対象、取引の送信元、呼び出し先のコントラクトを表示する。復号した呼び出し、イベント、失敗理由、Gateway 受付証も確認できる。
+- 「Gateway 受付ログの記録」は、受付ログのハッシュをチェーンに残す操作。対象の送金の成功を示すものではない。
+- 「アカウントの停止」では停止対象を表示する。呼び出し先の `KycRegistry` とは分けて示す。
 - データは indexer の `GET /v1/txs`。通番は Gateway の `POST /v1/receipts/lookup` で、表示中の取引ハッシュからまとめて取得する。
 - 上部の「取引ビューアー」では、ハッシュ、アドレス、ブロック番号で検索できる。右側の取引詳細から同じ取引をビューアーで開ける。
 - ビューアーでは L1 属性取引を既定で除外する。「L1 属性取引を含める」で表示できる。
+- ビューアーの一覧と詳細も、チェーン表示と同じ操作名・対象を表示する。
 
 ### 8.2 登録簿
 
@@ -203,7 +217,7 @@
 |---|---|
 | safe なブロック | L1 に Batch が公開された L2 ブロックの番号 |
 | Batcher | Sepolia Etherscan の batcher アドレスのページへのリンク |
-| Deposit | 外部者が送った Deposit の L1 取引と、対応する L2 取引 |
+| Deposit | 外部ユーザーが送った Deposit の L1 取引と、対応する L2 取引 |
 
 ### 8.4 ネットワーク
 
@@ -211,12 +225,12 @@
 |---|---|
 | ブロック高 | 最新の L2 ブロック |
 | 規則 | 有効か無効か。Registry のバージョン |
-| Gateway | 最新の通番、コミット済みの通番、キューの長さ |
+| Gateway | 最新の受付通番、受付ログを記録済みの通番、キューの長さ |
 | Sequencer | 冗長化構成のとき、3 台の状態とリーダー |
 
 ## 9. デモ操作
 
-画面右上の「デモ操作」から開く。`DEMO_MODE` のときだけ表示する。
+右側のデモ・検証用パネルにある「デモ操作」から開く。`DEMO_MODE` のときだけ表示する。
 
 | 操作 | 効果 | API |
 |---|---|---|
@@ -235,7 +249,7 @@
 
 | メソッド | パス | 内容 |
 |---|---|---|
-| GET | `/v1/attacker/status` | アドレス、Registry の状態、L1 と L2 の残高、`DepositProbe` のカウンタ、操作ごとに必要な残高 |
+| GET | `/v1/attacker/status` | アドレス、Registry の状態、tJPY・tUSD の実残高（`balances`）、L1 と L2 の ETH 残高、`DepositProbe` のカウンタ、操作ごとに必要な残高 |
 | POST | `/v1/attacker/l1-deposit` | Sepolia の `OptimismPortal` に Deposit を送る |
 | GET | `/v1/attacker/deposits/:l1TxHash` | Deposit の進行 |
 | GET | `/v1/attacker/deposits/latest` | 最新のデモ Deposit と L2 の状態 |
@@ -246,7 +260,7 @@
 | POST | `/v1/demo/runs` | 新しいデモ回を作る。`mise run demo-seed` が呼ぶ |
 | GET | `/v1/demo/runs/current` | 現在のデモ回 |
 
-外部者の照会と操作、発行、デモ回の開始には `Authorization: Bearer` で `GATEWAY_ADMIN_TOKEN` を送る。
+外部ユーザーの照会と操作、発行、デモ回の開始には `Authorization: Bearer` で `GATEWAY_ADMIN_TOKEN` を送る。
 
 `POST /v1/issuer/mint`
 
@@ -290,7 +304,7 @@
 `POST /v1/attacker/l2-send`
 
 ```json
-{ "route": "direct", "action": "token-transfer" }
+{ "route": "direct", "action": "token-transfer", "toAddress": "0x…", "token": "tJPY", "amount": "7500000" }
 ```
 
 | `route` | 送信先 |
@@ -300,9 +314,11 @@
 
 | `action` | 取引 |
 |---|---|
-| `token-transfer` | `tUSD.transfer(宛先, 1 tUSD)` |
+| `token-transfer` | 指定したトークンの `transfer(toAddress, amount)` |
 | `eth-transfer` | 宛先に 1 wei を送る |
 | `deploy` | 最小のコントラクトをデプロイする |
+
+トークン送金では `toAddress`、`token`（`tJPY` または `tUSD`）、`amount`（最小単位の正の整数）を指定できる。省略時は自分宛てに 1 tUSD を送る。他の操作ではこの 3 項目を指定できない。
 
 応答。
 
@@ -315,9 +331,9 @@
 - EIP-1559、priority fee 1 wei。Gateway の形式検査を通し、登録状態の検査で止まることを見せるため。
 - `gas`、`nonce`、手数料をすべて明示し、手元で署名して `eth_sendRawTransaction` で送る。`eth_estimateGas` を呼ばない。未登録の送信者では見積もりの段階でエラーになり、プールや Gateway に届かないため。
 - `maxFeePerGas` は `ATTACKER_MAX_FEE_PER_GAS_WEI`（既定 3 gwei）。共通の `MAX_FEE_PER_GAS_WEI`（100 gwei）は使わない。
-- トークンと ETH の送金先は attacker 自身。直接送信には attacker の鍵を使う。発行体の取引は Gateway に送る。
+- トークン送金は指定した宛先に送る。ETH 送金は attacker 自身に 1 wei を送る。いずれも attacker の鍵で署名する。発行体の取引は Gateway に送る。
 
-手数料を別に決める理由。op-reth のプールは、規則の判定より先に標準の検証を行う（02 章 6.4）。標準の検証は、残高が `gas × maxFeePerGas + value` 以上であることを求める。外部者の L2 残高は Deposit の mint（0.001 ETH）だけ。
+手数料を別に決める理由。op-reth のプールは、規則の判定より先に標準の検証を行う（02 章 6.4）。標準の検証は、残高が `gas × maxFeePerGas + value` 以上であることを求める。外部ユーザーの L2 残高は Deposit の mint（0.001 ETH）だけ。
 
 | `action` | `gas` | 必要な残高（3 gwei） | 100 gwei の場合 |
 |---|---:|---:|---:|
@@ -369,9 +385,9 @@
 | `DATABASE_URL` | スキーマ名は `demo`。回を `runs` に、署名済み発行取引を `mint_requests` に保存する |
 | `DEPLOYMENTS_FILE` | |
 | `L1_RPC_URL`、`L2_RPC_URL`、`GATEWAY_URL` | `L2_RPC_URL` は読み取り用。rpc-proxy を指す |
-| `L2_DIRECT_RPC_URL` | op-reth の URL。外部者の直接送信だけに使う |
+| `L2_DIRECT_RPC_URL` | op-reth の URL。外部ユーザーの直接送信だけに使う |
 | `ATTACKER_PRIVATE_KEY` | |
-| `ATTACKER_MAX_FEE_PER_GAS_WEI` | 外部者の取引の `maxFeePerGas`。既定は 3000000000（3 gwei） |
+| `ATTACKER_MAX_FEE_PER_GAS_WEI` | 外部ユーザーの取引の `maxFeePerGas`。既定は 3000000000（3 gwei） |
 | `ISSUER_PRIVATE_KEY` | |
 | `GATEWAY_ADMIN_TOKEN` | |
 | `VASP_A_URL`、`VASP_B_URL`、`VASP_A_ADMIN_TOKEN`、`VASP_B_ADMIN_TOKEN` | デモ回の登場人物を作る |
@@ -385,10 +401,11 @@
 | `CONSORTIUM_URL`、`CONSORTIUM_ADMIN_TOKEN` | |
 | `INDEXER_URL`、`AUDITOR_URL`、`GATEWAY_URL`、`DEMO_TOOLS_URL` | |
 | `DEMO_MODE` | `true` のときデモ用の操作と API 中継が有効 |
-| `LEDGERA_APP_MODE` | Compose が設定する画面のモード。Anvil では外部者の操作を無効にする |
+| `LEDGERA_APP_MODE` | Compose が設定する画面のモード。Anvil では外部ユーザーの操作を無効にする |
 | `WEB_ALLOWED_ORIGIN` | LAN で許可する 1 つのオリジン。スキーム、ホスト、ポートを指定 |
 | `AUDITOR_ADMIN_TOKEN` | 開示請求用の認証トークン |
 | `BATCHER_ADDRESS` | L1 タブから Sepolia Etherscan へリンクする Batcher のアドレス |
+| `ATTACKER_ADDRESS` | 外部ユーザー用アドレス。状態を照会しない環境でも表示する |
 
 ## 12. テスト
 
