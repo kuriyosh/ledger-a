@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "./api";
-import { copyText } from "./browser";
+import { DemoWalletAction } from "./demo-wallet-action";
 import {
   baseAmount,
   displayAmount,
@@ -15,6 +15,7 @@ import {
   Status,
   shortAddress,
 } from "./ui";
+import { WalletBalances } from "./wallet-balances";
 
 type Token = "tJPY" | "tUSD";
 type Customer = {
@@ -212,6 +213,9 @@ function TransferForm({
   busy: boolean;
 }) {
   const cache = useQueryClient();
+  const [skipHelpDismissed, setSkipHelpDismissed] = useState(false);
+  const skipHelpId = `${service}-skip-checks-help`;
+  const transferFormId = `${service}-transfer-form`;
   const transfer = useMutation({
     mutationFn: (input: { form: Record<string, string>; skip: boolean }) => {
       const { form, skip } = input;
@@ -242,6 +246,7 @@ function TransferForm({
   return (
     <Section title="送金">
       <form
+        id={transferFormId}
         className="form-grid"
         onSubmit={(event) => {
           const submitter = (event.nativeEvent as SubmitEvent)
@@ -281,14 +286,47 @@ function TransferForm({
             送る
           </button>
           {demo && (
-            <button
-              type="submit"
-              value="skip"
-              className="secondary"
-              disabled={busy || transfer.isPending}
-            >
-              確認を飛ばして送る
-            </button>
+            <DemoWalletAction target="demo-transfer-actions">
+              <div className="transfer-actions">
+                <span className="skip-checks-action">
+                  <button
+                    type="submit"
+                    form={transferFormId}
+                    value="skip"
+                    className="secondary"
+                    disabled={busy || transfer.isPending}
+                  >
+                    確認を飛ばして送る
+                  </button>
+                  <span className="skip-checks-info">
+                    <button
+                      type="button"
+                      className="skip-checks-info-button"
+                      aria-label="確認を飛ばして送る操作の説明"
+                      aria-describedby={skipHelpId}
+                      onMouseEnter={() => setSkipHelpDismissed(false)}
+                      onFocus={() => setSkipHelpDismissed(false)}
+                      onClick={() => setSkipHelpDismissed(false)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setSkipHelpDismissed(true);
+                      }}
+                    >
+                      <span aria-hidden="true">i</span>
+                    </button>
+                    <span
+                      id={skipHelpId}
+                      className="skip-checks-help"
+                      role="tooltip"
+                      hidden={skipHelpDismissed}
+                    >
+                      デモ用の操作です。宛先の登録確認と、相手 VASP
+                      とのトラベルルールの情報交換・承認を省いて送金します。
+                      チェーン側の検証は残るため、未登録の宛先や承認が必要な送金は失敗します。
+                    </span>
+                  </span>
+                </span>
+              </div>
+            </DemoWalletAction>
           )}
           <span className="small-note">手数料 0 円</span>
         </div>
@@ -423,21 +461,23 @@ function SwapForm({
               実行する
             </button>
             {demo && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={
-                  seconds > 0 ||
-                  busy ||
-                  execute.isPending ||
-                  Boolean(execute.data)
-                }
-                onClick={() =>
-                  execute.mutate({ quoteId: offer.quoteId, expired: true })
-                }
-              >
-                期限切れの見積もりで実行
-              </button>
+              <DemoWalletAction target="demo-swap-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    seconds > 0 ||
+                    busy ||
+                    execute.isPending ||
+                    Boolean(execute.data)
+                  }
+                  onClick={() =>
+                    execute.mutate({ quoteId: offer.quoteId, expired: true })
+                  }
+                >
+                  期限切れの見積もりで実行
+                </button>
+              </DemoWalletAction>
             )}
           </div>
         </div>
@@ -501,7 +541,6 @@ function Account({
     enabled: ready,
     refetchInterval: 2_000,
   });
-  const [showFullAddress, setShowFullAddress] = useState(false);
   const busy = Boolean(
     transfers.data?.transfers.some(
       (row) =>
@@ -537,35 +576,11 @@ function Account({
       <ErrorNotice error={me.error} />
       {ready && me.data?.address && (
         <>
-          <Section title="残高">
-            <div className="balance-grid">
-              {symbols.map((symbol) => (
-                <div key={symbol}>
-                  <span>{symbol}</span>
-                  <strong>{displayAmount(balances.data?.[symbol])}</strong>
-                </div>
-              ))}
-            </div>
-            <div className="button-row address-row">
-              <code title={me.data.address}>
-                {showFullAddress
-                  ? me.data.address
-                  : shortAddress(me.data.address)}
-              </code>
-              <button
-                type="button"
-                className="secondary"
-                onClick={async () => {
-                  if (me.data?.address && !(await copyText(me.data.address))) {
-                    setShowFullAddress(true);
-                  }
-                }}
-              >
-                アドレスをコピー
-              </button>
-            </div>
-            <ErrorNotice error={balances.error} />
-          </Section>
+          <WalletBalances
+            balances={balances.data}
+            address={me.data.address}
+            error={balances.error}
+          />
           <TransferForm
             service={service}
             headers={headers}
@@ -627,7 +642,8 @@ export function Wallet({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
   }
   return (
     <section className="role-picker">
-      <h1>ユーザー {bank.toUpperCase()}</h1>
+      <p className="section-label">VASP {bank.toUpperCase()}</p>
+      <h1>ウォレット</h1>
       {token === undefined ? (
         <p className="notice">セッションを確認中</p>
       ) : token ? (

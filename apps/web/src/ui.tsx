@@ -24,6 +24,9 @@ const labels: Record<string, string> = {
   invalidated: "無効",
   closed: "閉鎖",
   suspended: "停止中",
+  unregistered: "未登録",
+  blocked: "遮断",
+  revoked: "失効",
 };
 
 const reasons: Record<string, string> = {

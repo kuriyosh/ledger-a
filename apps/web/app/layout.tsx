@@ -15,7 +15,7 @@ export default function Layout({ children }: { children: ReactNode }) {
     <html lang="ja">
       <body>
         <a className="skip-link" href="#role-workspace">
-          役割の画面へ
+          アプリ画面へ
         </a>
         <Dashboard
           mode={process.env.LEDGERA_APP_MODE ?? "devnet"}

@@ -4,11 +4,15 @@ import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import { desc, eq } from "drizzle-orm";
 import {
+  type Address,
   createPublicClient,
   createWalletClient,
   encodeFunctionData,
+  getAddress,
   type Hash,
+  type Hex,
   http,
+  isAddress,
   keccak256,
   parseAbi,
   parseEther,
@@ -27,10 +31,35 @@ export const depositInput = z.strictObject({
   mintEth: z.literal("0.001"),
   action: z.enum(["probe", "none"]),
 });
-export const enforcementInput = z.strictObject({
-  route: z.enum(["direct", "gateway"]),
-  action: z.enum(actions),
-});
+export const enforcementInput = z
+  .strictObject({
+    route: z.enum(["direct", "gateway"]),
+    action: z.enum(actions),
+    toAddress: z
+      .string()
+      .refine((value) => isAddress(value))
+      .transform((value) => getAddress(value))
+      .optional(),
+    token: z.enum(["tJPY", "tUSD"]).optional(),
+    amount: z
+      .string()
+      .regex(/^[1-9]\d{0,77}$/)
+      .transform(BigInt)
+      .pipe(
+        z
+          .bigint()
+          .positive()
+          .max((1n << 256n) - 1n),
+      )
+      .optional(),
+  })
+  .refine(
+    (input) =>
+      input.action === "token-transfer" ||
+      (input.toAddress === undefined &&
+        input.token === undefined &&
+        input.amount === undefined),
+  );
 export const depositHash = z
   .string()
   .regex(/^0x[0-9a-fA-F]{64}$/)
@@ -46,6 +75,26 @@ const gas = {
 const valueFor = (action: Action) => (action === "eth-transfer" ? 1n : 0n);
 type Devnet = Extract<Deployment, { environment: "devnet" }>;
 type Database = Awaited<ReturnType<typeof openDatabase>>;
+
+export function enforcementCall(
+  input: z.infer<typeof enforcementInput>,
+  tokens: Pick<Deployment["contracts"], "tJPY" | "tUSD">,
+  sender: Address,
+): { to?: Address; data: Hex; value: bigint } {
+  if (input.action === "token-transfer")
+    return {
+      to: tokens[input.token ?? "tUSD"],
+      data: encodeFunctionData({
+        abi: ledgerTokenAbi,
+        functionName: "transfer",
+        args: [input.toAddress ?? sender, input.amount ?? 1_000_000n],
+      }),
+      value: 0n,
+    };
+  return input.action === "eth-transfer"
+    ? { to: sender, data: "0x", value: 1n }
+    : { data: "0x60006000f3", value: 0n };
+}
 
 export function enforcementDemo(
   database: Database,
@@ -79,7 +128,7 @@ export function enforcementDemo(
     account,
     transport: transport(urls.l1),
   });
-  const { kycRegistry, depositProbe, tUSD } = deployment.contracts;
+  const { kycRegistry, depositProbe, tJPY, tUSD } = deployment.contracts;
   const amount = (action: Action) =>
     gas[action] * maxFeePerGas + valueFor(action);
   const target = { address: kycRegistry, abi: kycRegistryAbi } as const;
@@ -92,7 +141,7 @@ export function enforcementDemo(
     });
 
   async function status() {
-    const [registry, enforced, balance, head, probeCount, l1Balance] =
+    const [registry, enforced, balance, head, probeCount, l1Balance, yen, usd] =
       await Promise.all([
         l2.readContract({
           ...target,
@@ -104,6 +153,14 @@ export function enforcementDemo(
         l2.getBlock({ blockTag: "latest" }),
         probe(),
         l1.getBalance({ address: account.address }),
+        ...[tJPY, tUSD].map((token) =>
+          l2.readContract({
+            address: token,
+            abi: ledgerTokenAbi,
+            functionName: "balanceOf",
+            args: [account.address],
+          }),
+        ),
       ]);
     const minFee = (head.baseFeePerGas ?? 0n) * 2n + 1n;
     return {
@@ -112,6 +169,7 @@ export function enforcementDemo(
       enforcementEnabled: enforced,
       l1BalanceWei: l1Balance.toString(),
       l2BalanceWei: balance.toString(),
+      balances: { tJPY: yen.toString(), tUSD: usd.toString() },
       probeCount: probeCount.toString(),
       maxFeePerGasWei: maxFeePerGas.toString(),
       minFeePerGasWei: minFee.toString(),
@@ -328,23 +386,7 @@ export function enforcementDemo(
       gas: gas[input.action],
       maxFeePerGas,
       maxPriorityFeePerGas: 1n,
-      value: valueFor(input.action),
-      to:
-        input.action === "deploy"
-          ? undefined
-          : input.action === "token-transfer"
-            ? tUSD
-            : account.address,
-      data:
-        input.action === "token-transfer"
-          ? encodeFunctionData({
-              abi: ledgerTokenAbi,
-              functionName: "transfer",
-              args: [account.address, 1_000_000n],
-            })
-          : input.action === "deploy"
-            ? "0x60006000f3"
-            : "0x",
+      ...enforcementCall(input, deployment.contracts, account.address),
     });
     const targetUrl =
       input.route === "direct" ? urls.direct : new URL("/rpc", urls.gateway);

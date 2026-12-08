@@ -5,12 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "./api";
+import { transactionOperation } from "./transaction-operation";
 import {
   type ChainTransaction,
   explorerHref,
   TransactionDetail,
   transactionAmount,
-  transactionKinds,
   transactionParticipants,
 } from "./transactions";
 import { ErrorNotice, formData, Status, shortAddress } from "./ui";
@@ -108,7 +108,7 @@ function TransactionList({ filter }: { filter?: ListFilter }) {
                 <tr>
                   <th scope="col">取引ハッシュ</th>
                   <th scope="col">ブロック / 時刻</th>
-                  <th scope="col">種類</th>
+                  <th scope="col">操作</th>
                   <th scope="col">送信元 → 宛先</th>
                   <th scope="col">結果 / 確定段階</th>
                 </tr>
@@ -118,6 +118,7 @@ function TransactionList({ filter }: { filter?: ListFilter }) {
                   const { from, to } =
                     tx.status === "success" ? transactionParticipants(tx) : tx;
                   const amount = transactionAmount(tx);
+                  const operation = transactionOperation(tx);
                   return (
                     <tr key={tx.hash}>
                       <td>
@@ -134,7 +135,22 @@ function TransactionList({ filter }: { filter?: ListFilter }) {
                         </time>
                       </td>
                       <td>
-                        {transactionKinds[tx.kind] ?? tx.kind}
+                        {operation.title}
+                        {operation.fields.map((field) => (
+                          <small key={field.label}>
+                            {field.label}:{" "}
+                            {field.address ? (
+                              <Link
+                                href={explorerHref(field.value)}
+                                title={field.value}
+                              >
+                                <code>{shortAddress(field.value)}</code>
+                              </Link>
+                            ) : (
+                              field.value
+                            )}
+                          </small>
+                        ))}
                         {amount && <small>{amount}</small>}
                       </td>
                       <td className="explorer-addresses">

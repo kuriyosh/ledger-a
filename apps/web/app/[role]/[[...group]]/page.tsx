@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { Auditor } from "../../../src/auditor";
-import { EnforcementDemo } from "../../../src/enforcement-demo";
+import { ExternalWallet } from "../../../src/enforcement-demo";
 import { Consortium, VaspAdmin } from "../../../src/management";
 import { roles } from "../../../src/roles";
 import { Wallet } from "../../../src/wallet";
@@ -16,7 +16,8 @@ export default async function RolePage({
   if (!selected) notFound();
   if (role === "attacker") {
     return (
-      <EnforcementDemo
+      <ExternalWallet
+        address={process.env.ATTACKER_ADDRESS}
         enabled={
           process.env.DEMO_MODE === "true" &&
           process.env.LEDGERA_APP_MODE !== "anvil"
