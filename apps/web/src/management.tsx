@@ -9,6 +9,7 @@ import {
 import { useRef, useState } from "react";
 import { api } from "./api";
 import { browserKey } from "./browser";
+import { TransferHistory } from "./transfer-history";
 import {
   baseAmount,
   displayAmount,
@@ -94,6 +95,7 @@ type RegistryStatus = {
 const statusNames = ["未登録", "有効", "停止", "遮断", "失効"];
 const adminTabs = [
   ["customers", "顧客"],
+  ["transfers", "送金履歴"],
   ["received", "トラベルルール（受信）"],
   ["sent", "トラベルルール（送信）"],
   ["alerts", "アラート"],
@@ -602,6 +604,7 @@ export function VaspAdmin({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
         ))}
       </fieldset>
       {tab === "customers" && <Customers service={service} demo={demo} />}
+      {tab === "transfers" && <TransferHistory service={service} />}
       {tab === "received" && <TravelRules service={service} direction="in" />}
       {tab === "sent" && <TravelRules service={service} direction="out" />}
       {tab === "alerts" && <Alerts service={service} />}

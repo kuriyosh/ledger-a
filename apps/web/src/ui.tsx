@@ -5,6 +5,7 @@ const labels: Record<string, string> = {
   pending: "審査中",
   approved: "承認済み",
   rejected: "却下",
+  created: "受付済み",
   submitted: "送信済み",
   confirmed: "完了",
   executable: "実行可能",
@@ -15,6 +16,7 @@ const labels: Record<string, string> = {
   tr_pending: "相手 VASP が確認中",
   tr_approved: "相手 VASP が承認",
   tr_rejected: "相手 VASP が却下",
+  tr_expired: "相手 VASP の承認期限切れ",
   quoted: "見積もり済み",
   expired: "期限切れ",
   reorged: "再編成で無効",
@@ -41,10 +43,10 @@ const reasons: Record<string, string> = {
   UNAUTHORIZED: "ログインを確認してください。",
 };
 
-export function Status({ value }: { value: string }) {
+export function Status({ value, label }: { value: string; label?: string }) {
   return (
     <span className="status" data-status={value}>
-      {labels[value] ?? value}
+      {label ?? labels[value] ?? value}
     </span>
   );
 }

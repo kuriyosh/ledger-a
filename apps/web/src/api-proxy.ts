@@ -21,7 +21,7 @@ const vasp: Rule[] = [
   },
   {
     method: "GET",
-    path: /^\/v1\/admin\/(customers|addresses|travel-rule|alerts|disclosure-requests)$/,
+    path: /^\/v1\/admin\/(customers|addresses|transfers|travel-rule|alerts|disclosure-requests)$/,
     auth: "admin",
   },
   {

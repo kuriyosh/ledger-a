@@ -57,6 +57,32 @@ test("blocks direct chain routes and cross-origin admin writes", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+test.each(["a", "b"])("routes transfer history to VASP %s", async (bank) => {
+  const service = `vasp-${bank}`;
+  const prefix = `VASP_${bank.toUpperCase()}`;
+  const path = ["v1", "admin", "transfers"];
+  const query = "?limit=12&before=tr_fixture";
+  const send = vi.fn<typeof fetch>(async () =>
+    Response.json({ transfers: [], nextCursor: null }),
+  );
+  const response = await proxyApi(
+    request(`/api/${service}/${path.join("/")}${query}`),
+    service,
+    path,
+    {
+      [`${prefix}_URL`]: `http://${service}:8620`,
+      [`${prefix}_ADMIN_TOKEN`]: `${service}-fixture`,
+    },
+    send,
+  );
+  expect(response.status).toBe(200);
+  expect(send.mock.calls[0][0]).toEqual(
+    new URL(`http://${service}:8620/v1/admin/transfers${query}`),
+  );
+  const headers = new Headers(send.mock.calls[0][1]?.headers);
+  expect(headers.get("Authorization")).toBe(`Bearer ${service}-fixture`);
+});
+
 test("requires a loopback host before forwarding either admin reads or writes", async () => {
   const send = vi.fn<typeof fetch>();
   const config = { VASP_A_ADMIN_TOKEN: "vasp-a-fixture" };
