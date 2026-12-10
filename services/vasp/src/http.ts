@@ -172,6 +172,14 @@ export function vaspApp(
   app.get("/v1/admin/customers", async (context) =>
     context.json({ customers: await store.listCustomers() }),
   );
+  app.get("/v1/admin/transfers", async (context) =>
+    context.json(
+      await transfers.history(
+        parse(historyLimit, context.req.query("limit")),
+        context.req.query("before"),
+      ),
+    ),
+  );
   app.get("/v1/admin/addresses", async (context) =>
     context.json({ addresses: await store.addresses() }),
   );

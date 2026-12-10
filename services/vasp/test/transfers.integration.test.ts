@@ -94,6 +94,23 @@ test.skipIf(!url)(
         (item) => item.direction === "in",
       );
       expect(prior?.status).toBe("confirmed");
+      const [latest] = await store.history(1);
+      expect(latest).toMatchObject({
+        transfer: { id: prior?.id, direction: "in" },
+        walletAddress: transferBytes(wallet.address),
+      });
+      const older = await store.history(2, latest.transfer.id);
+      expect(older.map(({ transfer }) => transfer.id)).toEqual([
+        accepted.value.id,
+      ]);
+      const peer = await openDatabase(url, "vasp_b", migrations);
+      try {
+        const peerStore = new TransferStore(peer.db, vault);
+        expect(await peerStore.history(2)).toEqual([]);
+      } finally {
+        await peer.close();
+      }
+
       const alerts = new AlertStore(database.db);
       const [candidate] = await alerts.candidates(undefined, 10);
       if (!candidate) throw new Error("Expected confirmed deposit to evaluate");

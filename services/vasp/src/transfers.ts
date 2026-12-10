@@ -53,11 +53,15 @@ export function transferService(
     );
   }
 
-  function view(row: Transfer) {
+  function tokenSymbol(row: Transfer) {
     const token = bytesToHex(row.token).toLowerCase();
-    const symbol = Object.entries(chain.tokens).find(
+    return Object.entries(chain.tokens).find(
       ([, address]) => address.toLowerCase() === token,
     )?.[0];
+  }
+
+  function view(row: Transfer) {
+    const symbol = tokenSymbol(row);
     if (!symbol) throw new Error("Unknown token in transfer record");
     return transferJson(row, symbol);
   }
@@ -355,6 +359,21 @@ export function transferService(
     },
     async list(id: string, limit: number) {
       return (await store.list(id, limit)).map(view);
+    },
+    async history(limit: number, before?: string) {
+      const rows = await store.history(limit + 1, before);
+      const page = rows.slice(0, limit);
+      return {
+        transfers: page.map(({ transfer, walletAddress }) => ({
+          ...transferJson(
+            transfer,
+            tokenSymbol(transfer) ?? getAddress(bytesToHex(transfer.token)),
+          ),
+          customerId: transfer.customerId,
+          walletAddress: walletAddress && getAddress(bytesToHex(walletAddress)),
+        })),
+        nextCursor: rows.length > limit ? page[limit - 1].transfer.id : null,
+      };
     },
     async get(customerId: string, id: string) {
       return view(await store.get(customerId, id));

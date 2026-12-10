@@ -443,6 +443,7 @@ VASP 間 API（署名付きリクエスト）。
 | メソッド | パス | 内容 |
 |---|---|---|
 | GET | `/v1/admin/customers` | 顧客の一覧 |
+| GET | `/v1/admin/transfers` | 自社の DB にある送金・入金の履歴 |
 | POST | `/v1/admin/customers/:id/kyc/approve` | KYC の承認 |
 | POST | `/v1/admin/customers/:id/kyc/reject` | KYC の却下 |
 | POST | `/v1/admin/customers/:id/suspend` | 自社で停止 |
@@ -459,6 +460,8 @@ VASP 間 API（署名付きリクエスト）。
 | GET | `/v1/admin/addresses` | 自社のアドレスと顧客名の対応 |
 
 `GET /v1/admin/addresses` は、チェーン表示の「VASP の DB にある情報」の列に使う。
+
+`GET /v1/admin/transfers` は、各 VASP の `transfers` を記録日時の新しい順に返す。顧客 ID、顧客のウォレットアドレス、取引の相手、金額、状態、取引ハッシュを含む。取得件数は `limit` で指定できる。次のページは、応答の `nextCursor` を `before` に指定して取得する。
 
 ### 8.3 デモ用の指定
 

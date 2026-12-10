@@ -184,6 +184,26 @@ export class TransferStore {
       .limit(limit);
   }
 
+  async history(limit: number, before?: string) {
+    const boundary = before
+      ? this.db
+          .select({ createdAt: transfers.createdAt, id: transfers.id })
+          .from(transfers)
+          .where(eq(transfers.id, before))
+      : undefined;
+    return this.db
+      .select({ transfer: transfers, walletAddress: wallets.address })
+      .from(transfers)
+      .leftJoin(wallets, eq(wallets.customerId, transfers.customerId))
+      .where(
+        boundary
+          ? sql`(${transfers.createdAt}, ${transfers.id}) < (${boundary})`
+          : undefined,
+      )
+      .orderBy(desc(transfers.createdAt), desc(transfers.id))
+      .limit(limit);
+  }
+
   async get(customerId: string, id: string) {
     const [row] = await this.db
       .select()
