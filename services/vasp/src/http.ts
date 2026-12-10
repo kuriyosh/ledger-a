@@ -129,6 +129,25 @@ export function vaspApp(
     if (!customer.address) return context.json({ tJPY: "0", tUSD: "0" });
     return context.json(await chain.balances(customer.address));
   });
+  if (demoMode) {
+    app.post("/v1/me/test-transaction", async (context) => {
+      const customer = await session(context.req.header("Authorization"));
+      if (!customer.address || customer.kycStatus !== "approved")
+        throw new ServiceError(
+          "KYC_REQUIRED",
+          "有効なウォレットが必要です。",
+          403,
+        );
+      const operation = await transfers.create(customer.id, {
+        to: customer.address,
+        symbol: "tJPY",
+        amount: 0n,
+        skipChecks: false,
+        submitOnRevert: false,
+      });
+      return context.json(operation, 201);
+    });
+  }
   app.post("/v1/me/transfers", async (context) => {
     const customer = await session(context.req.header("Authorization"));
     const transfer = parse(

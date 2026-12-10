@@ -24,6 +24,13 @@ export const roles = [
     section: "事業者",
   },
   {
+    path: "/issuer",
+    label: "発行体（信託）",
+    description: "tJPY の発行と自己勘定残高の確認",
+    section: "事業者",
+    demoOnly: true,
+  },
+  {
     path: "/consortium",
     label: "コンソーシアム",
     description: "申請、承認、実行",
@@ -42,3 +49,7 @@ export const roles = [
     section: "ウォレット",
   },
 ] as const;
+
+export function visibleRoles(demo: boolean) {
+  return roles.filter((role) => demo || !("demoOnly" in role));
+}

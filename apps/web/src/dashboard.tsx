@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { ChainPanel } from "./chain-panel";
 import { DemoControl } from "./demo-control";
-import { roles } from "./roles";
+import { visibleRoles } from "./roles";
 
 export function Dashboard({
   children,
@@ -27,6 +27,7 @@ export function Dashboard({
   );
   const pathname = usePathname();
   const explorer = pathname === "/explorer";
+  const roles = visibleRoles(demo);
   const selected = roles.find((role) => role.path === pathname);
   const screenLabel = explorer
     ? "チェーンの検証画面"

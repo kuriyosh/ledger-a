@@ -1,4 +1,5 @@
 import { setTimeout } from "node:timers/promises";
+import type { Address, Hash } from "viem";
 
 const origin = process.env.LEDGERA_WEB_URL ?? "http://127.0.0.1:3000";
 
@@ -10,6 +11,7 @@ export async function api<T>(
     token?: string;
     method?: "POST";
     status?: number;
+    idempotencyKey?: string;
   } = {},
 ): Promise<T> {
   const response = await fetch(new URL(`/api/${service}${path}`, origin), {
@@ -18,6 +20,9 @@ export async function api<T>(
       Accept: "application/json",
       ...(options.body && { "Content-Type": "application/json" }),
       ...(options.token && { Authorization: `Bearer ${options.token}` }),
+      ...(options.idempotencyKey && {
+        "Idempotency-Key": options.idempotencyKey,
+      }),
     },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     signal: AbortSignal.timeout(45_000),
@@ -34,6 +39,33 @@ export async function api<T>(
   }
   return data as T;
 }
+
+export const treasuryStatus = (bank: "a" | "b") =>
+  api<{ issuer: Address; address: Address; balance: string }>(
+    "demo",
+    `/v1/treasury/${bank}`,
+  );
+
+export const issueTjpy = (
+  bank: "a" | "b",
+  amount: string,
+  idempotencyKey?: string,
+) =>
+  api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/issue`, {
+    body: { amount },
+    idempotencyKey,
+  });
+
+export const depositTjpy = (
+  bank: "a" | "b",
+  to: string,
+  amount: string,
+  idempotencyKey?: string,
+) =>
+  api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/deposit`, {
+    body: { to, amount },
+    idempotencyKey,
+  });
 
 export async function waitFor<T>(
   check: () => Promise<T | undefined>,

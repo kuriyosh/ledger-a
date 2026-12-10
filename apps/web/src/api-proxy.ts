@@ -20,6 +20,12 @@ const vasp: Rule[] = [
     auth: "user",
   },
   {
+    method: "POST",
+    path: /^\/v1\/me\/test-transaction$/,
+    auth: "user",
+    demo: true,
+  },
+  {
     method: "GET",
     path: /^\/v1\/admin\/(customers|addresses|transfers|travel-rule|alerts|disclosure-requests)$/,
     auth: "admin",
@@ -129,7 +135,7 @@ function services(env: Environment): Record<string, Service> {
         },
         {
           method: "POST",
-          path: /^\/v1\/attacker\/(?:l1-deposit|l2-send)$/,
+          path: /^\/v1\/attacker\/(?:l1-deposit|l2-send|test-transaction)$/,
           demo: true,
           auth: "admin",
         },
@@ -148,8 +154,26 @@ function services(env: Environment): Record<string, Service> {
           demo: true,
         },
         {
+          method: "GET",
+          path: /^\/v1\/issuer\/overview$/,
+          auth: "admin",
+          demo: true,
+        },
+        {
           method: "POST",
           path: /^\/v1\/issuer\/mint$/,
+          auth: "admin",
+          demo: true,
+        },
+        {
+          method: "GET",
+          path: /^\/v1\/treasury\/[ab]$/,
+          auth: "admin",
+          demo: true,
+        },
+        {
+          method: "POST",
+          path: /^\/v1\/treasury\/[ab]\/(?:issue|deposit)$/,
           auth: "admin",
           demo: true,
         },

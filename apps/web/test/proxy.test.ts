@@ -57,6 +57,29 @@ test("blocks direct chain routes and cross-origin admin writes", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+test("exposes issuer balances and history only through the demo admin proxy", async () => {
+  const path = ["v1", "issuer", "overview"];
+  const from = request(`/api/demo/${path.join("/")}`);
+  const env = { GATEWAY_ADMIN_TOKEN: "demo-fixture" };
+  const send = vi.fn<typeof fetch>(async () =>
+    Response.json({ totalSupply: "1" }),
+  );
+  expect((await proxyApi(from, "demo", path, env, send)).status).toBe(404);
+  expect(send).not.toHaveBeenCalled();
+  const response = await proxyApi(
+    from,
+    "demo",
+    path,
+    { ...env, DEMO_MODE: "true" },
+    send,
+  );
+  expect(response.status).toBe(200);
+  expect(send).toHaveBeenCalledOnce();
+  expect(new Headers(send.mock.calls[0][1]?.headers).get("Authorization")).toBe(
+    "Bearer demo-fixture",
+  );
+});
+
 test.each(["a", "b"])("routes transfer history to VASP %s", async (bank) => {
   const service = `vasp-${bank}`;
   const prefix = `VASP_${bank.toUpperCase()}`;

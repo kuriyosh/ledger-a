@@ -85,6 +85,18 @@ export function shortAddress(value: string) {
   return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 }
 
+export function formatRegistryExpiry(account?: {
+  status: number;
+  validUntil: string;
+}) {
+  if (!account || account.status === 0) return "—";
+  if (account.validUntil === "0") return "無期限";
+  const date = new Date(Number(account.validUntil) * 1_000);
+  return Number.isNaN(date.getTime())
+    ? `${account.validUntil}（UNIX 秒）`
+    : `${date.toLocaleString("ja-JP", { timeZone: "UTC" })} UTC`;
+}
+
 export function displayAmount(value?: string) {
   if (value === undefined) return "—";
   const amount = BigInt(value);

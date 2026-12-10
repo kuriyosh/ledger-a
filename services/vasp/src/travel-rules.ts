@@ -72,8 +72,11 @@ export function travelRuleService(
   };
   const confirmationBatchSize = 20;
   let confirmationCursor: Buffer | undefined;
-  const tokens = [deployment.contracts.tJPY, deployment.contracts.tUSD].map(
-    (address) => address.toLowerCase(),
+  const tokens = new Map(
+    (["tJPY", "tUSD"] as const).map((symbol) => [
+      deployment.contracts[symbol].toLowerCase(),
+      symbol,
+    ]),
   );
 
   async function proof(message: TravelMessage) {
@@ -179,7 +182,7 @@ export function travelRuleService(
         message.beneficiaryVaspId !== ownId
       )
         throw denied();
-      if (!tokens.includes(message.token.toLowerCase()))
+      if (!tokens.has(message.token.toLowerCase()))
         throw new ServiceError(
           "TRAVEL_RULE_TOKEN_INVALID",
           "Unsupported token",
@@ -239,8 +242,11 @@ export function travelRuleService(
         return peerView(await store.decide(refId, { status: "rejected" }));
       return current(await store.decide(refId, await proof(row.payload)));
     },
-    list(direction?: "in" | "out") {
-      return store.listing(direction);
+    async list(direction?: "in" | "out") {
+      return (await store.listing(direction)).map((row) => ({
+        ...row,
+        tokenSymbol: tokens.get(row.message.token.toLowerCase()),
+      }));
     },
     async begin(row: Transfer, beneficiaryVaspId: number) {
       const customer = await customers.customer(row.customerId);

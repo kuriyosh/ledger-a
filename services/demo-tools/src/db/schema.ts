@@ -30,13 +30,14 @@ export const mintRequests = demo.table(
   "mint_requests",
   {
     id: text("id").primaryKey(),
-    token: text("token", { enum: ["tJPY", "tUSD"] }).notNull(),
+    token: text("token", { enum: ["tJPY", "tUSD"] }),
     recipient: bytes("recipient").notNull(),
     amount: numeric("amount", {
       precision: 78,
       scale: 0,
       mode: "bigint",
-    }).notNull(),
+    }),
+    sender: bytes("sender"),
     nonce: height("nonce").notNull(),
     firstBlock: height("first_block").notNull(),
     txHash: bytes("tx_hash").notNull().unique(),

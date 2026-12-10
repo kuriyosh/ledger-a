@@ -120,12 +120,13 @@ vasp-a、vasp-b、consortium、demo-tools も、L2 の読み取りは rpc-proxy 
 | 9 | vasp-b-admin | VASP B の Registry 更新 | - | ○ | OPERATOR / VASP 2 |
 | 10 | vasp-a-signer | VASP A のトラベルルール署名、VASP 間 API の署名 | - | - | VASP 1 の署名検証用アドレス |
 | 11 | vasp-b-signer | VASP B の同上 | - | - | VASP 2 の署名検証用アドレス |
-| 12 | vasp-b-treasury | VASP B の自己勘定。Quote に署名し、交換の相手方になる | - | - | VASP_TREASURY / VASP 2 |
+| 12 | vasp-b-treasury | VASP B の自己勘定。交換の相手方になり、顧客への tJPY 振替に署名する | - | - | VASP_TREASURY / VASP 2 |
 | 13 | issuer | トークンの Mint、Burn、凍結 | - | ○ | OPERATOR / VASP 0 |
 | 14 | consortium-1 | Safe の所有者 | - | ○ | OPERATOR / VASP 0 |
 | 15 | consortium-2 | 同上 | - | ○ | OPERATOR / VASP 0 |
 | 16 | consortium-3 | 同上 | - | ○ | OPERATOR / VASP 0 |
 | 17 | attacker | デモの外部者。登録しない | ○ | 試みる | なし |
+| 18 | vasp-a-treasury | VASP A の自己勘定。tJPY の発行を受け、顧客への振替に署名する | - | - | VASP_TREASURY / VASP 1 |
 
 - VASP ID 0 はネットワーク運営を表す。VASP ID 1 が VASP A、2 が VASP B。
 - vasp-b-treasury は取引を自分で送らない。必要な `approve` は代理送信で行う。

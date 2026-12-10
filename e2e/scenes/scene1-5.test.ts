@@ -12,7 +12,13 @@ import {
 } from "viem";
 import { beforeAll, describe, expect, test } from "vitest";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
-import { api, waitFor } from "./support.ts";
+import {
+  api,
+  depositTjpy,
+  issueTjpy,
+  treasuryStatus,
+  waitFor,
+} from "./support.ts";
 
 type Run = {
   run: number;
@@ -96,6 +102,12 @@ const mintAmount = "2000000000000";
 const buyAmount = "10000000000";
 const funded = { tJPY: mintAmount, tUSD: "0" };
 const swapped = { tJPY: "448000000000", tUSD: buyAmount };
+const issuerOverview = () =>
+  api<{
+    totalSupply: string;
+    treasuries: Record<"a" | "b", { address: Address; balance: string }>;
+    issues: { vasp: string; amount: string; status: string; txHash: Hash }[];
+  }>("demo", "/v1/issuer/overview");
 const baseFor = { A: "vasp-a", B: "vasp-b" } as const;
 const list = (bank: keyof typeof baseFor) =>
   api<{ customers: Customer[] }>(baseFor[bank], "/v1/admin/customers").then(
@@ -234,6 +246,64 @@ describe.skipIf(process.env.LEDGERA_E2E !== "1")(
           return { ...row, address: row.address };
       }, "Customer not approved");
       const session = await wallet(bank, customer.email);
+      if (symbol === "tJPY") {
+        const vasp = bank === "A" ? "a" : "b";
+        const key = `e2e-${run.run}-${label}`;
+        const before = await treasuryStatus(vasp);
+        const supplyBefore = (await issuerOverview()).totalSupply;
+        const issued = await issueTjpy(vasp, amount, key);
+        expect(await issueTjpy(vasp, amount, key)).toEqual(issued);
+        expect((await indexed(issued.txHash)).events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: "Transfer",
+              args: expect.objectContaining({
+                from: zeroAddress,
+                to: before.address,
+                value: amount,
+              }),
+            }),
+          ]),
+        );
+        expect((await balances(bank, session)).tJPY).toBe("0");
+        expect((await treasuryStatus(vasp)).balance).toBe(
+          (BigInt(before.balance) + BigInt(amount)).toString(),
+        );
+        const { txHash } = await depositTjpy(
+          vasp,
+          customer.address,
+          amount,
+          key,
+        );
+        expect((await indexed(txHash)).events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              name: "Transfer",
+              args: expect.objectContaining({
+                from: before.address,
+                to: customer.address,
+                value: amount,
+              }),
+            }),
+          ]),
+        );
+        expect((await treasuryStatus(vasp)).balance).toBe(before.balance);
+        const overview = await issuerOverview();
+        expect(overview.totalSupply).toBe(
+          (BigInt(supplyBefore) + BigInt(amount)).toString(),
+        );
+        expect(overview.treasuries[vasp]).toEqual({
+          address: before.address,
+          balance: before.balance,
+        });
+        expect(
+          overview.issues.find((row) => row.txHash === issued.txHash),
+        ).toMatchObject({ vasp, amount, status: "confirmed" });
+        expect(overview.issues.some((row) => row.txHash === txHash)).toBe(
+          false,
+        );
+        return { customer, session };
+      }
       const { txHash } = await post<{ txHash: Hash }>(
         "demo",
         "/v1/issuer/mint",
@@ -243,7 +313,7 @@ describe.skipIf(process.env.LEDGERA_E2E !== "1")(
       return { customer, session };
     }
 
-    test("場面 1 は承認と発行の後に残高を表示する", async () => {
+    test("場面 1 は自己勘定への発行と顧客への振替を確認する", async () => {
       const opened = await createWallet("A", "e2e-sato");
       sato = opened.customer;
       a = opened.session;

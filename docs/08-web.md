@@ -17,6 +17,7 @@
 | `/` | `/user/a` に移動 |
 | `/user/a`、`/user/b` | ユーザー（VASP のウォレットアプリ） |
 | `/vasp/a`、`/vasp/b` | VASP 管理 |
+| `/issuer` | 発行体（信託）。デモ時のみ |
 | `/consortium` | コンソーシアム |
 | `/auditor` | 監査者 |
 | `/attacker` | 外部ユーザー |
@@ -87,18 +88,28 @@
 
 | タブ | 内容 | 操作 |
 |---|---|---|
-| 顧客 | ID、氏名、KYC の状態、アドレス、Registry の状態 | 承認、却下、停止、停止の解除、入金（デモ） |
+| 顧客 | ID、氏名、KYC の状態、アドレス、Registry の状態と有効期限 | 承認、却下、停止、停止の解除、入金（デモ） |
 | 送金履歴 | 自社の DB に記録された送金・入金。記録日時、顧客 ID、双方のアドレス、金額、状態、失敗理由 | ページ送り、取引ハッシュをビューアーで開く |
-| トラベルルール（受信） | 送付 VASP、金額、受取人、氏名の照合結果、状態 | 承認、却下 |
-| トラベルルール（送信） | 相手 VASP、金額、状態、取引ハッシュ | - |
+| トラベルルール（受信） | 状態、送金額、双方の所属 VASP・氏名・アドレス、氏名の照合結果 | 承認、却下 |
+| トラベルルール（送信） | 状態、送金額、双方の所属 VASP・氏名・アドレス | - |
 | アラート | 規則、対象の顧客、金額、状態、根拠の入金の確定段階、申請の進行（承認 n / 2） | 凍結を申請、閉じる |
 | 開示請求 | アドレス、請求者、理由、状態 | 承認、却下 |
 
 - 「送金履歴」は `GET /v1/admin/transfers` から取得する。`confirmed` は「L2 取り込み済み」と表示する。
+
+- 受信・送信とも「残高・取引の詳細」を開くと、双方の tJPY・tUSD 残高と取得時点のブロックを表示する。参照 ID、記録日時、有効期限、取引ハッシュも確認できる。
+
 - 氏名などの個人情報が見えるのはこの画面とユーザー画面だけ。
 - 根拠の入金が再編成で消えたアラートは「無効」と表示する。遮断済みのアラートには「根拠の入金が消えた」と表示する（05 章 4.6）。
-- 「Registry の状態」は indexer から取る。VASP の DB の値と並べて表示する。
-- 「入金（デモ）」は、法定通貨の入金があったものとして、顧客のアドレスにトークンを発行する。demo-tools の `POST /v1/issuer/mint` を呼ぶ。`DEMO_MODE` のときだけ表示する。
+- Registry の状態と有効期限は indexer から取る。VASP の DB の値と並べて表示する。
+- 「tJPY の発行と自己勘定」では、発行体のアドレスと自社の自己勘定の残高を表示する。「自己勘定に発行する」で、発行体が自社の自己勘定に tJPY を発行する。
+- 顧客の「入金（デモ）」で tJPY を選ぶと、自社の自己勘定から顧客に振り替える。残高が足りない場合は先に発行する。tUSD を選んだ場合は、発行体が顧客に発行する。発行と入金の操作は `DEMO_MODE` のときだけ表示する。
+
+### 4.1 発行体（信託）画面
+
+- tJPY の総供給量、発行体とトークンのアドレス、VASP A・B の自己勘定残高を表示する。総供給量と残高は同じ L2 ブロックの値。
+- デモで自己勘定に発行した直近 20 件の発行先、金額、状態、取引ハッシュを表示する。取り込み済みの取引は取引ビューアーで開ける。
+- 表示には `GET /v1/issuer/overview` を使う。発行と顧客への振替は VASP 画面で行う。
 
 ## 5. コンソーシアム画面
 
@@ -149,7 +160,9 @@
 
 VASP に登録されていないアドレスのウォレット画面。通常のユーザーと同じ構成にする。利用者向けの画面は左側、検証用の操作とチェーン表示は右側に置く。
 
-Anvil でも設定済みの外部ユーザー用アドレスを表示し、コピーできる。登録状態の照会と検証操作は無効にする。「登録状態は未取得」と表示する。残高は取得しないため「—」と表示する。
+Anvil でも設定済みの外部ユーザー用アドレスを表示し、コピーできる。「登録状態は未取得」と表示する。残高は取得しないため「—」と表示する。
+
+デモ環境では、承認済みのユーザーと外部ユーザーのウォレット画面に「テスト取引を送信」を表示する。宛先は本人のアドレス、金額は 0 tJPY。承認済みのユーザーは VASP が代理送信し、取引をビューアーで確認できる。外部ユーザーの送信は Gateway が `SENDER_NOT_ALLOWED` で拒否する。この検証は Anvil でも使える。
 
 | 要素 | 内容 |
 |---|---|
@@ -202,13 +215,14 @@ Anvil でも設定済みの外部ユーザー用アドレスを表示し、コ�
 
 「オンチェーンにある情報」と「VASP の DB にある情報」を左右に並べる。
 
-| オンチェーン（誰でも見える） | | | | VASP の DB（その VASP だけ） |
-|---|---|---|---|---|
-| アドレス | VASP | 種別 | 状態 | 氏名 |
-| `0x12…ab` | VASP A | 顧客 | 有効 | 佐藤 太郎 |
-| `0x34…cd` | VASP B | 顧客 | 遮断 | Lim Wei |
+| オンチェーン（誰でも見える） | | | | | VASP の DB（その VASP だけ） |
+|---|---|---|---|---|---|
+| アドレス | VASP | 種別 | 状態 | 有効期限 | 氏名 |
+| `0x12…ab` | VASP A | 顧客 | 有効 | 2027/1/1 0:00:00 UTC | 佐藤 太郎 |
+| `0x34…cd` | VASP B | 顧客 | 遮断 | 無期限 | Lim Wei |
 
 - 左は indexer の `GET /v1/registry/accounts`。
+- 登録の有効期限は UTC で表示する。`validUntil` が 0 の登録済みアカウントは「無期限」と表示する。
 - 右は各 VASP の `GET /v1/admin/addresses`。列の見出しに「チェーンには載らない」と書く。
 - 右の列は表示の切替ができる。隠すと、チェーンから見える情報だけになる。
 - `DEMO_MODE` のときは、既定で現在のデモ回に登録されたアドレスだけを表示する。indexer に `registeredFromBlock`（回の開始ブロック）を渡す。「全期間」に切り替えると、運営側のアカウントと過去の回のアドレスも出る。
@@ -256,23 +270,33 @@ Anvil でも設定済みの外部ユーザー用アドレスを表示し、コ�
 | GET | `/v1/attacker/deposits/:l1TxHash` | Deposit の進行 |
 | GET | `/v1/attacker/deposits/latest` | 最新のデモ Deposit と L2 の状態 |
 | POST | `/v1/attacker/l2-send` | L2 に取引を送る |
-| POST | `/v1/issuer/mint` | 発行体の鍵でトークンを発行する |
+| GET | `/v1/issuer/overview` | tJPY の発行状況、VASP の自己勘定残高、デモでの発行履歴を返す |
+| POST | `/v1/issuer/mint` | 発行体の鍵で tUSD を発行する |
+| GET | `/v1/treasury/:vasp` | tJPY 発行体のアドレス、自己勘定のアドレスと残高を返す |
+| POST | `/v1/treasury/:vasp/issue` | 発行体が VASP の自己勘定に tJPY を発行する |
+| POST | `/v1/treasury/:vasp/deposit` | VASP の自己勘定から自社の顧客に tJPY を振り替える |
 | POST | `/v1/demo/reorder-next` | Gateway の `POST /admin/demo/reorder-next` を呼ぶ |
 | GET | `/v1/demo/state` | Gateway の `GET /admin/demo/state` を呼ぶ |
 | POST | `/v1/demo/runs` | 新しいデモ回を作る。`mise run demo-seed` が呼ぶ |
 | GET | `/v1/demo/runs/current` | 現在のデモ回 |
 
-外部ユーザーの照会と操作、発行、デモ回の開始には `Authorization: Bearer` で `GATEWAY_ADMIN_TOKEN` を送る。
+外部ユーザーの照会と操作、発行体の照会、発行と振替、デモ回の開始には `Authorization: Bearer` で `GATEWAY_ADMIN_TOKEN` を送る。
 
 `POST /v1/issuer/mint`
 
 ```json
-{ "token": "tJPY", "to": "0x…", "amount": "2000000000000" }
+{ "token": "tUSD", "to": "0x…", "amount": "1000000000" }
 ```
 
 - 発行体（issuer）の鍵で `LedgerToken.mint(to, amount)` に署名し、Gateway の `/rpc` に送る。
 - 取り込みが確認できると `txHash` と `status: "confirmed"` を返す。
 - 同じ `Idempotency-Key` と同じ発行内容で再送すると同じ取引を照合する。同じキーで発行内容が変わった場合は 409 を返す。
+
+`POST /v1/treasury/:vasp/issue` は `amount` を受け付ける。`POST /v1/treasury/:vasp/deposit` は `to` と `amount` を受け付ける。`:vasp` は `a` または `b`。金額は小数 6 桁の最小単位を文字列で指定する。
+
+- 発行先は指定した VASP の自己勘定。VASP A の自己勘定は、最初に発行するときに VASP A の管理者アカウントで Registry に登録する。
+- 振替は自己勘定の鍵で署名し、`LedgerForwarder` 経由で `LedgerToken.transfer()` を実行する。宛先は同じ VASP の有効な顧客アドレスに限る。
+- 発行と振替は別の取引。それぞれ、取り込みを確認すると `txHash` と `status: "confirmed"` を返す。同じ操作の再試行には同じ `Idempotency-Key` を使う。
 
 `POST /v1/attacker/l1-deposit`
 
@@ -384,13 +408,15 @@ Anvil でも設定済みの外部ユーザー用アドレスを表示し、コ�
 |---|---|
 | `PORT` | 8660 |
 | `DEMO_MODE` | true でなければ起動時に終了する |
-| `DATABASE_URL` | スキーマ名は `demo`。回を `runs` に、署名済み発行取引を `mint_requests` に保存する |
+| `DATABASE_URL` | スキーマ名は `demo`。回を `runs` に、発行・振替などの署名済み取引を `mint_requests` に保存する |
 | `DEPLOYMENTS_FILE` | |
 | `L1_RPC_URL`、`L2_RPC_URL`、`GATEWAY_URL` | `L2_RPC_URL` は読み取り用。rpc-proxy を指す |
 | `L2_DIRECT_RPC_URL` | op-reth の URL。外部ユーザーの直接送信だけに使う |
 | `ATTACKER_PRIVATE_KEY` | |
 | `ATTACKER_MAX_FEE_PER_GAS_WEI` | 外部ユーザーの取引の `maxFeePerGas`。既定は 3000000000（3 gwei） |
-| `ISSUER_PRIVATE_KEY` | |
+| `ISSUER_PRIVATE_KEY` | トークンの発行体の鍵。デモ用振替の代理送信にも使う |
+| `VASP_A_TREASURY_PRIVATE_KEY`、`VASP_B_TREASURY_PRIVATE_KEY` | 自己勘定からの振替に署名する鍵 |
+| `VASP_A_ADMIN_PRIVATE_KEY` | VASP A の自己勘定を Registry に登録する鍵 |
 | `GATEWAY_ADMIN_TOKEN` | |
 | `VASP_A_URL`、`VASP_B_URL`、`VASP_A_ADMIN_TOKEN`、`VASP_B_ADMIN_TOKEN` | デモ回の登場人物を作る |
 
@@ -403,7 +429,7 @@ Anvil でも設定済みの外部ユーザー用アドレスを表示し、コ�
 | `CONSORTIUM_URL`、`CONSORTIUM_ADMIN_TOKEN` | |
 | `INDEXER_URL`、`AUDITOR_URL`、`GATEWAY_URL`、`DEMO_TOOLS_URL` | |
 | `DEMO_MODE` | `true` のときデモ用の操作と API 中継が有効 |
-| `LEDGERA_APP_MODE` | Compose が設定する画面のモード。Anvil では外部ユーザーの操作を無効にする |
+| `LEDGERA_APP_MODE` | Compose が設定する画面のモード。Anvil では外部ユーザーの状態照会と DevNet 専用の操作を無効にする |
 | `WEB_ALLOWED_ORIGIN` | LAN で許可する 1 つのオリジン。スキーム、ホスト、ポートを指定 |
 | `AUDITOR_ADMIN_TOKEN` | 開示請求用の認証トークン |
 | `BATCHER_ADDRESS` | L1 タブから Sepolia Etherscan へリンクする Batcher のアドレス |

@@ -11,23 +11,38 @@ import {
   depositInput,
   enforcementDemo,
   enforcementInput,
+  externalTestTransaction,
 } from "./enforcement-demo.ts";
 import { demoEnv } from "./env.ts";
 import { mintChain, mintInput, mintService } from "./mint.ts";
 import { runService } from "./runs.ts";
+import {
+  depositCustomerInput,
+  issueInput,
+  treasuryService,
+  vaspParam,
+} from "./treasury.ts";
 
 const env = demoEnv.parse(process.env);
 const deployment = await readDeployment(env.DEPLOYMENTS_FILE);
-const chain = mintChain(
-  deployment,
-  env.L2_RPC_URL,
-  privateKeyToAccount(env.ISSUER_PRIVATE_KEY),
-);
+const issuer = privateKeyToAccount(env.ISSUER_PRIVATE_KEY);
+const chain = mintChain(deployment, env.L2_RPC_URL, issuer);
 await chain.verify();
 
 const migrations = fileURLToPath(new URL("./db/migrations/", import.meta.url));
 const database = await openDatabase(env.DATABASE_URL, "demo", migrations);
-const mint = mintService(database, chain, rawGateway(env.GATEWAY_URL));
+const treasury = treasuryService(
+  database,
+  deployment,
+  chain,
+  mintService(database, chain, rawGateway(env.GATEWAY_URL)),
+  issuer.address,
+  {
+    a: privateKeyToAccount(env.VASP_A_TREASURY_PRIVATE_KEY),
+    b: privateKeyToAccount(env.VASP_B_TREASURY_PRIVATE_KEY),
+  },
+  privateKeyToAccount(env.VASP_A_ADMIN_PRIVATE_KEY),
+);
 const runs = runService(
   database,
   env.GATEWAY_URL,
@@ -36,7 +51,7 @@ const runs = runService(
     B: { url: env.VASP_B_URL, adminToken: env.VASP_B_ADMIN_TOKEN },
   },
   chain.latest,
-  mint,
+  treasury.seed,
 );
 
 const hash = (value: string) => createHash("sha256").update(value).digest();
@@ -51,6 +66,26 @@ function authorize(header?: string) {
 }
 
 const app = serviceApp("demo-tools");
+const externalAccount = env.ATTACKER_PRIVATE_KEY
+  ? privateKeyToAccount(env.ATTACKER_PRIVATE_KEY)
+  : undefined;
+app.post("/v1/attacker/test-transaction", async (context) => {
+  authorize(context.req.header("Authorization"));
+  if (!externalAccount)
+    throw new ServiceError(
+      "EXTERNAL_TEST_UNAVAILABLE",
+      "外部ユーザーのデモ用アドレスが設定されていません。",
+      409,
+    );
+  return context.json(
+    await externalTestTransaction(
+      chain.client,
+      deployment,
+      env.GATEWAY_URL,
+      externalAccount,
+    ),
+  );
+});
 if (
   deployment.environment === "devnet" &&
   env.L1_RPC_URL &&
@@ -152,6 +187,10 @@ app.post("/v1/demo/reorder-next", (context) => {
   authorize(context.req.header("Authorization"));
   return gatewayControl("reorder-next", "POST");
 });
+app.get("/v1/issuer/overview", async (context) => {
+  authorize(context.req.header("Authorization"));
+  return context.json(await treasury.issuerOverview());
+});
 app.post("/v1/issuer/mint", async (context) => {
   authorize(context.req.header("Authorization"));
   const input = mintInput.safeParse(
@@ -160,7 +199,50 @@ app.post("/v1/issuer/mint", async (context) => {
   const key = context.req.header("Idempotency-Key") ?? randomUUID();
   if (!input.success || !/^[A-Za-z0-9._-]{1,80}$/.test(key))
     throw new ServiceError("INVALID_REQUEST", "Invalid mint request", 400);
-  return context.json(await mint(`api:${key}`, input.data), 201);
+  return context.json(await treasury.mint(`api:${key}`, input.data), 201);
+});
+app.get("/v1/treasury/:vasp", async (context) => {
+  authorize(context.req.header("Authorization"));
+  const vasp = vaspParam.safeParse(context.req.param("vasp"));
+  if (!vasp.success)
+    throw new ServiceError("INVALID_REQUEST", "VASP が不明です。", 400);
+  return context.json(await treasury.status(vasp.data));
+});
+app.post("/v1/treasury/:vasp/issue", async (context) => {
+  authorize(context.req.header("Authorization"));
+  const vasp = vaspParam.safeParse(context.req.param("vasp"));
+  const input = issueInput.safeParse(
+    await context.req.json().catch(() => undefined),
+  );
+  const key = context.req.header("Idempotency-Key") ?? randomUUID();
+  if (!vasp.success || !input.success || !/^[A-Za-z0-9._-]{1,80}$/.test(key))
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "発行する VASP と金額を指定してください。",
+      400,
+    );
+  return context.json(
+    await treasury.issue(key, vasp.data, input.data.amount),
+    201,
+  );
+});
+app.post("/v1/treasury/:vasp/deposit", async (context) => {
+  authorize(context.req.header("Authorization"));
+  const vasp = vaspParam.safeParse(context.req.param("vasp"));
+  const input = depositCustomerInput.safeParse(
+    await context.req.json().catch(() => undefined),
+  );
+  const key = context.req.header("Idempotency-Key") ?? randomUUID();
+  if (!vasp.success || !input.success || !/^[A-Za-z0-9._-]{1,80}$/.test(key))
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "入金先と金額を指定してください。",
+      400,
+    );
+  return context.json(
+    await treasury.deposit(key, vasp.data, input.data.to, input.data.amount),
+    201,
+  );
 });
 app.post("/v1/demo/runs", async (context) => {
   authorize(context.req.header("Authorization"));
