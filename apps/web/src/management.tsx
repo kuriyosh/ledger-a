@@ -6,19 +6,24 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import Link from "next/link";
 import { useRef, useState } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { browserKey } from "./browser";
+import { DemoTreasury, treasuryQueryKey } from "./demo-treasury";
+import { TransferHistory } from "./transfer-history";
 import {
   baseAmount,
   displayAmount,
   ErrorNotice,
+  formatRegistryExpiry,
   formData,
   jsonPost,
   Section,
   Status,
   shortAddress,
 } from "./ui";
+import { type WalletToken, walletTokens } from "./wallet-balances";
 
 type Customer = {
   id: string;
@@ -56,25 +61,29 @@ type Alert = {
   evidenceReorged: boolean;
   blockNumber: string;
 };
+type TravelParty = {
+  address: string;
+  naturalPerson: {
+    name: { primaryIdentifier: string; secondaryIdentifier: string };
+  };
+};
 type Travel = {
   refId: string;
   status: string;
   counterpartyVaspId: number;
   nameMatch: boolean | null;
   txHash: string | null;
-  payload?: {
+  tokenSymbol?: WalletToken;
+  createdAt: string;
+  decidedAt: string | null;
+  message: {
+    token: string;
     amount: string;
-    beneficiaryName?: {
-      primaryIdentifier: string;
-      secondaryIdentifier: string;
-    };
-  };
-  message?: {
-    amount: string;
-    beneficiaryName?: {
-      primaryIdentifier: string;
-      secondaryIdentifier: string;
-    };
+    expiry: number;
+    originatorVaspId: number;
+    beneficiaryVaspId: number;
+    originator: TravelParty;
+    beneficiary: TravelParty;
   };
 };
 type Disclosure = {
@@ -92,8 +101,10 @@ type RegistryStatus = {
   enforcementEnabled: boolean;
 };
 const statusNames = ["未登録", "有効", "停止", "遮断", "失効"];
+const registryAccountStatus = { active: 1, suspended: 2 } as const;
 const adminTabs = [
   ["customers", "顧客"],
+  ["transfers", "送金履歴"],
   ["received", "トラベルルール（受信）"],
   ["sent", "トラベルルール（送信）"],
   ["alerts", "アラート"],
@@ -122,7 +133,9 @@ export function safetyAt(block: string, chain?: RegistryStatus) {
   return "unsafe";
 }
 
-function Customers({ service, demo }: { service: string; demo: boolean }) {
+function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
+  const service = `vasp-${bank}`;
+  const cache = useQueryClient();
   const list = useQuery({
     queryKey: [service, "customers"],
     queryFn: () =>
@@ -142,10 +155,12 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
     }) =>
       api<{ txHash: string }>(
         "demo",
-        "/v1/issuer/mint",
+        input.token === "tJPY"
+          ? `/v1/treasury/${bank}/deposit`
+          : "/v1/issuer/mint",
         jsonPost(
           {
-            token: input.token,
+            ...(input.token !== "tJPY" && { token: input.token }),
             to: input.to,
             amount: baseAmount(input.amount),
           },
@@ -154,6 +169,11 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
       ),
     onSuccess: () => {
       mintIntent.current = undefined;
+      return cache.invalidateQueries({ queryKey: treasuryQueryKey(bank) });
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "MINT_FAILED")
+        mintIntent.current = undefined;
     },
   });
   const displayed = list.data?.customers.slice(page * 12, page * 12 + 12) ?? [];
@@ -161,7 +181,7 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
     queries: displayed.map(({ address }) => ({
       queryKey: ["indexer", "registry", address],
       queryFn: () =>
-        api<{ account: { status: number } }>(
+        api<{ account: { status: number; validUntil: string } }>(
           "indexer",
           `/v1/registry/accounts/${address}`,
         ),
@@ -179,7 +199,8 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
       <ul className="record-list">
         {displayed.map((customer, index) => {
           const path = `/v1/admin/customers/${customer.id}`;
-          const chain = registry[index].data?.account.status;
+          const account = registry[index].data?.account;
+          const chain = account?.status;
           return (
             <li key={customer.id}>
               <div className="record-title">
@@ -196,9 +217,12 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
                   </code>
                 )}
                 {customer.address && (
-                  <span>
-                    Registry {chain === undefined ? "—" : statusNames[chain]}
-                  </span>
+                  <>
+                    <span>
+                      Registry {chain === undefined ? "—" : statusNames[chain]}
+                    </span>
+                    <span>登録の有効期限 {formatRegistryExpiry(account)}</span>
+                  </>
                 )}
               </div>
               <div className="button-row">
@@ -227,14 +251,30 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
                 )}
                 {customer.kycStatus === "approved" && (
                   <>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={action.isPending}
-                      onClick={() => action.mutate({ path: `${path}/suspend` })}
-                    >
-                      停止
-                    </button>
+                    {chain === registryAccountStatus.active && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={action.isPending}
+                        onClick={() =>
+                          action.mutate({ path: `${path}/suspend` })
+                        }
+                      >
+                        停止
+                      </button>
+                    )}
+                    {chain === registryAccountStatus.suspended && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={action.isPending}
+                        onClick={() =>
+                          action.mutate({ path: `${path}/reinstate` })
+                        }
+                      >
+                        停止を解除
+                      </button>
+                    )}
                     {demo && customer.address && (
                       <button
                         type="button"
@@ -248,16 +288,6 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
                       </button>
                     )}
                   </>
-                )}
-                {customer.kycStatus === "suspended" && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={action.isPending}
-                    onClick={() => action.mutate({ path: `${path}/reinstate` })}
-                  >
-                    停止を解除
-                  </button>
                 )}
               </div>
             </li>
@@ -339,6 +369,118 @@ function Customers({ service, demo }: { service: string; demo: boolean }) {
   );
 }
 
+function TravelPartySummary({
+  label,
+  party,
+  vaspId,
+}: {
+  label: string;
+  party: TravelParty;
+  vaspId: number;
+}) {
+  const { primaryIdentifier, secondaryIdentifier } = party.naturalPerson.name;
+  return (
+    <div>
+      <strong>{label}</strong>
+      <p>
+        VASP {vaspId} · {primaryIdentifier} {secondaryIdentifier}
+      </p>
+      <code>{party.address}</code>
+    </div>
+  );
+}
+
+function TravelBalance({ label, address }: { label: string; address: string }) {
+  const data = useQuery({
+    queryKey: ["indexer", "travel-rule-balance", address],
+    queryFn: () =>
+      api<{ blockNumber: string; balances: Record<WalletToken, string> }>(
+        "indexer",
+        `/v1/accounts/${address}/balances`,
+      ),
+    refetchInterval: 5_000,
+  });
+  const snapshot = data.data;
+  return (
+    <div>
+      <strong>{label}</strong>
+      {snapshot && (
+        <>
+          <p>
+            {walletTokens
+              .map(
+                (token) =>
+                  `${displayAmount(snapshot.balances[token])} ${token}`,
+              )
+              .join(" · ")}
+          </p>
+          <p className="small-note">ブロック {snapshot.blockNumber}</p>
+        </>
+      )}
+      {data.isPending && <p className="small-note">残高を取得中…</p>}
+      <ErrorNotice error={data.error} />
+    </div>
+  );
+}
+
+function TravelDetails({ row }: { row: Travel }) {
+  const [open, setOpen] = useState(false);
+  const { message } = row;
+  return (
+    <details
+      className="travel-details"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>残高・取引の詳細</summary>
+      {open && (
+        <>
+          <p className="small-note">インデクサーが取得した最新の残高</p>
+          <div className="travel-parties">
+            <TravelBalance
+              label="送信元の残高"
+              address={message.originator.address}
+            />
+            <TravelBalance
+              label="受取先の残高"
+              address={message.beneficiary.address}
+            />
+          </div>
+        </>
+      )}
+      <dl className="travel-metadata">
+        <dt>参照 ID</dt>
+        <dd>
+          <code>{row.refId}</code>
+        </dd>
+        <dt>トークンのアドレス</dt>
+        <dd>
+          <code>{message.token}</code>
+        </dd>
+        <dt>記録日時</dt>
+        <dd>{new Date(row.createdAt).toLocaleString("ja-JP")}</dd>
+        <dt>有効期限</dt>
+        <dd>{new Date(message.expiry * 1_000).toLocaleString("ja-JP")}</dd>
+        {row.decidedAt && (
+          <>
+            <dt>判定日時</dt>
+            <dd>{new Date(row.decidedAt).toLocaleString("ja-JP")}</dd>
+          </>
+        )}
+        <dt>チェーン上の取引</dt>
+        <dd>
+          {row.txHash ? (
+            <Link href={`/explorer?q=${row.txHash}`}>
+              <code>{row.txHash}</code>
+            </Link>
+          ) : (
+            "—"
+          )}
+        </dd>
+      </dl>
+    </details>
+  );
+}
+
 function TravelRules({
   service,
   direction,
@@ -362,13 +504,13 @@ function TravelRules({
         direction === "in" ? "受信したトラベルルール" : "送信したトラベルルール"
       }
     >
-      {!data.data?.messages.length && (
+      {data.isPending && <p className="notice">トラベルルールを取得中…</p>}
+      {data.data?.messages.length === 0 && (
         <p className="notice">申請がありません。</p>
       )}
       <ul className="record-list">
         {data.data?.messages.map((row) => {
-          const payload = row.payload ?? row.message;
-          const name = payload?.beneficiaryName;
+          const { message } = row;
           return (
             <li key={row.refId}>
               <div className="record-title">
@@ -376,21 +518,26 @@ function TravelRules({
                 <Status value={row.status} />
               </div>
               <div className="button-row">
-                {payload?.amount && (
-                  <span>{displayAmount(payload.amount)}</span>
-                )}
-                {name && (
-                  <span>
-                    {name.primaryIdentifier} {name.secondaryIdentifier}
-                  </span>
-                )}
+                <span>
+                  送金額 {displayAmount(message.amount)} {row.tokenSymbol}
+                </span>
                 {row.nameMatch !== null && (
                   <span>氏名照合 {row.nameMatch ? "一致" : "不一致"}</span>
                 )}
-                {row.txHash && (
-                  <code title={row.txHash}>{shortAddress(row.txHash)}</code>
-                )}
               </div>
+              <div className="travel-parties">
+                <TravelPartySummary
+                  label="送信元"
+                  party={message.originator}
+                  vaspId={message.originatorVaspId}
+                />
+                <TravelPartySummary
+                  label="受取先"
+                  party={message.beneficiary}
+                  vaspId={message.beneficiaryVaspId}
+                />
+              </div>
+              <TravelDetails row={row} />
               {direction === "in" && row.status === "pending" && (
                 <div className="button-row">
                   <button
@@ -601,7 +748,13 @@ export function VaspAdmin({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
           </button>
         ))}
       </fieldset>
-      {tab === "customers" && <Customers service={service} demo={demo} />}
+      {tab === "customers" && (
+        <>
+          {demo && <DemoTreasury bank={bank} />}
+          <Customers bank={bank} demo={demo} />
+        </>
+      )}
+      {tab === "transfers" && <TransferHistory service={service} />}
       {tab === "received" && <TravelRules service={service} direction="in" />}
       {tab === "sent" && <TravelRules service={service} direction="out" />}
       {tab === "alerts" && <Alerts service={service} />}

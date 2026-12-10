@@ -11,7 +11,13 @@ import {
   transactionAmount,
   transactionParticipants,
 } from "./transactions";
-import { ErrorNotice, jsonPost, Status, shortAddress } from "./ui";
+import {
+  ErrorNotice,
+  formatRegistryExpiry,
+  jsonPost,
+  Status,
+  shortAddress,
+} from "./ui";
 
 type ChainStatus = {
   indexedBlock: string;
@@ -26,6 +32,7 @@ type Registry = {
   vaspId: number;
   kind: number;
   status: number;
+  validUntil: string;
 };
 type Named = { address: string; familyName: string; givenName: string };
 const tabs = [
@@ -281,6 +288,7 @@ function RegistryList({ demo }: { demo: boolean }) {
               <th>VASP</th>
               <th>種別</th>
               <th>状態</th>
+              <th>有効期限</th>
               {names && <th>氏名（チェーンには載らない）</th>}
             </tr>
           </thead>
@@ -295,6 +303,7 @@ function RegistryList({ demo }: { demo: boolean }) {
                 <td>{entry.vaspId}</td>
                 <td>{registryKind[entry.kind]}</td>
                 <td>{registryStatus[entry.status]}</td>
+                <td>{formatRegistryExpiry(entry)}</td>
                 {names && (
                   <td>{byAddress.get(entry.address.toLowerCase()) ?? "—"}</td>
                 )}

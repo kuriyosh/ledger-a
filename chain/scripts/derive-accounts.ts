@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   stat,
   writeFile,
@@ -33,6 +34,7 @@ const accountNames = [
   "CONSORTIUM_2",
   "CONSORTIUM_3",
   "ATTACKER",
+  "VASP_A_TREASURY",
 ] as const;
 
 const secretNames = [
@@ -105,14 +107,32 @@ export async function generateAccounts(mnemonic: string, output: string) {
       if ((await stat(output)).mode & 0o077) {
         throw new Error(`${output} must be accessible only to its owner`);
       }
-      const existing = parseEnv(await readFile(output, "utf8"));
+      const saved = await readFile(output, "utf8");
+      const existing = parseEnv(saved);
+      const addedNames = [
+        "VASP_A_TREASURY_PRIVATE_KEY",
+        "VASP_A_TREASURY_ADDRESS",
+      ];
+      const canAddTreasury = addedNames.every((name) => !(name in existing));
       if (
-        accountEnv.some(([name, value]) => existing[name] !== value) ||
+        accountEnv.some(
+          ([name, value]) =>
+            existing[name] !== value &&
+            !(canAddTreasury && addedNames.includes(name)),
+        ) ||
         secretNames.some((name) => !/^[0-9a-f]{64}$/.test(existing[name] ?? ""))
       ) {
         throw new Error(
           `${output} does not match the requested accounts or is incomplete`,
         );
+      }
+      if (canAddTreasury) {
+        const treasury = accountEnv
+          .filter(([name]) => addedNames.includes(name))
+          .map(([name, value]) => `${name}=${value}\n`)
+          .join("");
+        await writeFile(tempFile, `${saved.trimEnd()}\n${treasury}`);
+        await rename(tempFile, output);
       }
     }
   } finally {

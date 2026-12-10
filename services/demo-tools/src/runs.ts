@@ -4,7 +4,8 @@ import { desc, eq, isNotNull } from "drizzle-orm";
 import { getAddress, isAddress } from "viem";
 import { z } from "zod";
 import { runs } from "./db/schema.ts";
-import { exclusive, type mintService } from "./mint.ts";
+import { exclusive } from "./mint.ts";
+import type { treasuryService } from "./treasury.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>;
 type Run = typeof runs.$inferSelect;
@@ -174,7 +175,7 @@ export function runService(
   gateway: string,
   peers: Record<"A" | "B", Peer>,
   latest: () => Promise<bigint>,
-  mint: ReturnType<typeof mintService>,
+  seed: ReturnType<typeof treasuryService>["seed"],
 ) {
   return {
     start() {
@@ -205,10 +206,14 @@ export function runService(
         for (const person of people) {
           const to = await register(peers[person.vasp], person, active.run);
           if ("balance" in person)
-            await mint(`run:${active.run}:${person.name}`, {
-              ...person.balance,
-              to,
-            });
+            await seed(
+              `run:${active.run}:${person.name}`,
+              person.vasp === "A" ? "a" : "b",
+              {
+                ...person.balance,
+                to,
+              },
+            );
         }
         await database.db
           .update(runs)

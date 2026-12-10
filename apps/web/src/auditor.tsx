@@ -6,6 +6,7 @@ import { api } from "./api";
 import {
   displayAmount,
   ErrorNotice,
+  formatRegistryExpiry,
   formData,
   jsonPost,
   Section,
@@ -392,13 +393,7 @@ function AddressTrace({ address }: { address: string }) {
               </div>
               <div>
                 <dt>有効期限</dt>
-                <dd>
-                  {state.registry.validUntil === "0"
-                    ? "—"
-                    : new Date(
-                        Number(state.registry.validUntil) * 1000,
-                      ).toLocaleString("ja-JP")}
-                </dd>
+                <dd>{formatRegistryExpiry(state.registry)}</dd>
               </div>
             </dl>
             <ul className="history">

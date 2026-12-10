@@ -355,7 +355,7 @@ Anvil は `chain/runtime/anvil/` に対応する 2 ファイルを作る。
 | B | Tan Mei | 1,000 tUSD |
 | B | Lee Jun | なし |
 
-- demo-tools が各 VASP の API を呼んで作る。申込、KYC の承認、発行の順。
+- demo-tools が各 VASP の API を呼び、申込と KYC 承認を行う。tJPY は VASP A の自己勘定への発行後に振り替える。tUSD は顧客に発行する。
 - 実行のたびに回の番号が 1 増える。メールアドレスは回ごとに変わる（例: `lim.r3@example.com`）。同じ氏名で別のアドレスの顧客になる。
 - その時点の通番とブロックを、回の開始位置として記録する。
 

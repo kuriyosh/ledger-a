@@ -6,6 +6,7 @@ import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
 import type { rawGateway } from "@ledgera/shared/raw-gateway";
 import { eq } from "drizzle-orm";
 import {
+  type Address,
   bytesToHex,
   createPublicClient,
   encodeFunctionData,
@@ -25,20 +26,23 @@ type Database = Awaited<ReturnType<typeof openDatabase>>;
 type Mint = typeof mintRequests.$inferSelect;
 const toBytes = (value: Hex) => Buffer.from(value.slice(2), "hex");
 
+export const tokenRecipient = z
+  .string()
+  .refine((value) => isAddress(value), { abort: true })
+  .transform((value) => getAddress(value))
+  .refine((value) => value !== zeroAddress);
+export const tokenAmount = z
+  .string()
+  .regex(/^[1-9]\d{0,77}$/)
+  .transform(BigInt)
+  .pipe(z.bigint().max((1n << 256n) - 1n));
 export const mintInput = z.strictObject({
   token: z.enum(["tJPY", "tUSD"]),
-  to: z
-    .string()
-    .refine((value) => isAddress(value), { abort: true })
-    .transform((value) => getAddress(value))
-    .refine((value) => value !== zeroAddress),
-  amount: z
-    .string()
-    .regex(/^[1-9]\d{0,77}$/)
-    .transform(BigInt)
-    .pipe(z.bigint().max((1n << 256n) - 1n)),
+  to: tokenRecipient,
+  amount: tokenAmount,
 });
-type MintInput = z.output<typeof mintInput>;
+export type MintInput = z.output<typeof mintInput>;
+type OperationInput = MintInput | { token: null; amount: null; to: Address };
 
 export function mintChain(
   deployment: Deployment,
@@ -54,6 +58,7 @@ export function mintChain(
   });
 
   return {
+    client,
     latest: () => client.getBlockNumber({ cacheTime: 0 }),
     async verify() {
       if ((await client.getChainId()) !== deployment.chainId)
@@ -69,24 +74,28 @@ export function mintChain(
         )
           throw new Error("Demo issuer key must be a token agent");
     },
-    async build(input: MintInput) {
-      const to = deployment.contracts[input.token];
-      const data = encodeFunctionData({
-        abi: ledgerTokenAbi,
-        functionName: "mint",
-        args: [input.to, input.amount],
-      });
+    mint(input: MintInput) {
+      return this.build(
+        deployment.contracts[input.token],
+        encodeFunctionData({
+          abi: ledgerTokenAbi,
+          functionName: "mint",
+          args: [input.to, input.amount],
+        }),
+      );
+    },
+    async build(to: Address, data: Hex, sender = issuer) {
       const [head, nonce, estimatedGas] = await Promise.all([
         client.getBlock(),
         client.getTransactionCount({
-          address: issuer.address,
+          address: sender.address,
           blockTag: "pending",
         }),
-        client.estimateGas({ account: issuer.address, to, data }),
+        client.estimateGas({ account: sender.address, to, data }),
       ]);
       const minimum = 2n * (head.baseFeePerGas ?? 0n) + 1n;
       const cap = 100_000_000_000n;
-      const rawTx = await issuer.signTransaction({
+      const rawTx = await sender.signTransaction({
         chainId: deployment.chainId,
         type: "eip1559",
         to,
@@ -97,6 +106,7 @@ export function mintChain(
         maxPriorityFeePerGas: 1n,
       });
       return {
+        sender: toBytes(sender.address),
         rawTx: toBytes(rawTx),
         txHash: toBytes(keccak256(rawTx)),
         nonce: BigInt(nonce),
@@ -125,6 +135,9 @@ export function mintChain(
       return this.receipt(hash);
     },
     async replaced(request: Mint) {
+      const sender = request.sender
+        ? bytesToHex(request.sender)
+        : issuer.address;
       return finalizedReplacement(
         {
           finalized: () =>
@@ -139,13 +152,13 @@ export function mintChain(
           },
           countAt: (blockHash) =>
             client.getTransactionCount({
-              address: issuer.address,
+              address: sender,
               blockHash,
               requireCanonical: true,
             }),
         },
         {
-          sender: issuer.address,
+          sender,
           nonce: Number(request.nonce),
           txHash: bytesToHex(request.txHash),
           firstBlock: request.firstBlock,
@@ -181,11 +194,11 @@ export function mintService(
   async function settle(request: Mint) {
     const txHash = bytesToHex(request.txHash);
     const pending = () =>
-      new ServiceError("MINT_PENDING", "Waiting for mint transaction", 503, {
+      new ServiceError("MINT_PENDING", "取引結果を確認しています。", 503, {
         txHash,
       });
     const failed = () =>
-      new ServiceError("MINT_FAILED", "Mint transaction failed", 422, {
+      new ServiceError("MINT_FAILED", "取引に失敗しました。", 422, {
         txHash,
       });
     let receipt = await chain.receipt(txHash);
@@ -221,30 +234,44 @@ export function mintService(
     return { txHash, status };
   }
 
-  return (key: string, input: MintInput) =>
-    exclusive(database, "issuer", async () => {
-      const recipient = toBytes(input.to);
-      const [existing] = await database.db
-        .select()
-        .from(mintRequests)
-        .where(eq(mintRequests.id, key));
-      if (
-        existing &&
-        (existing.token !== input.token ||
-          existing.amount !== input.amount ||
-          !existing.recipient.equals(recipient))
-      )
-        throw new ServiceError(
-          "MINT_KEY_CONFLICT",
-          "Mint idempotency key has different input",
-          409,
-        );
+  async function existing(key: string, input: OperationInput) {
+    const recipient = toBytes(input.to);
+    const [record] = await database.db
+      .select()
+      .from(mintRequests)
+      .where(eq(mintRequests.id, key));
+    if (
+      record &&
+      (record.token !== input.token ||
+        record.amount !== input.amount ||
+        !record.recipient.equals(recipient))
+    )
+      throw new ServiceError(
+        "MINT_KEY_CONFLICT",
+        "同じ操作 ID に異なる入力が指定されました。",
+        409,
+      );
 
+    return record;
+  }
+
+  return {
+    async resume(key: string, input: OperationInput) {
+      const record = await existing(key, input);
+      return record ? settle(record) : undefined;
+    },
+    async submit(
+      key: string,
+      input: OperationInput,
+      prepare: () => ReturnType<typeof chain.build>,
+    ) {
+      const record = await existing(key, input);
+      if (record) return settle(record);
       const [pending] = await database.db
         .select()
         .from(mintRequests)
         .where(eq(mintRequests.status, "pending"));
-      if (pending && pending.id !== key) {
+      if (pending) {
         try {
           await settle(pending);
         } catch (error) {
@@ -252,17 +279,17 @@ export function mintService(
             throw error;
         }
       }
-      if (existing) return settle(existing);
       const [prepared] = await database.db
         .insert(mintRequests)
         .values({
           id: key,
           token: input.token,
-          recipient,
+          recipient: toBytes(input.to),
           amount: input.amount,
-          ...(await chain.build(input)),
+          ...(await prepare()),
         })
         .returning();
       return settle(prepared);
-    });
+    },
+  };
 }
