@@ -2,9 +2,11 @@
 
 ## はじめに
 
-ledgerA は、Ethereum Sepolia を L1 とする OP Stack の L2 を使う。VASP が顧客と取引依頼を管理し、L2 が取引の実行と記録を担う。この文書では、構成要素の役割と、取引・データが通る経路を説明する。業務要件は [プロジェクト概要](overview.md) を参照。
+この文書では、取引の送信・読み取り経路を図で示す。各サービスとコントラクトの役割、検査する条件、データの保管先を説明する。受付順を監査できる範囲と、Sequencer の障害に対応する構成も扱う。
 
 ## 全体構成
+
+ledgerA の台帳は、Ethereum Sepolia を L1 とする OP Stack の L2 である。VASP が顧客から依頼を受け、Gateway が取引を Sequencer へ送る。L2 が実行結果を記録し、Indexer がその履歴を取り込む。
 
 ### 取引の送信
 
@@ -14,7 +16,7 @@ ledgerA は、Ethereum Sepolia を L1 とする OP Stack の L2 を使う。VASP
 - Gateway は VASP ごとの代理送信アカウントで L2 取引を作る。ガス代はこのアカウントが払う。VASP の管理者操作やコンソーシアムの承認など、運営側が署名した L2 取引も同じ受付を通る。
 - Gateway は受付通番を振り、署名付き受付証（Receipt）を保存する。受付済みの L2 取引を通番順に Sequencer へ転送する。
 - 発行体によるデモ用の発行は `demo-tools` が署名する。VASP の自己勘定から顧客への振替も `demo-tools` が組み立て、Gateway を通す。
-- デモでは、Gateway を通らない L2 への直接送信や、L1 の `OptimismPortal` から L2 へ取り込む Deposit も使い、経路ごとに検査が働くことを見せる。
+- 検証用の `demo-tools` には、L2 へ直接送信する経路もある。L1 の `OptimismPortal` に送った Deposit は、L1 から L2 ブロックへ取り込まれる。
 
 ### ブロックの生成と読み取り
 
@@ -44,7 +46,7 @@ VASP、コンソーシアム、Indexer などは `rpc-proxy` から L2 を読む
 | `AtomicSwap` | 署名付き見積もりを検証し、tJPY と tUSD を同じ取引で交換する |
 | `ReceiptLog` | Gateway が投稿する受付ログのハッシュと通番の範囲を L2 に記録する |
 
-### 取引を検査する箇所
+## 取引を検査する箇所
 
 ![Gateway と取引プールでの早期拒否、状態遷移での取引送信者の検査、代理署名者と資産移転の検査](figures/validation-layers.drawio.svg)
 
@@ -52,7 +54,7 @@ Gateway と取引プールは、不適格な取引を取り込み前に拒否す
 
 代理送信では、実行層が見る送信者は代理送信アカウントになる。`LedgerForwarder` が元の署名者の発信資格を検査する。資産の移転時は `LedgerToken` が送り手と受け手の保有資格、凍結、トラベルルールの承認を検査する。
 
-### データの境界
+## データの保管先と閲覧権限
 
 ![アドレスと残高を L2 に記録し、個人情報と秘密鍵を VASP が保管する。受付ログは Gateway、検索用データは Indexer が持つ](figures/data-boundaries.drawio.svg)
 
@@ -69,11 +71,13 @@ Gateway と取引プールは、不適格な取引を取り込み前に拒否す
 - 監査ツールは、受付証の署名、ハッシュ連鎖、L2 のコミットを照合する。通番をブロック番号とブロック内の位置に照らし、順序の逆転、理由を確認できない未取り込み、受付証がない取り込みを報告する。L1 Deposit は受付順の検査対象外。
 - Gateway が受付証を発行せずに破棄し、L2 に記録も残らない取引は検出できない。受付証を受け取った後の取り扱いを監査する仕組みである。
 
-## 可用性と実行環境
+## Sequencer の冗長化
 
 ![HA 構成では 3 組の op-conductor が Raft でリーダーを選び、Gateway と op-batcher が追従する](figures/ha-topology.drawio.svg)
 
 HA 構成では、同じ運営者が 3 組の Sequencer を動かす。`op-conductor` が Raft でリーダーを 1 組選び、その `op-node` がブロックを作る。切替時、Gateway は新しいリーダーを確認し、受付済みで未取り込みの取引を通番順に再送する。Gateway 自体は単一のため、停止中は新規取引を受け付けられない。
+
+## 実行環境と検証範囲
 
 | 実行環境 | 構成 | 確認できること |
 |---|---|---|
@@ -81,7 +85,7 @@ HA 構成では、同じ運営者が 3 組の Sequencer を動かす。`op-condu
 | Sepolia DevNet（`devnet`） | Sepolia 上の OP Stack。Sequencer 1 組 | 改造版の実行層、L1 Deposit、バッチの投稿と再導出 |
 | HA（`devnet-ha`） | Sepolia 上の OP Stack。Sequencer 3 組 | DevNet の確認項目に加え、リーダーの切替と Gateway の再送 |
 
-DevNet で検証する L1 の範囲は、バッチの投稿と L2 ブロックの再導出まで。L1 への出金や Fault Proof は扱わない。
+DevNet では、L1 からの Deposit の取り込み、L1 へのバッチ投稿、そのデータからの L2 ブロックの再導出を検証する。L1 への出金や Fault Proof は扱わない。
 
 ## 技術スタック
 
@@ -93,4 +97,10 @@ DevNet で検証する L1 の範囲は、バッチの投稿と L2 ブロック�
 | データベース | PostgreSQL、Drizzle ORM |
 | 起動とツール管理 | Docker Compose、mise |
 
-バージョンは [mise.toml](../mise.toml) と各パッケージの設定を参照。機能ごとのコードは [コード案内](code-deep-dive.md)、操作と確認結果は [デモ手順](demo.md)、環境の起動は [README](../README.md) を参照。
+ツールとイメージのバージョンは mise の設定に、各サービスの依存関係はそのパッケージの設定に定義する。 [mise.toml](../mise.toml)
+
+## 関連資料
+
+- プロジェクトの目的と業務要件は [概要](overview.md) を参照。
+- 関数の呼び出し順とテストは [コード案内](code-deep-dive.md) を参照。
+- 環境の起動と各画面の操作は [README](../README.md) と [デモ手順](demo.md) を参照。
