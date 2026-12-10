@@ -14,6 +14,7 @@ import {
   http,
   isAddress,
   keccak256,
+  type PublicClient,
   parseAbi,
   parseEther,
   TransactionReceiptNotFoundError,
@@ -94,6 +95,74 @@ export function enforcementCall(
   return input.action === "eth-transfer"
     ? { to: sender, data: "0x", value: 1n }
     : { data: "0x60006000f3", value: 0n };
+}
+
+export async function externalTestTransaction(
+  client: Pick<
+    PublicClient,
+    "getBlock" | "getTransactionCount" | "readContract"
+  >,
+  deployment: Deployment,
+  gateway: string,
+  account: ReturnType<typeof privateKeyToAccount>,
+) {
+  const head = await client.getBlock();
+  const registry = {
+    address: deployment.contracts.kycRegistry,
+    abi: kycRegistryAbi,
+    blockNumber: head.number,
+  } as const;
+  const [enforced, entry, nonce] = await Promise.all([
+    client.readContract({ ...registry, functionName: "enforcementEnabled" }),
+    client.readContract({
+      ...registry,
+      functionName: "getAccount",
+      args: [account.address],
+    }),
+    client.getTransactionCount({
+      address: account.address,
+      blockTag: "pending",
+    }),
+  ]);
+  if (!enforced || entry.status !== 0)
+    throw new ServiceError(
+      "EXTERNAL_TEST_UNAVAILABLE",
+      "未登録アドレスの検証を利用できる設定ではありません。",
+      409,
+    );
+  const rawTx = await account.signTransaction({
+    type: "eip1559",
+    chainId: deployment.chainId,
+    nonce,
+    gas: gas["token-transfer"],
+    maxFeePerGas: (head.baseFeePerGas ?? 0n) * 2n + 1n,
+    maxPriorityFeePerGas: 1n,
+    to: deployment.contracts.tJPY,
+    value: 0n,
+    data: encodeFunctionData({
+      abi: ledgerTokenAbi,
+      functionName: "transfer",
+      args: [account.address, 0n],
+    }),
+  });
+  const result = await submitRaw(
+    new URL("/rpc", gateway),
+    rawTx,
+    account.address,
+  );
+  if (result.error?.reason === "SENDER_NOT_ALLOWED")
+    throw new ServiceError(
+      "SENDER_NOT_ALLOWED",
+      "送信元のアドレスが未登録のため、Gateway が取引を拒否しました。",
+      403,
+    );
+  if (!result.accepted)
+    throw new ServiceError(
+      result.error?.reason ?? "TEST_TRANSACTION_FAILED",
+      "Gateway が取引を受け付けませんでした。",
+      502,
+    );
+  return { status: "submitted", txHash: result.txHash };
 }
 
 export function enforcementDemo(
@@ -390,52 +459,7 @@ export function enforcementDemo(
     });
     const targetUrl =
       input.route === "direct" ? urls.direct : new URL("/rpc", urls.gateway);
-    const result = await fetch(targetUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "eth_sendRawTransaction",
-        params: [rawTx],
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(18_000),
-    });
-    const response = z
-      .union([
-        z.object({
-          result: z.union([depositHash, z.object({ txHash: depositHash })]),
-        }),
-        z.object({
-          error: z.object({
-            code: z.int(),
-            message: z.string(),
-            data: z.object({ reason: z.string().optional() }).optional(),
-          }),
-        }),
-      ])
-      .safeParse(await result.json());
-    if (!response.success)
-      throw new ServiceError(
-        "ENFORCEMENT_RPC_UNAVAILABLE",
-        "The demo RPC did not return a transaction result",
-        503,
-      );
-    const txHash = keccak256(rawTx);
-    if ("result" in response.data) return { accepted: true, txHash };
-    const { code, message, data } = response.data.error;
-    return {
-      accepted: false,
-      txHash,
-      error: {
-        code,
-        message:
-          data?.reason === "SENDER_NOT_ALLOWED"
-            ? `ledgera: sender not allowed: ${account.address}`
-            : message,
-      },
-    };
+    return submitRaw(targetUrl, rawTx, account.address);
   }
   async function latestDeposit() {
     const [row] = await database.db
@@ -446,4 +470,54 @@ export function enforcementDemo(
     return row ? readDeposit(row.hash as Hash) : null;
   }
   return { status, startDeposit, readDeposit, latestDeposit, send };
+}
+
+async function submitRaw(targetUrl: string | URL, rawTx: Hex, sender: Address) {
+  const result = await fetch(targetUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "eth_sendRawTransaction",
+      params: [rawTx],
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(18_000),
+  });
+  const response = z
+    .union([
+      z.object({
+        result: z.union([depositHash, z.object({ txHash: depositHash })]),
+      }),
+      z.object({
+        error: z.object({
+          code: z.int(),
+          message: z.string(),
+          data: z.object({ reason: z.string().optional() }).optional(),
+        }),
+      }),
+    ])
+    .safeParse(await result.json());
+  if (!response.success)
+    throw new ServiceError(
+      "ENFORCEMENT_RPC_UNAVAILABLE",
+      "The demo RPC did not return a transaction result",
+      503,
+    );
+  const txHash = keccak256(rawTx);
+  if ("result" in response.data) return { accepted: true, txHash };
+  const { code, message, data } = response.data.error;
+  return {
+    accepted: false,
+    txHash,
+    error: {
+      code,
+      reason: data?.reason,
+      message:
+        data?.reason === "SENDER_NOT_ALLOWED"
+          ? `ledgera: sender not allowed: ${sender}`
+          : message,
+    },
+  };
 }

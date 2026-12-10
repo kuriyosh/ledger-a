@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "./api";
+import { DemoTestTransaction } from "./demo-test-transaction";
 import { DemoWalletAction } from "./demo-wallet-action";
 import {
   baseAmount,
@@ -507,7 +508,7 @@ function Account({
   demo: boolean;
   signOut: () => void;
 }) {
-  const service = `vasp-${bank}`;
+  const service = `vasp-${bank}` as const;
   const headers = { Authorization: `Bearer ${token}` };
   const me = useQuery({
     queryKey: [service, "wallet", token, "profile"],
@@ -587,6 +588,13 @@ function Account({
             demo={demo}
             busy={busy}
           />
+          {demo && (
+            <DemoTestTransaction
+              service={service}
+              headers={headers}
+              busy={busy}
+            />
+          )}
           <SwapForm
             service={service}
             headers={headers}

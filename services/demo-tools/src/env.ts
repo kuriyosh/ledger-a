@@ -16,7 +16,10 @@ export const demoEnv = serverEnv.extend({
   L2_RPC_URL: url,
   GATEWAY_URL: url,
   ISSUER_PRIVATE_KEY: privateKey,
-  ATTACKER_PRIVATE_KEY: privateKey.optional(),
+  VASP_A_ADMIN_PRIVATE_KEY: privateKey,
+  VASP_A_TREASURY_PRIVATE_KEY: privateKey,
+  VASP_B_TREASURY_PRIVATE_KEY: privateKey,
+  ATTACKER_PRIVATE_KEY: z.union([privateKey, z.literal("")]).optional(),
   L1_RPC_URL: url.optional(),
   L2_DIRECT_RPC_URL: url.optional(),
   ATTACKER_MAX_FEE_PER_GAS_WEI: z

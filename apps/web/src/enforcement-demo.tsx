@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { browserKey } from "./browser";
+import { DemoTestTransaction } from "./demo-test-transaction";
 import { DemoWalletAction } from "./demo-wallet-action";
 import {
   baseAmount,
@@ -88,9 +89,11 @@ function submissionMessage(result: Submission) {
 export function ExternalWallet({
   enabled,
   address,
+  demo,
 }: {
   enabled: boolean;
   address?: string;
+  demo: boolean;
 }) {
   const cache = useQueryClient();
   const [history, setHistory] = useState<Attempt[]>([]);
@@ -205,10 +208,7 @@ export function ExternalWallet({
         </p>
       )}
       {!enabled && (
-        <p className="notice">
-          この環境ではアドレスのみ表示します。送金の検証は DevNet
-          のデモ構成で利用できます。
-        </p>
+        <p className="notice">この環境では登録状態と残高を照会できません。</p>
       )}
       <WalletBalances
         address={target?.address ?? address}
@@ -287,6 +287,7 @@ export function ExternalWallet({
           </div>
         )}
       </Section>
+      {demo && <DemoTestTransaction service="demo" />}
       <Section title="交換">
         <div className="form-grid">
           <label>

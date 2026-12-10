@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { api, waitFor } from "./support.ts";
+import { api, depositTjpy, issueTjpy, waitFor } from "./support.ts";
 
 type Person = {
   id: string;
@@ -106,11 +106,8 @@ test.skipIf(process.env.LEDGERA_E2E !== "1")(
         undefined,
       "The sender needs approval",
     );
-    await post("demo", "/v1/issuer/mint", {
-      token: "tJPY",
-      to: address,
-      amount: "2000000000",
-    });
+    await issueTjpy("a", "2000000000");
+    await depositTjpy("a", address, "2000000000");
     const [tokenA, tokenB] = await Promise.all([
       session("vasp-a", email),
       session("vasp-b", tan.email),

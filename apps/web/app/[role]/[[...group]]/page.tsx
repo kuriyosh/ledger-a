@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
 import { Auditor } from "../../../src/auditor";
 import { ExternalWallet } from "../../../src/enforcement-demo";
+import { Issuer } from "../../../src/issuer";
 import { Consortium, VaspAdmin } from "../../../src/management";
-import { roles } from "../../../src/roles";
+import { visibleRoles } from "../../../src/roles";
 import { Wallet } from "../../../src/wallet";
 
 export default async function RolePage({
@@ -11,12 +12,15 @@ export default async function RolePage({
   params: Promise<{ role: string; group?: string[] }>;
 }) {
   const { role, group } = await params;
+  const demo = process.env.DEMO_MODE === "true";
   const path = `/${[role, ...(group ?? [])].join("/")}`;
-  const selected = roles.find((item) => item.path === path);
+  const selected = visibleRoles(demo).find((item) => item.path === path);
   if (!selected) notFound();
+  if (role === "issuer") return <Issuer />;
   if (role === "attacker") {
     return (
       <ExternalWallet
+        demo={process.env.DEMO_MODE === "true"}
         address={process.env.ATTACKER_ADDRESS}
         enabled={
           process.env.DEMO_MODE === "true" &&

@@ -58,6 +58,18 @@ profiles=()
 companion=()
 if [[ "$(read_env 'process.env.DEMO_MODE || ""')" == true ]]; then
   profiles+=(--profile demo)
+  if [[ "${1:-}" == up ]] && ! grep -q '^VASP_A_TREASURY_PRIVATE_KEY=' "$account_file" 2>/dev/null; then
+    if [[ "$LEDGERA_APP_MODE" == anvil ]]; then
+      repo=$PWD
+      (
+        cd "$(dirname "$account_file")"
+        LEDGERA_MNEMONIC='abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about' \
+          node "$repo/chain/scripts/derive-accounts.ts" >/dev/null
+      )
+    else
+      node --env-file-if-exists=.env chain/scripts/derive-accounts.ts >/dev/null
+    fi
+  fi
   if [[ "$LEDGERA_APP_MODE" == devnet ]]; then
     export L2_DIRECT_RPC_URL
     L2_DIRECT_RPC_URL=$(read_env 'process.env.L2_DIRECT_RPC_URL || ""')

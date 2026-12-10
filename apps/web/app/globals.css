@@ -649,6 +649,40 @@ button.secondary:hover,
   border-radius: 0.45rem;
 }
 
+.travel-parties {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.5rem;
+}
+
+.travel-parties > div {
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.35rem;
+  background: #f3f7fb;
+  overflow-wrap: anywhere;
+}
+
+:where(.travel-details) > summary {
+  cursor: pointer;
+}
+
+.travel-metadata {
+  display: grid;
+  gap: 0.2rem;
+  margin-top: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.travel-metadata dt {
+  color: #435d76;
+  font-size: 0.82rem;
+}
+
+.travel-metadata dd + dt {
+  margin-top: 0.3rem;
+}
+
 .history > li {
   display: flex;
   flex-wrap: wrap;

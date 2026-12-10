@@ -4,6 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type Address, createPublicClient, type Hash, http } from "viem";
 import { expect, test } from "vitest";
+import { depositTjpy, issueTjpy } from "./support.ts";
 
 const exec = promisify(execFile);
 const origin = process.env.LEDGERA_WEB_URL ?? "http://127.0.0.1:3000";
@@ -106,11 +107,8 @@ test.skipIf(
       "POST",
       { email: sender.email },
     );
-    await request("demo", "/v1/issuer/mint", "POST", {
-      token: "tJPY",
-      to: sender.address,
-      amount: "100000000",
-    });
+    await issueTjpy("a", "100000000");
+    await depositTjpy("a", sender.address, "100000000");
     const before = await audit();
     const previous = await status();
     expect(previous.leader).toBeTruthy();
