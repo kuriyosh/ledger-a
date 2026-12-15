@@ -42,12 +42,6 @@ export const roles = [
     description: "受付順とアドレスの確認",
     section: "監査",
   },
-  {
-    path: "/attacker",
-    label: "外部ユーザー",
-    description: "VASP 未登録のウォレット",
-    section: "ウォレット",
-  },
 ] as const;
 
 export function visibleRoles(demo: boolean) {

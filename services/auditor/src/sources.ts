@@ -1,10 +1,9 @@
-import { kycRegistryAbi, receiptLogAbi } from "@ledgera/abis";
+import { kycRegistryAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import { receiptGenesisHash } from "@ledgera/shared/receipt";
 import {
   type Address,
   createPublicClient,
-  getAbiItem,
   getAddress,
   type Hex,
   http,
@@ -42,13 +41,13 @@ export const receiptSchema = z.object({
 });
 const headSchema = z.object({ seq: uint64, entryHash: hash });
 
-export function gatewaySource(url: string) {
+export function sequencerSource(url: string) {
   async function request(path: string, signal: AbortSignal): Promise<unknown> {
     const response = await fetch(new URL(path, url), {
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     });
     if (!response.ok)
-      throw new Error(`Gateway returned HTTP ${response.status}`);
+      throw new Error(`Sequencer returned HTTP ${response.status}`);
     return response.json();
   }
   return {
@@ -90,10 +89,7 @@ function headerCommitment(block: { extraData: Hex; transactions: unknown[] }) {
 }
 
 export function auditSource(deployment: Deployment, url: string) {
-  const chain = defineLedgerChain(deployment.environment, {
-    rpcUrl: url,
-    devnetChainId: deployment.chainId,
-  });
+  const chain = defineLedgerChain(deployment.chainId, url);
   const client = createPublicClient({
     chain,
     cacheTime: 0,
@@ -107,33 +103,14 @@ export function auditSource(deployment: Deployment, url: string) {
       return (await client.getBlock({ blockNumber: number })).hash;
     },
     async policy() {
-      if (deployment.environment === "raft") {
-        const domain = {
-          chainId: deployment.chainId,
-          verifyingContract: deployment.receiptSigner,
-        };
-        return {
-          ...domain,
-          genesisHash: receiptGenesisHash(domain),
-          gatewaySigner: deployment.receiptSigner,
-        };
-      }
-      const block = await client.getBlock({ blockTag: "latest" });
-      const common = {
-        address: contracts.receiptLog,
-        abi: receiptLogAbi,
-        blockHash: block.hash,
-        requireCanonical: true,
-      } as const;
-      const [gatewaySigner, genesisHash] = await Promise.all([
-        client.readContract({ ...common, functionName: "gatewaySigner" }),
-        client.readContract({ ...common, functionName: "genesisHash" }),
-      ]);
-      return {
-        genesisHash,
-        gatewaySigner,
-        verifyingContract: contracts.receiptLog,
+      const domain = {
         chainId: deployment.chainId,
+        verifyingContract: deployment.receiptSigner,
+      };
+      return {
+        ...domain,
+        genesisHash: receiptGenesisHash(domain),
+        receiptSigner: deployment.receiptSigner,
       };
     },
     async readSender(
@@ -177,30 +154,11 @@ export function auditSource(deployment: Deployment, url: string) {
               timestampMs: block.timestamp * 1000n,
               transactions: block.transactions.map((transaction) => ({
                 hash: transaction.hash,
-                deposit: transaction.typeHex === "0x7e",
               })),
-              commitments:
-                deployment.environment === "raft"
-                  ? headerCommitment(block)
-                  : [],
+              commitments: headerCommitment(block),
             }),
           ),
         );
-      }
-      if (deployment.environment === "raft") return blocks;
-      const byHash = new Map(blocks.map((block) => [block.hash, block]));
-      const commitments = await client.getLogs({
-        address: contracts.receiptLog,
-        event: getAbiItem({ abi: receiptLogAbi, name: "Committed" }),
-        fromBlock: from,
-        toBlock: to,
-        strict: true,
-      });
-      for (const event of commitments) {
-        const block = byHash.get(event.blockHash);
-        if (!block) throw new Error("L2 changed while retrieving commitments");
-        const { fromSeq, toSeq, headHash } = event.args;
-        block.commitments.push({ fromSeq, toSeq, headHash });
       }
       return blocks;
     },

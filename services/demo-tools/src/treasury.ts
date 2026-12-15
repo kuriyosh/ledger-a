@@ -37,7 +37,7 @@ export function treasuryService(
   transactions: ReturnType<typeof mintService>,
   issuer: Address,
   treasuries: Record<Vasp, LocalAccount>,
-  admins: { a: LocalAccount; b?: LocalAccount },
+  admins: Record<Vasp, LocalAccount>,
 ) {
   const { kycRegistry, ledgerForwarder, tJPY } = deployment.contracts;
   const registry = { address: kycRegistry, abi: kycRegistryAbi } as const;
@@ -85,7 +85,7 @@ export function treasuryService(
     const previous = await transactions.resume(key, input);
     if (previous) return previous;
     const admin = admins[vasp];
-    if (admin && (await account(to)).status === 0) {
+    if ((await account(to)).status === 0) {
       await transactions.submit(
         `treasury-registration:${key}`,
         { token: null, to, amount: null },
@@ -251,15 +251,6 @@ export function treasuryService(
           "tJPY は VASP の自己勘定へ発行してから入金してください。",
           400,
         );
-      }),
-    seed: (key: string, vasp: Vasp, input: MintInput) =>
-      withIssuer(async () => {
-        if (input.token === "tUSD")
-          return transactions.submit(key, input, () => chain.mint(input));
-        const previous = await transactions.resume(key, input);
-        if (previous) return previous;
-        await issue(`${key}:issue`, vasp, input.amount);
-        return distribute(`${key}:deposit`, vasp, input.to, input.amount);
       }),
   };
 }

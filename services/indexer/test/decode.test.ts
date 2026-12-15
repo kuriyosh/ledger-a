@@ -15,10 +15,8 @@ export const address = (index: number) =>
 export const contracts = {
   atomicSwap: address(1),
   consortiumSafe: address(2),
-  depositProbe: address(3),
   kycRegistry: address(4),
   ledgerForwarder: address(5),
-  receiptLog: address(6),
   tJPY: address(7),
   tUSD: address(8),
   travelRuleCompliance: address(9),

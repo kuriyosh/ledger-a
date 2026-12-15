@@ -1,6 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import { ServiceError } from "@ledgera/shared/errors";
-import type { rawGateway } from "@ledgera/shared/raw-gateway";
+import type { rawSequencer } from "@ledgera/shared/sequencer";
 import { logService } from "@ledgera/shared/server";
 import type { Address, Hex } from "viem";
 import type {
@@ -30,7 +30,7 @@ const pending = (request: PendingAction) =>
 export function consortiumService(
   store: ConsortiumStore,
   chain: Chain,
-  gateway: ReturnType<typeof rawGateway>,
+  sequencer: ReturnType<typeof rawSequencer>,
   registry: Address,
   members: readonly Member[],
 ) {
@@ -170,7 +170,7 @@ export function consortiumService(
     const owner = member(request.memberId);
     let receipt = await chain.receipt(request.txHash);
     if (!receipt) {
-      const sent = await gateway.submit(request);
+      const sent = await sequencer.submit(request);
       if (sent === "accepted") {
         try {
           receipt = await chain.wait(request.txHash);

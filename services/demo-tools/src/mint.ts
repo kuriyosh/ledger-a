@@ -3,7 +3,7 @@ import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
-import type { rawGateway } from "@ledgera/shared/raw-gateway";
+import type { rawSequencer } from "@ledgera/shared/sequencer";
 import { eq } from "drizzle-orm";
 import {
   type Address,
@@ -50,10 +50,7 @@ export function mintChain(
   issuer: LocalAccount,
 ) {
   const client = createPublicClient({
-    chain: defineLedgerChain(deployment.environment, {
-      rpcUrl: rpc,
-      devnetChainId: deployment.chainId,
-    }),
+    chain: defineLedgerChain(deployment.chainId, rpc),
     transport: http(rpc, { retryCount: 0, timeout: 5_000 }),
   });
 
@@ -189,7 +186,7 @@ export async function exclusive<T>(
 export function mintService(
   database: Database,
   chain: ReturnType<typeof mintChain>,
-  gateway: ReturnType<typeof rawGateway>,
+  sequencer: ReturnType<typeof rawSequencer>,
 ) {
   async function settle(request: Mint) {
     const txHash = bytesToHex(request.txHash);
@@ -204,7 +201,7 @@ export function mintService(
     let receipt = await chain.receipt(txHash);
     if (!receipt && request.status === "failed") throw failed();
     if (!receipt) {
-      const decision = await gateway.submit({
+      const decision = await sequencer.submit({
         txHash,
         rawTx: bytesToHex(request.rawTx),
       });

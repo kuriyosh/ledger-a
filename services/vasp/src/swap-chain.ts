@@ -13,8 +13,8 @@ import {
 import type { registryChain } from "./chain.ts";
 import type { ForwardPayload } from "./db/transfers.ts";
 import { type QuoteWire, quoteTyped } from "./quote-model.ts";
+import { matchesForwardCall } from "./sequencer-relay.ts";
 import type { transferChain } from "./transfer-chain.ts";
-import { matchesForwardCall } from "./transfer-gateway.ts";
 
 const filledEvent = getAbiItem({ abi: atomicSwapAbi, name: "Filled" });
 
@@ -30,14 +30,9 @@ export function swapChain(
   const domain = { chainId: deployment.chainId, verifyingContract: address };
 
   return {
-    plan(
-      signer: LocalAccount,
-      wire: QuoteWire,
-      signature: Hex,
-      allowExpired: boolean,
-    ) {
+    plan(signer: LocalAccount, wire: QuoteWire, signature: Hex) {
       const quote = quoteTyped(wire);
-      const deadline = allowExpired ? undefined : wire.expiry;
+      const deadline = wire.expiry;
       return transfers.sign(
         signer,
         [

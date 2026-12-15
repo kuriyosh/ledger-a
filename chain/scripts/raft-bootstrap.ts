@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import {
@@ -16,47 +16,54 @@ import {
   keccak256,
   zeroAddress,
 } from "viem";
-import {
-  english,
-  generateMnemonic,
-  generatePrivateKey,
-  privateKeyToAccount,
-} from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { deploymentSchema } from "../../packages/config/src/deployment.ts";
-import { generateAccounts } from "./derive-accounts.ts";
 
 export async function initialize(dir: string) {
   await mkdir(dir, { mode: 0o700 });
-  const accounts = await generateAccounts(
-    generateMnemonic(english),
-    join(dir, "roles.env"),
-  );
-  await appendFile(
-    join(dir, "roles.env"),
-    `POSTGRES_PASSWORD=${randomBytes(32).toString("hex")}\nAUDITOR_ADMIN_TOKEN=${randomBytes(32).toString("hex")}\n`,
-  );
-  const relayers = accounts
-    .filter(({ name }) =>
-      [
-        "ADMIN",
-        "VASP_A_ADMIN",
-        "VASP_B_ADMIN",
-        "RELAYER_A",
-        "RELAYER_B",
-        "ISSUER",
-        "CONSORTIUM_1",
-        "CONSORTIUM_2",
-        "CONSORTIUM_3",
-      ].includes(name),
-    )
-    .map((a) => a.address);
+  const roles: string[] = [];
+  function account(name: string) {
+    const key = generatePrivateKey();
+    const { address } = privateKeyToAccount(key);
+    roles.push(`${name}_PRIVATE_KEY=${key}`, `${name}_ADDRESS=${address}`);
+    return address;
+  }
+  const admin = account("ADMIN");
+  const relayers = [
+    admin,
+    account("ISSUER"),
+    ...[1, 2, 3].map((id) => account(`CONSORTIUM_${id}`)),
+  ];
+  const secrets = [
+    "POSTGRES_PASSWORD",
+    "AUDITOR_ADMIN_TOKEN",
+    "DEMO_ADMIN_TOKEN",
+    "CONSORTIUM_ADMIN_TOKEN",
+  ];
+  for (const bank of ["A", "B"]) {
+    const prefix = `VASP_${bank}`;
+    relayers.push(account(`${prefix}_ADMIN`), account(`RELAYER_${bank}`));
+    account(`${prefix}_SIGNER`);
+    account(`${prefix}_TREASURY`);
+    secrets.push(
+      `${prefix}_ADMIN_TOKEN`,
+      `${prefix}_AUDITOR_KEY`,
+      `${prefix}_KEY_ENCRYPTION_KEY`,
+    );
+  }
+  for (const name of secrets)
+    roles.push(`${name}=${randomBytes(32).toString("hex")}`);
+  await writeFile(join(dir, "roles.env"), `${roles.join("\n")}\n`, {
+    mode: 0o600,
+    flag: "wx",
+  });
   const key = generatePrivateKey();
   const genesis = {
     chainId: 202611,
     gasLimit: 60000000,
     relayers,
     receiptSigner: privateKeyToAccount(key).address,
-    registry: getContractAddress({ from: relayers[0], nonce: 1n }),
+    registry: getContractAddress({ from: admin, nonce: 1n }),
   };
   await writeFile(join(dir, "receipt.key"), key, { mode: 0o600, flag: "wx" });
   await writeFile(join(dir, "genesis.json"), JSON.stringify(genesis, null, 2), {
@@ -92,20 +99,10 @@ export async function deploy(dir: string, url: string) {
       "TravelRuleCompliance",
       "LedgerToken",
       "AtomicSwap",
-      "DepositProbe",
     ].map(artifact),
   );
-  const [
-    kyc,
-    proxy,
-    safe,
-    safeProxy,
-    forwarder,
-    compliance,
-    token,
-    swap,
-    probe,
-  ] = constructors;
+  const [kyc, proxy, safe, safeProxy, forwarder, compliance, token, swap] =
+    constructors;
   const plan: { data: Hex; to?: Address; gas: bigint }[] = [];
   function create(contract: typeof kyc, ...args: unknown[]) {
     const address = getContractAddress({
@@ -180,7 +177,6 @@ export async function deploy(dir: string, url: string) {
     admin.address,
   );
   const atomicSwap = create(swap, ledgerForwarder, admin.address);
-  const depositProbe = create(probe);
   for (const target of [tJPY, tUSD]) {
     call(travelRuleCompliance, compliance, "bindToken", target);
     call(atomicSwap, swap, "setSupportedToken", target, true);
@@ -287,9 +283,7 @@ export async function deploy(dir: string, url: string) {
       tJPY,
       tUSD,
       atomicSwap,
-      depositProbe,
       consortiumSafe,
-      receiptLog: zeroAddress,
     },
     vasps: { network: 0, a: 1, b: 2 },
   });

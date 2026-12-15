@@ -36,8 +36,8 @@ test("attaches the configured admin token and drops response credentials", async
 test("blocks direct chain routes and cross-origin admin writes", async () => {
   const send = vi.fn<typeof fetch>();
   const hidden = await proxyApi(
-    request("/api/gateway/rpc", { method: "POST" }),
-    "gateway",
+    request("/api/sequencer/rpc", { method: "POST" }),
+    "sequencer",
     ["rpc"],
     {},
     send,
@@ -60,7 +60,7 @@ test("blocks direct chain routes and cross-origin admin writes", async () => {
 test("exposes issuer balances and history only through the demo admin proxy", async () => {
   const path = ["v1", "issuer", "overview"];
   const from = request(`/api/demo/${path.join("/")}`);
-  const env = { GATEWAY_ADMIN_TOKEN: "demo-fixture" };
+  const env = { DEMO_ADMIN_TOKEN: "demo-fixture" };
   const send = vi.fn<typeof fetch>(async () =>
     Response.json({ totalSupply: "1" }),
   );
@@ -88,9 +88,8 @@ test.each([
   ["POST", "attacker/l1-deposit", 404],
 ] as const)("Raft demo: %s %s returns %i", async (method, path, status) => {
   const env = {
-    LEDGERA_APP_MODE: "raft",
     DEMO_MODE: "true",
-    GATEWAY_ADMIN_TOKEN: "demo-fixture",
+    DEMO_ADMIN_TOKEN: "demo-fixture",
   };
   const send = vi.fn<typeof fetch>(async () => Response.json({}));
   const response = await proxyApi(

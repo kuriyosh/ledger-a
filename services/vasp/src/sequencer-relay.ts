@@ -33,26 +33,16 @@ const log = z.object({
         seq,
         txHash: hash,
         rawTx: z.string().regex(/^0x(?:[a-fA-F0-9]{2})+$/),
-        forwardStatus: z.enum(["queued", "forwarded", "rejected", "held_demo"]),
+        forwardStatus: z.enum(["queued", "forwarded", "rejected"]),
         source: z.string(),
       }),
     )
     .max(1000),
 });
-const errors = z.object({
-  error: z.object({
-    code: z.string(),
-    details: z
-      .object({ receipt: receipt.optional(), errorName: z.string().optional() })
-      .optional(),
-  }),
-});
-
 type Accepted = {
   status: "accepted";
   txHash: Hex;
   seq: bigint;
-  simulationError?: string;
 };
 type Rejected = {
   status: "rejected";
@@ -116,8 +106,8 @@ function matches(
       return false;
     if (keccak256(serialized) !== hash)
       throw new ServiceError(
-        "GATEWAY_LOG_INVALID",
-        "Gateway transaction hash differs from its raw transaction",
+        "SEQUENCER_LOG_INVALID",
+        "Sequencer transaction hash differs from its raw transaction",
         503,
       );
     return true;
@@ -132,17 +122,14 @@ export function sequencerRelay(
   chainId: number,
   forwarder: Address,
   relayer: LocalAccount,
-): ReturnType<typeof transferGateway> {
+) {
   const client = createPublicClient({
     transport: http(url, { retryCount: 0 }),
     cacheTime: 0,
   });
-  const { head, find } = transferGateway(url, "", forwarder);
+  const { head, find } = receiptHistory(url, forwarder);
   let tail = Promise.resolve();
-  async function send(
-    payload: ForwardCommands,
-    submitOnRevert: boolean,
-  ): Promise<RelayResult> {
+  async function send(payload: ForwardCommands): Promise<RelayResult> {
     const requests = (Array.isArray(payload) ? payload : [payload]).map(
       (p) => ({ ...p, gas: BigInt(p.gas), value: BigInt(p.value) }),
     );
@@ -165,7 +152,6 @@ export function sequencerRelay(
       40n * BigInt((data.length - 2) / 2);
     if (gas > 60000000n)
       return { status: "rejected", code: "GAS_LIMIT_TOO_HIGH" };
-    let simulationError: string | undefined;
     try {
       await client.call({ account: relayer.address, to: forwarder, gas, data });
     } catch (error) {
@@ -174,8 +160,7 @@ export function sequencerRelay(
           ? error.walk((e) => e instanceof RpcRequestError)
           : undefined;
       if (!(cause instanceof RpcRequestError) || cause.code !== 3) throw error;
-      if (!submitOnRevert) return { status: "rejected", code: "REVERTED" };
-      simulationError = "REVERTED";
+      return { status: "rejected", code: "REVERTED" };
     }
     const nonce = await client.getTransactionCount({
       address: relayer.address,
@@ -210,15 +195,14 @@ export function sequencerRelay(
     return {
       status: "accepted",
       ...reply.data.result.receipt,
-      simulationError,
     };
   }
   return {
     head,
     find,
-    forward(payload, submitOnRevert) {
+    forward(payload: ForwardCommands) {
       const result = tail
-        .then(() => send(payload, submitOnRevert))
+        .then(() => send(payload))
         .catch(() => ({ status: "unavailable" }) as const);
       tail = result.then(() => {});
       return result;
@@ -226,96 +210,30 @@ export function sequencerRelay(
   };
 }
 
-export function transferGateway(
+export function receiptHistory(
   url: string,
-  token: string,
   forwarder: Address,
   requestHttp = fetch,
 ) {
-  async function request(path: string, init?: RequestInit) {
+  async function request(path: string): Promise<unknown> {
     const response = await requestHttp(new URL(path, url), {
-      ...init,
       signal: AbortSignal.timeout(18_000),
     });
-    return {
-      status: response.status,
-      body: (await response.json()) as unknown,
-    };
+    if (!response.ok)
+      throw new ServiceError(
+        "SEQUENCER_UNAVAILABLE",
+        "Could not read the receipt log",
+        503,
+      );
+    return response.json();
   }
 
   async function head() {
-    const result = await request("/v1/log/head");
-    return z.object({ seq }).parse(result.body).seq;
+    return z.object({ seq }).parse(await request("/v1/log/head")).seq;
   }
 
   return {
     head,
-    async forward(
-      payload: ForwardCommands,
-      submitOnRevert: boolean,
-    ): Promise<RelayResult> {
-      try {
-        const response = await request("/relay/v1/forward", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            requests: Array.isArray(payload) ? payload : [payload],
-            submitOnRevert,
-          }),
-        });
-        if (response.status === 200) {
-          const result = z
-            .object({
-              txHash: hash,
-              receipt,
-              simulation: z.object({
-                reverted: z.boolean(),
-                errorName: z.string().optional(),
-              }),
-            })
-            .safeParse(response.body);
-          if (
-            !result.success ||
-            result.data.txHash !== result.data.receipt.txHash
-          )
-            return { status: "unavailable" };
-          return {
-            status: "accepted",
-            ...result.data.receipt,
-            simulationError: result.data.simulation.reverted
-              ? (result.data.simulation.errorName ?? "REVERTED")
-              : undefined,
-          };
-        }
-        const failure = errors.safeParse(response.body);
-        if (!failure.success) return { status: "unavailable" };
-        const { code, details } = failure.data.error;
-        if (code === "FORWARD_REJECTED" && details?.receipt)
-          return { status: "rejected", code, receipt: details.receipt };
-        if (details?.receipt) return { status: "accepted", ...details.receipt };
-        if (
-          response.status >= 500 ||
-          response.status === 401 ||
-          response.status === 403 ||
-          response.status === 429 ||
-          code === "FORWARD_REJECTED" ||
-          code === "DUPLICATE_TX"
-        )
-          return { status: "unavailable" };
-        return {
-          status: "rejected",
-          code:
-            code === "SIMULATION_REVERTED"
-              ? (details?.errorName ?? "REVERTED")
-              : code,
-        };
-      } catch {
-        return { status: "unavailable" };
-      }
-    },
     async find(
       payload: ForwardCommands,
       from: bigint,
@@ -325,24 +243,24 @@ export function transferGateway(
       let best: Accepted | Rejected | undefined;
       while (cursor <= through) {
         const result = await request(`/v1/log?fromSeq=${cursor}&limit=1000`);
-        const page = log.parse(result.body).entries;
+        const page = log.parse(result).entries;
         if (!page.length)
           throw new ServiceError(
-            "GATEWAY_LOG_INVALID",
-            "Gateway log is incomplete",
+            "SEQUENCER_LOG_INVALID",
+            "Sequencer log is incomplete",
             503,
           );
         for (const entry of page) {
           if (entry.seq !== cursor)
             throw new ServiceError(
-              "GATEWAY_LOG_INVALID",
-              "Gateway log has a sequence gap",
+              "SEQUENCER_LOG_INVALID",
+              "Sequencer log has a sequence gap",
               503,
             );
           cursor = entry.seq + 1n;
           if (entry.seq > through) return best;
           if (
-            !["relay", "sequencer"].includes(entry.source) ||
+            entry.source !== "sequencer" ||
             !matches(entry.rawTx, entry.txHash, forwarder, payload)
           )
             continue;

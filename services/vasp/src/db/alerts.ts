@@ -10,13 +10,6 @@ type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 type Row = typeof alerts.$inferSelect;
 const missing = () =>
   new ServiceError("ALERT_NOT_FOUND", "Alert does not exist", 404);
-const noEvidence = () =>
-  new ServiceError(
-    "ALERT_EVIDENCE_REMOVED",
-    "The incoming transfer is no longer verifiable",
-    409,
-  );
-
 export function alertView(row: Row) {
   return {
     id: row.id,
@@ -29,7 +22,6 @@ export function alertView(row: Row) {
     blockNumber: row.blockNumber.toString(),
     blockHash: bytesToHex(row.blockHash),
     proposalId: row.proposalId,
-    evidenceReorged: row.evidenceReorged,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -159,7 +151,6 @@ export class AlertStore {
         .where(eq(alerts.id, id))
         .for("update");
       if (!entry) throw missing();
-      if (entry.status === "invalidated") throw noEvidence();
       if (entry.status !== "open" || entry.reasonId) return entry;
       const [updated] = await tx
         .update(alerts)
@@ -247,10 +238,6 @@ export class AlertStore {
             and(eq(alerts.status, "open"), isNull(alerts.proposalId)),
             eq(alerts.status, "freeze_requested"),
             eq(alerts.status, "frozen"),
-            and(
-              eq(alerts.status, "invalidated"),
-              eq(alerts.proposalSettled, false),
-            ),
           ),
         ),
       )
@@ -258,30 +245,10 @@ export class AlertStore {
       .limit(limit);
   }
 
-  async status(row: Row, next: Row["status"], evidenceReorged: boolean) {
+  async status(row: Row, next: Row["status"]) {
     await this.db
       .update(alerts)
-      .set({ status: next, evidenceReorged, updatedAt: new Date() })
-      .where(
-        and(
-          eq(alerts.id, row.id),
-          eq(alerts.status, row.status),
-          eq(alerts.evidenceReorged, row.evidenceReorged),
-        ),
-      );
-  }
-
-  async settled(id: string) {
-    await this.db
-      .update(alerts)
-      .set({ proposalSettled: true, updatedAt: new Date() })
-      .where(and(eq(alerts.id, id), eq(alerts.status, "invalidated")));
-  }
-
-  async withdrawn(id: string) {
-    await this.db
-      .update(alerts)
-      .set({ withdrawalSentAt: new Date(), updatedAt: new Date() })
-      .where(and(eq(alerts.id, id), eq(alerts.status, "invalidated")));
+      .set({ status: next, updatedAt: new Date() })
+      .where(and(eq(alerts.id, row.id), eq(alerts.status, row.status)));
   }
 }

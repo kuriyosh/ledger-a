@@ -2,93 +2,79 @@ import type { Hex } from "viem";
 import { z } from "zod";
 import { ServiceError } from "./errors.ts";
 
-export type RawGatewayRequest = { txHash: Hex; rawTx: Hex };
+export type RawSequencerRequest = { txHash: Hex; rawTx: Hex };
 
 const hexHash = z
   .string()
   .regex(/^0x[0-9a-fA-F]{64}$/)
   .transform((value) => value.toLowerCase() as Hex);
-const gatewayReceipt = z.object({
-  seq: z.string().regex(/^\d{1,20}$/),
+const sequencerReceipt = z.object({
+  seq: z.string().regex(/^[1-9]\d{0,19}$/),
   txHash: hexHash,
+  forwardStatus: z.enum(["queued", "forwarded", "rejected"]),
 });
-const gatewayReply = z.union([
-  z.object({ result: z.object({ txHash: hexHash, receipt: gatewayReceipt }) }),
+const sequencerReply = z.union([
+  z.object({
+    result: z.object({ txHash: hexHash, receipt: sequencerReceipt }),
+  }),
   z.object({
     error: z.object({
-      data: z
-        .object({
-          reason: z.string().optional(),
-          receipt: gatewayReceipt.optional(),
-        })
-        .optional(),
+      data: z.object({ reason: z.string() }).optional(),
     }),
   }),
 ]);
 const definiteRejection = new Set([
   "INVALID_TX",
-  "UNSUPPORTED_TX_TYPE",
   "WRONG_CHAIN_ID",
-  "PRIORITY_FEE_NOT_FIXED",
   "MAX_FEE_TOO_LOW",
   "GAS_LIMIT_TOO_HIGH",
   "NONCE_GAP",
   "INSUFFICIENT_FUNDS",
   "SENDER_NOT_ALLOWED",
-  "FORWARD_REJECTED",
 ]);
 
-function gatewayUnavailable() {
+function sequencerUnavailable() {
   return new ServiceError(
-    "GATEWAY_UNAVAILABLE",
-    "Gateway could not confirm the transaction",
+    "SEQUENCER_UNAVAILABLE",
+    "Sequencer could not confirm the transaction",
     503,
   );
 }
 
-export function rawGateway(gatewayUrl: string, requestHttp = fetch) {
+export function rawSequencer(sequencerUrl: string, requestHttp = fetch) {
   async function request(
     path: string,
     init?: RequestInit,
     allowMissing = false,
   ) {
     try {
-      const result = await requestHttp(new URL(path, gatewayUrl), {
+      const result = await requestHttp(new URL(path, sequencerUrl), {
         ...init,
         signal: AbortSignal.timeout(18_000),
       });
       if (allowMissing && result.status === 404) return undefined;
-      if (!result.ok) throw gatewayUnavailable();
+      if (!result.ok) throw sequencerUnavailable();
       return await result.json();
     } catch {
-      throw gatewayUnavailable();
+      throw sequencerUnavailable();
     }
   }
   async function statusOf(hash: Hex) {
     const body = await request(`/v1/receipts/${hash}`, undefined, true);
     if (body === undefined) return "missing" as const;
-    const stored = gatewayReceipt.safeParse(body);
+    const stored = sequencerReceipt.safeParse(body);
     if (!stored.success || stored.data.txHash !== hash)
-      throw gatewayUnavailable();
-    const log = z
-      .object({
-        entries: z.array(
-          z.object({ txHash: hexHash, forwardStatus: z.string() }),
-        ),
-      })
-      .safeParse(await request(`/v1/log?fromSeq=${stored.data.seq}&limit=1`));
-    const match = log.success && log.data.entries[0];
-    if (!match || match.txHash !== hash) throw gatewayUnavailable();
-    return match.forwardStatus === "rejected"
+      throw sequencerUnavailable();
+    return stored.data.forwardStatus === "rejected"
       ? ("rejected" as const)
       : ("accepted" as const);
   }
 
   return {
     async submit(
-      pending: RawGatewayRequest,
+      pending: RawSequencerRequest,
     ): Promise<"accepted" | "rejected" | "nonce_used"> {
-      const response = gatewayReply.safeParse(
+      const response = sequencerReply.safeParse(
         await request("/rpc", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -100,23 +86,19 @@ export function rawGateway(gatewayUrl: string, requestHttp = fetch) {
           }),
         }),
       );
-      if (!response.success) throw gatewayUnavailable();
+      if (!response.success) throw sequencerUnavailable();
       if ("result" in response.data) {
         if (
           response.data.result.txHash !== pending.txHash ||
           response.data.result.receipt.txHash !== pending.txHash
         ) {
-          throw gatewayUnavailable();
+          throw sequencerUnavailable();
         }
-        return "accepted";
+        return response.data.result.receipt.forwardStatus === "rejected"
+          ? "rejected"
+          : "accepted";
       }
-      const detail = response.data.error.data;
-      const reason = detail?.reason;
-      if (
-        detail?.receipt?.txHash === pending.txHash &&
-        reason !== "FORWARD_REJECTED"
-      )
-        return "accepted";
+      const reason = response.data.error.data?.reason;
       if (reason === "NONCE_TOO_LOW") return "nonce_used";
       if (
         reason === "DUPLICATE_TX" ||
@@ -124,10 +106,9 @@ export function rawGateway(gatewayUrl: string, requestHttp = fetch) {
       ) {
         const recorded = await statusOf(pending.txHash);
         if (recorded !== "missing") return recorded;
-        if (reason !== "DUPLICATE_TX" && reason !== "FORWARD_REJECTED")
-          return "rejected";
+        if (reason !== "DUPLICATE_TX") return "rejected";
       }
-      throw gatewayUnavailable();
+      throw sequencerUnavailable();
     },
   };
 }

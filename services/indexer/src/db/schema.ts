@@ -51,9 +51,6 @@ export const transactions = indexer.table(
     kind: text("kind").notNull(),
     input: bytes("input").notNull(),
     decodedCall: jsonb("decoded_call"),
-    failureKind: text("failure_kind"),
-    failureDetail: jsonb("failure_detail"),
-    mint: quantity("mint"),
   },
   (row) => [
     uniqueIndex("transactions_position").on(row.blockNumber, row.txIndex),
@@ -92,8 +89,6 @@ export const chainStatus = indexer.table(
     startBlock: blockNumber("start_block").notNull(),
     indexedBlock: blockNumber("indexed_block").notNull(),
     derivedBlock: blockNumber("derived_block"),
-    unsafeBlock: blockNumber("unsafe_block"),
-    safeBlock: blockNumber("safe_block"),
     finalizedBlock: blockNumber("finalized_block"),
     enforcementEnabled: boolean("enforcement_enabled").notNull().default(false),
     registryVersion: blockNumber("registry_version").notNull().default(sql`0`),
@@ -232,12 +227,6 @@ export const safeEvents = indexer.table(
     primaryKey({ columns: [row.blockNumber, row.logIndex] }),
     index("safe_events_hash").on(row.safeTxHash),
   ],
-);
-
-export const receiptCommitments = indexer.table(
-  "receipt_commitments",
-  eventDetails(),
-  (row) => [primaryKey({ columns: [row.blockNumber, row.logIndex] })],
 );
 
 export const tokenAdminEvents = indexer.table(

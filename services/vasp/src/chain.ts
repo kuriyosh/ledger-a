@@ -1,8 +1,4 @@
-import {
-  consortiumSafeAbi,
-  kycRegistryAbi,
-  ledgerTokenAbi,
-} from "@ledgera/abis";
+import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import { ServiceError } from "@ledgera/shared/errors";
 import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
@@ -26,7 +22,7 @@ import type {
   RegistryResult,
 } from "./db/store.ts";
 
-export { rawGateway as registryGateway } from "@ledgera/shared/raw-gateway";
+export { rawSequencer as registrySequencer } from "@ledgera/shared/sequencer";
 
 const registrationPriorityFee = 1n;
 const registrationFeeCap = 100_000_000_000n;
@@ -47,10 +43,7 @@ export function registryChain(
   rpcUrl: string,
   admin: LocalAccount,
 ) {
-  const chain = defineLedgerChain(deployment.environment, {
-    rpcUrl,
-    devnetChainId: deployment.chainId,
-  });
+  const chain = defineLedgerChain(deployment.chainId, rpcUrl);
   const client = createPublicClient({
     chain,
     transport: http(rpcUrl, { retryCount: 0, timeout: 5_000 }),
@@ -75,16 +68,6 @@ export function registryChain(
         args: [address],
       });
       return account.status === 3;
-    },
-    async finalizedSafeNonce() {
-      const block = await client.getBlock({ blockTag: "finalized" });
-      return client.readContract({
-        address: deployment.contracts.consortiumSafe,
-        abi: consortiumSafeAbi,
-        functionName: "nonce",
-        blockHash: block.hash,
-        requireCanonical: true,
-      });
     },
     async senderKind(address: Address, blockHash: Hex) {
       const account = await client.readContract({

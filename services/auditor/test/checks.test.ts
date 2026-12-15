@@ -22,7 +22,7 @@ const domain = {
 } as const;
 const policy = {
   ...domain,
-  gatewaySigner: signer.address,
+  receiptSigner: signer.address,
   genesisHash: receiptGenesisHash(domain),
   inclusionDeadlineMs: 120_000n,
   timeToleranceMs: 5_000n,
@@ -71,16 +71,15 @@ function block(
     hash: numberToHex(number, { size: 32 }),
     parentHash: numberToHex(number - 1n, { size: 32 }),
     timestampMs,
-    transactions: txHashes.map((hash) => ({ hash, deposit: false })),
+    transactions: txHashes.map((hash) => ({ hash })),
     commitments: [],
   };
 }
 
-test("accepts a correctly signed ordered log, matching commit and Deposit", async () => {
+test("accepts a correctly signed ordered log, matching header commitment", async () => {
   const first = await receipt(1n);
   const second = await receipt(2n, first.entryHash);
   const included = block(2n, 12_000n, [first.txHash, second.txHash]);
-  included.transactions.unshift({ hash: zeroHash, deposit: true });
   included.commitments.push({
     fromSeq: 1n,
     toSeq: 2n,
@@ -95,7 +94,7 @@ test("accepts a correctly signed ordered log, matching commit and Deposit", asyn
   );
   expect(result.violations).toEqual([]);
   expect(result.exclusions).toEqual([]);
-  expect(result.entries.map((entry) => entry.position?.index)).toEqual([1, 2]);
+  expect(result.entries.map((entry) => entry.position?.index)).toEqual([0, 1]);
 });
 
 test("finds signature, sequence, commitment, order, unreceipted and timing violations", async () => {
@@ -141,8 +140,8 @@ test("finds signature, sequence, commitment, order, unreceipted and timing viola
   });
 });
 
-test.each(["queued", "forwarded", "rejected", "held_demo"])(
-  "checks inclusion independent of Gateway display status: %s",
+test.each(["queued", "forwarded", "rejected"])(
+  "checks inclusion independent of Sequencer display status: %s",
   async (forwardStatus) => {
     const entry = {
       ...(await receipt(1n)),

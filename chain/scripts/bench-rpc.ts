@@ -89,7 +89,7 @@ await withCluster(async (cluster) => {
     );
     for (let i = 0; i < 3; i++) nodes.push(await launch(dir, endpoints[i], i));
     const first = await leader();
-    await benchmark(first.url, true);
+    await benchmark(first.url);
     const { client } = first;
     const last = await client.getBlock({
       blockTag: "finalized",

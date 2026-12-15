@@ -44,9 +44,6 @@ const txKind = z.enum([
   "REGISTRY_UPDATE",
   "SAFE_APPROVE",
   "SAFE_EXECUTE",
-  "RECEIPT_COMMIT",
-  "L1_ATTRIBUTES",
-  "DEPOSIT",
   "CONTRACT_DEPLOY",
   "OTHER",
 ]);
@@ -104,10 +101,6 @@ export function indexerRoutes(
             address: address.optional(),
             block: height.optional(),
             kind: txKind.optional(),
-            includeL1Attributes: z
-              .enum(["true", "false"])
-              .transform((value) => value === "true")
-              .optional(),
           }),
           c.req.query(),
         ),

@@ -16,13 +16,13 @@ const block = {
       blockNumber: "0x1",
       blockHash: hash,
       transactionIndex: "0x0",
-      type: "0x7e",
+      type: "0x2",
       from: address,
       to: address,
       value: "0x0",
       gas: "0x5208",
       input: "0x",
-      mint: "0x8",
+      nonce: "0x8",
     },
   ],
 };
@@ -41,16 +41,16 @@ const reply = (result: unknown) =>
 function clients(...responses: Response[]) {
   const request = vi.fn<typeof fetch>();
   for (const item of responses) request.mockResolvedValueOnce(item);
-  return indexerRpc("http://l2.invalid", "http://l2.invalid/rollup", request);
+  return indexerRpc("http://l2.invalid", request);
 }
 
-test("retains OP Deposit mint and receipt status from the matching block", async () => {
+test("retains EIP-1559 nonce and receipt status from the matching block", async () => {
   const rpc = clients(reply(block), reply([receipt]));
   await expect(rpc.block(1n)).resolves.toMatchObject({
     hash,
     number: 1n,
     transactions: [
-      { hash: txHash, type: 126, mint: 8n, receipt: { status: 0 } },
+      { hash: txHash, type: 2, nonce: 8n, receipt: { status: 0 } },
     ],
   });
 });
@@ -76,32 +76,4 @@ test("rejects receipts for another branch and incomplete log positions", async (
     reply([{ ...receipt, logs: [log] }]),
   );
   await expect(incomplete.block(1n)).rejects.toThrow("inconsistent data");
-});
-
-test("accepts only rollup finality anchored to the L2 block hashes", async () => {
-  const status = {
-    unsafe_l2: { hash, number: 1 },
-    safe_l2: { hash: zeroHash, number: 0 },
-    finalized_l2: { hash: zeroHash, number: 0 },
-  };
-  const genesis = { ...block, number: "0x0", hash: zeroHash };
-  const valid = clients(
-    reply(status),
-    reply(block),
-    reply(genesis),
-    reply(genesis),
-    reply(block),
-  );
-  await expect(valid.finality(0n)).resolves.toEqual({
-    unsafe: 1n,
-    safe: { number: 0n, hash: zeroHash },
-    finalized: { number: 0n, hash: zeroHash },
-  });
-  const wrong = clients(
-    reply(status),
-    reply(block),
-    reply({ ...genesis, hash }),
-    reply(genesis),
-  );
-  await expect(wrong.finality(1n)).rejects.toThrow("inconsistent data");
 });

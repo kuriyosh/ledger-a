@@ -6,12 +6,12 @@ import { AuditStore } from "./db/store.ts";
 import { auditorEnv } from "./env.ts";
 import { auditorApp } from "./http.ts";
 import { createAuditRunner } from "./run.ts";
-import { auditSource, gatewaySource } from "./sources.ts";
+import { auditSource, sequencerSource } from "./sources.ts";
 import { traceRoutes } from "./trace.ts";
 
 const env = auditorEnv.parse(process.env);
 const deployment = await readDeployment(env.DEPLOYMENTS_FILE);
-const source = auditSource(deployment, env.AUDIT_RPC_URL);
+const source = auditSource(deployment, env.SEQUENCER_URL);
 if ((await source.chainId()) !== deployment.chainId) {
   throw new Error("Audit RPC chain ID does not match the deployment");
 }
@@ -21,9 +21,7 @@ const store = new AuditStore(database.db);
 const controller = new AbortController();
 const runner = createAuditRunner({
   source,
-  gateway: gatewaySource(
-    deployment.environment === "raft" ? env.AUDIT_RPC_URL : env.GATEWAY_URL,
-  ),
+  sequencer: sequencerSource(env.SEQUENCER_URL),
   store,
   startBlock: BigInt(deployment.auditStartBlock),
   intervalMs: env.AUDIT_INTERVAL_SEC * 1000,

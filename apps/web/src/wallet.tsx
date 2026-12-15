@@ -3,8 +3,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "./api";
-import { DemoTestTransaction } from "./demo-test-transaction";
-import { DemoWalletAction } from "./demo-wallet-action";
 import {
   baseAmount,
   displayAmount,
@@ -29,7 +27,7 @@ type Customer = {
 type Operation = {
   id: string;
   status: string;
-  gatewaySeq: string | null;
+  receiptSeq: string | null;
   txHash: string | null;
   errorCode: string | null;
   direction?: "in" | "out";
@@ -58,27 +56,14 @@ const fields = (form: FormData) =>
 
 function Login({
   bank,
-  demo,
   onSession,
 }: {
   bank: "a" | "b";
-  demo: boolean;
   onSession: (token: string) => void;
 }) {
   const service = `vasp-${bank}`;
   const [mode, setMode] = useState<"login" | "open">("login");
-  const [email, setEmail] = useState<string>();
-  const run = useQuery({
-    queryKey: ["demo", "run"],
-    enabled: demo,
-    queryFn: () =>
-      api<{ emailSuffix: string }>("demo", "/v1/demo/runs/current"),
-    retry: false,
-    refetchInterval: 2_000,
-  });
-  const suggested = run.data
-    ? `${bank === "a" ? "sato" : "lim"}${run.data.emailSuffix}`
-    : "";
+  const [email, setEmail] = useState("");
   const login = useMutation({
     mutationFn: async (input: Record<string, string>) => {
       if (mode === "open") await api(service, "/v1/customers", jsonPost(input));
@@ -150,7 +135,7 @@ function Login({
           <input
             name="email"
             type="email"
-            value={email ?? suggested}
+            value={email}
             onChange={(event) => setEmail(event.target.value)}
             required
           />
@@ -194,7 +179,7 @@ function Progress({
   return (
     <div className="operation" aria-live="polite">
       <Status value={row.status} />
-      {row.gatewaySeq && <span>通番 {row.gatewaySeq}</span>}
+      {row.receiptSeq && <span>通番 {row.receiptSeq}</span>}
       {row.txHash && <code title={row.txHash}>{shortAddress(row.txHash)}</code>}
       {row.errorCode && <span>{reason(row.errorCode)}</span>}
       <ErrorNotice error={result.error} />
@@ -205,21 +190,15 @@ function Progress({
 function TransferForm({
   service,
   headers,
-  demo,
   busy,
 }: {
   service: string;
   headers: HeadersInit;
-  demo: boolean;
   busy: boolean;
 }) {
   const cache = useQueryClient();
-  const [skipHelpDismissed, setSkipHelpDismissed] = useState(false);
-  const skipHelpId = `${service}-skip-checks-help`;
-  const transferFormId = `${service}-transfer-form`;
   const transfer = useMutation({
-    mutationFn: (input: { form: Record<string, string>; skip: boolean }) => {
-      const { form, skip } = input;
+    mutationFn: (form: Record<string, string>) => {
       return api<Operation>(
         service,
         "/v1/me/transfers",
@@ -236,7 +215,6 @@ function TransferForm({
                   },
                 }
               : {}),
-            ...(skip && { demo: { skipChecks: true } }),
           },
           headers,
         ),
@@ -247,16 +225,8 @@ function TransferForm({
   return (
     <Section title="送金">
       <form
-        id={transferFormId}
         className="form-grid"
-        onSubmit={(event) => {
-          const submitter = (event.nativeEvent as SubmitEvent)
-            .submitter as HTMLButtonElement | null;
-          transfer.mutate({
-            form: fields(formData(event)),
-            skip: submitter?.value === "skip",
-          });
-        }}
+        onSubmit={(event) => transfer.mutate(fields(formData(event)))}
       >
         <label className="full">
           宛先アドレス
@@ -286,49 +256,6 @@ function TransferForm({
           <button type="submit" disabled={busy || transfer.isPending}>
             送る
           </button>
-          {demo && (
-            <DemoWalletAction target="demo-transfer-actions">
-              <div className="transfer-actions">
-                <span className="skip-checks-action">
-                  <button
-                    type="submit"
-                    form={transferFormId}
-                    value="skip"
-                    className="secondary"
-                    disabled={busy || transfer.isPending}
-                  >
-                    確認を飛ばして送る
-                  </button>
-                  <span className="skip-checks-info">
-                    <button
-                      type="button"
-                      className="skip-checks-info-button"
-                      aria-label="確認を飛ばして送る操作の説明"
-                      aria-describedby={skipHelpId}
-                      onMouseEnter={() => setSkipHelpDismissed(false)}
-                      onFocus={() => setSkipHelpDismissed(false)}
-                      onClick={() => setSkipHelpDismissed(false)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") setSkipHelpDismissed(true);
-                      }}
-                    >
-                      <span aria-hidden="true">i</span>
-                    </button>
-                    <span
-                      id={skipHelpId}
-                      className="skip-checks-help"
-                      role="tooltip"
-                      hidden={skipHelpDismissed}
-                    >
-                      デモ用の操作です。宛先の登録確認と、相手 VASP
-                      とのトラベルルールの情報交換・承認を省いて送金します。
-                      チェーン側の検証は残るため、未登録の宛先や承認が必要な送金は失敗します。
-                    </span>
-                  </span>
-                </span>
-              </div>
-            </DemoWalletAction>
-          )}
           <span className="small-note">手数料 0 円</span>
         </div>
       </form>
@@ -349,12 +276,10 @@ function TransferForm({
 function SwapForm({
   service,
   headers,
-  demo,
   busy,
 }: {
   service: string;
   headers: HeadersInit;
-  demo: boolean;
   busy: boolean;
 }) {
   const cache = useQueryClient();
@@ -378,14 +303,13 @@ function SwapForm({
     onSuccess: () => setTime(Date.now()),
   });
   const execute = useMutation({
-    mutationFn: (input: { quoteId: string; expired: boolean }) =>
+    mutationFn: (input: { quoteId: string }) =>
       api<Operation>(
         service,
         "/v1/me/swaps",
         jsonPost(
           {
             quoteId: input.quoteId,
-            ...(input.expired && { demo: { allowExpired: true } }),
           },
           headers,
         ),
@@ -455,31 +379,10 @@ function SwapForm({
                 execute.isPending ||
                 Boolean(execute.data)
               }
-              onClick={() =>
-                execute.mutate({ quoteId: offer.quoteId, expired: false })
-              }
+              onClick={() => execute.mutate({ quoteId: offer.quoteId })}
             >
               実行する
             </button>
-            {demo && (
-              <DemoWalletAction target="demo-swap-actions">
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={
-                    seconds > 0 ||
-                    busy ||
-                    execute.isPending ||
-                    Boolean(execute.data)
-                  }
-                  onClick={() =>
-                    execute.mutate({ quoteId: offer.quoteId, expired: true })
-                  }
-                >
-                  期限切れの見積もりで実行
-                </button>
-              </DemoWalletAction>
-            )}
           </div>
         </div>
       )}
@@ -500,12 +403,10 @@ function SwapForm({
 function Account({
   bank,
   token,
-  demo,
   signOut,
 }: {
   bank: "a" | "b";
   token: string;
-  demo: boolean;
   signOut: () => void;
 }) {
   const service = `vasp-${bank}` as const;
@@ -582,25 +483,8 @@ function Account({
             address={me.data.address}
             error={balances.error}
           />
-          <TransferForm
-            service={service}
-            headers={headers}
-            demo={demo}
-            busy={busy}
-          />
-          {demo && (
-            <DemoTestTransaction
-              service={service}
-              headers={headers}
-              busy={busy}
-            />
-          )}
-          <SwapForm
-            service={service}
-            headers={headers}
-            demo={demo}
-            busy={busy}
-          />
+          <TransferForm service={service} headers={headers} busy={busy} />
+          <SwapForm service={service} headers={headers} busy={busy} />
           <Section title="履歴">
             {!(
               transfers.data?.transfers.length || swaps.data?.swaps.length
@@ -632,7 +516,7 @@ function Account({
   );
 }
 
-export function Wallet({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
+export function Wallet({ bank }: { bank: "a" | "b" }) {
   const key = `ledgera:wallet:${bank}`;
   const cache = useQueryClient();
   const [token, setToken] = useState<string | null>();
@@ -655,9 +539,9 @@ export function Wallet({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
       {token === undefined ? (
         <p className="notice">セッションを確認中</p>
       ) : token ? (
-        <Account bank={bank} token={token} demo={demo} signOut={signOut} />
+        <Account bank={bank} token={token} signOut={signOut} />
       ) : (
-        <Login bank={bank} demo={demo} onSession={signIn} />
+        <Login bank={bank} onSession={signIn} />
       )}
     </section>
   );

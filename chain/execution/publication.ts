@@ -247,18 +247,18 @@ if (import.meta.main) {
   if (process.argv[2] === "publish") {
     assert(
       env.PUBLISHER_KEY_FILE &&
-        env.L2_URL &&
+        env.SEQUENCER_URL &&
         env.L1_CHAIN_ID &&
         env.ALLOW_PUBLIC_CALLDATA === "yes",
     );
     const key = (await readFile(env.PUBLISHER_KEY_FILE, "utf8")).trim() as Hex;
     assert.equal(privateKeyToAccount(key).address, publisher);
-    const client = createPublicClient({ transport: http(env.L2_URL) });
+    const client = createPublicClient({ transport: http(env.SEQUENCER_URL) });
     assert.equal(await client.getChainId(), genesis.chainId);
     console.log(
       await publishOnce(
         env.L1_URL,
-        env.L2_URL,
+        env.SEQUENCER_URL,
         key,
         start,
         Number(env.L1_CHAIN_ID),

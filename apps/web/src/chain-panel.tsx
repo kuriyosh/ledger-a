@@ -6,7 +6,7 @@ import { api } from "./api";
 import { transactionOperation } from "./transaction-operation";
 import {
   type ChainTransaction,
-  type GatewayReceipt,
+  type SequencerReceipt,
   TransactionDetail,
   transactionAmount,
   transactionParticipants,
@@ -21,8 +21,6 @@ import {
 
 type ChainStatus = {
   indexedBlock: string;
-  unsafeBlock: string | null;
-  safeBlock: string | null;
   finalizedBlock: string | null;
   enforcementEnabled: boolean;
   registryVersion: string;
@@ -34,11 +32,9 @@ type Registry = {
   status: number;
   validUntil: string;
 };
-type Named = { address: string; familyName: string; givenName: string };
 const tabs = [
   ["transactions", "取引"],
   ["registry", "登録簿"],
-  ["l1", "L1"],
   ["network", "ネットワーク"],
 ] as const;
 type Tab = (typeof tabs)[number][0];
@@ -47,19 +43,13 @@ const registryStatus = ["未登録", "有効", "停止", "遮断", "失効"];
 const number = new Intl.NumberFormat("ja-JP");
 const show = (value?: string | null) =>
   value && !value.startsWith("-") ? number.format(BigInt(value)) : "—";
-const validAddress = (address?: string) =>
-  Boolean(address && /^0x[\da-fA-F]{40}$/.test(address));
 
 function Transactions() {
-  const [attributes, setAttributes] = useState(false);
   const [open, setOpen] = useState<string>();
   const list = useQuery({
-    queryKey: ["indexer", "transactions", attributes],
+    queryKey: ["indexer", "transactions"],
     queryFn: () =>
-      api<{ transactions: ChainTransaction[] }>(
-        "indexer",
-        `/v1/txs?limit=50&includeL1Attributes=${attributes}`,
-      ),
+      api<{ transactions: ChainTransaction[] }>("indexer", "/v1/txs?limit=50"),
     refetchInterval: 2_000,
   });
   const registry = useQuery({
@@ -74,10 +64,10 @@ function Transactions() {
   const rows = list.data?.transactions ?? [];
   const hashes = rows.map((row) => row.hash);
   const receipts = useQuery({
-    queryKey: ["gateway", "receipts", hashes],
+    queryKey: ["sequencer", "receipts", hashes],
     queryFn: () =>
-      api<{ receipts: GatewayReceipt[] }>(
-        "gateway",
+      api<{ receipts: SequencerReceipt[] }>(
+        "sequencer",
         "/v1/receipts/lookup",
         jsonPost({ txHashes: hashes }),
       ),
@@ -112,14 +102,6 @@ function Transactions() {
   }
   return (
     <>
-      <label className="checkbox">
-        <input
-          type="checkbox"
-          checked={attributes}
-          onChange={(event) => setAttributes(event.target.checked)}
-        />
-        L1 属性取引を表示
-      </label>
       {!rows.length && (
         <p className="notice">
           {list.isPending ? "取得中" : "取引がありません。"}
@@ -160,8 +142,7 @@ function Transactions() {
                 <span className="tx-parties">
                   {party(people.from)}
                   <small className="party-label">
-                    {row.kind === "REGISTRY_UPDATE" ||
-                    row.kind === "RECEIPT_COMMIT"
+                    {row.kind === "REGISTRY_UPDATE"
                       ? `呼び出し先 ${row.call?.contract ?? ""}`
                       : "宛先"}
                   </small>
@@ -170,28 +151,21 @@ function Transactions() {
                 <span className="tx-line">
                   <span>
                     {transactionAmount(row) ??
-                      (row.type === "deposit"
-                        ? "L1 経由"
-                        : seqs.has(row.hash.toLowerCase())
-                          ? `通番 ${seqs.get(row.hash.toLowerCase())}`
-                          : "—")}
+                      (seqs.has(row.hash.toLowerCase())
+                        ? `通番 ${seqs.get(row.hash.toLowerCase())}`
+                        : "—")}
                   </span>
                   <span className="tx-meta">
                     {transactionAmount(row) &&
-                      (row.type === "deposit"
-                        ? "L1 経由"
-                        : seqs.has(row.hash.toLowerCase())
-                          ? `通番 ${seqs.get(row.hash.toLowerCase())}`
-                          : null)}
+                      (seqs.has(row.hash.toLowerCase())
+                        ? `通番 ${seqs.get(row.hash.toLowerCase())}`
+                        : null)}
                     <Status
                       value={row.status === "success" ? "成功" : "failed"}
                     />
                     <Status value={row.safety} />
                   </span>
                 </span>
-                {row.failure && (
-                  <small>{row.failure.errorName ?? row.failure.kind}</small>
-                )}
               </button>
               {open === row.hash && (
                 <TransactionDetail hash={row.hash} linkToExplorer />
@@ -205,21 +179,10 @@ function Transactions() {
   );
 }
 
-function RegistryList({ demo }: { demo: boolean }) {
-  const [all, setAll] = useState(!demo);
-  const [names, setNames] = useState(false);
+function RegistryList() {
   const [after, setAfter] = useState<string>();
-  const run = useQuery({
-    queryKey: ["demo", "run"],
-    queryFn: () => api<{ startBlock: string }>("demo", "/v1/demo/runs/current"),
-    enabled: demo,
-    retry: false,
-    refetchInterval: 2_000,
-  });
-  const start = all ? undefined : run.data?.startBlock;
   const query = new URLSearchParams({
     limit: "30",
-    ...(start && { registeredFromBlock: start }),
     ...(after && { after }),
   });
   const registry = useQuery({
@@ -231,55 +194,8 @@ function RegistryList({ demo }: { demo: boolean }) {
       ),
     refetchInterval: 2_000,
   });
-  const namesA = useQuery({
-    queryKey: ["vasp-a", "registry-names"],
-    queryFn: () => api<{ addresses: Named[] }>("vasp-a", "/v1/admin/addresses"),
-    enabled: demo && names,
-    refetchInterval: 2_000,
-    gcTime: 0,
-  });
-  const namesB = useQuery({
-    queryKey: ["vasp-b", "registry-names"],
-    queryFn: () => api<{ addresses: Named[] }>("vasp-b", "/v1/admin/addresses"),
-    enabled: demo && names,
-    refetchInterval: 2_000,
-    gcTime: 0,
-  });
-  const byAddress = new Map(
-    [...(namesA.data?.addresses ?? []), ...(namesB.data?.addresses ?? [])].map(
-      (entry) => [
-        entry.address.toLowerCase(),
-        `${entry.familyName} ${entry.givenName}`,
-      ],
-    ),
-  );
   return (
     <>
-      <div className="button-row">
-        {demo && (
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={all}
-              onChange={(event) => {
-                setAll(event.target.checked);
-                setAfter(undefined);
-              }}
-            />
-            全期間
-          </label>
-        )}
-        {demo && (
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={names}
-              onChange={(event) => setNames(event.target.checked)}
-            />
-            氏名を表示
-          </label>
-        )}
-      </div>
       <div className="table-scroll">
         <table>
           <thead>
@@ -289,7 +205,6 @@ function RegistryList({ demo }: { demo: boolean }) {
               <th>種別</th>
               <th>状態</th>
               <th>有効期限</th>
-              {names && <th>氏名（チェーンには載らない）</th>}
             </tr>
           </thead>
           <tbody>
@@ -304,14 +219,12 @@ function RegistryList({ demo }: { demo: boolean }) {
                 <td>{registryKind[entry.kind]}</td>
                 <td>{registryStatus[entry.status]}</td>
                 <td>{formatRegistryExpiry(entry)}</td>
-                {names && (
-                  <td>{byAddress.get(entry.address.toLowerCase()) ?? "—"}</td>
-                )}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <ErrorNotice error={registry.error} />
       {registry.data?.partial && (
         <p className="small-note">取り込み開始以降の履歴を表示。</p>
       )}
@@ -335,128 +248,19 @@ function RegistryList({ demo }: { demo: boolean }) {
           </button>
         )}
       </div>
-      <ErrorNotice
-        error={
-          registry.error ?? (names ? (namesA.error ?? namesB.error) : null)
-        }
-      />
-    </>
-  );
-}
-
-function L1({
-  status,
-  batcher,
-  demo,
-}: {
-  status?: ChainStatus;
-  batcher?: string;
-  demo: boolean;
-}) {
-  const link = useQuery({
-    queryKey: ["demo", "enforcement-deposit", "latest"],
-    queryFn: () =>
-      api<{
-        l1TxHash: string;
-        l2TxHash: string | null;
-        l2Status: string;
-      } | null>("demo", "/v1/attacker/deposits/latest"),
-    enabled: demo,
-    retry: false,
-    refetchInterval: (query) => (query.state.error ? false : 2_000),
-  });
-  const deposits = useQuery({
-    queryKey: ["indexer", "deposits"],
-    queryFn: () =>
-      api<{ transactions: ChainTransaction[] }>(
-        "indexer",
-        "/v1/txs?kind=DEPOSIT&limit=10",
-      ),
-    refetchInterval: 2_000,
-  });
-  return (
-    <>
-      <dl className="network-list">
-        <div>
-          <dt>Safe な L2 ブロック</dt>
-          <dd>{show(status?.safeBlock)}</dd>
-        </div>
-        {validAddress(batcher) && (
-          <div>
-            <dt>Batcher</dt>
-            <dd>
-              <a
-                href={`https://sepolia.etherscan.io/address/${batcher}`}
-                rel="noreferrer"
-                target="_blank"
-              >
-                Sepolia Etherscan
-              </a>
-            </dd>
-          </div>
-        )}
-      </dl>
-      {link.data && (
-        <>
-          <h3 className="subhead">外部ユーザーの Deposit</h3>
-          <dl className="network-list">
-            <div>
-              <dt>L1 取引</dt>
-              <dd>
-                <code title={link.data.l1TxHash}>
-                  {shortAddress(link.data.l1TxHash)}
-                </code>
-              </dd>
-            </div>
-            <div>
-              <dt>L2 取引</dt>
-              <dd>
-                {link.data.l2TxHash ? (
-                  <code title={link.data.l2TxHash}>
-                    {shortAddress(link.data.l2TxHash)}
-                  </code>
-                ) : (
-                  "待機中"
-                )}
-              </dd>
-            </div>
-          </dl>
-        </>
-      )}
-      <h3 className="subhead">Deposit の L2 取引</h3>
-      <ul className="history">
-        {deposits.data?.transactions.map((tx) => (
-          <li key={tx.hash}>
-            <code title={tx.hash}>{shortAddress(tx.hash)}</code>
-            <Status value={tx.status} />
-            {tx.failure && (
-              <span>{tx.failure.errorName ?? tx.failure.kind}</span>
-            )}
-          </li>
-        ))}
-      </ul>
-      <ErrorNotice error={deposits.error} />
     </>
   );
 }
 
 function Network({ status }: { status?: ChainStatus }) {
-  const gateway = useQuery({
-    queryKey: ["gateway", "status"],
+  const sequencer = useQuery({
+    queryKey: ["sequencer", "status"],
     queryFn: () =>
       api<{
         lastSeq?: string;
         lastCommittedSeq?: string;
         queueLength?: number;
-        leader?: string | null;
-        sequencers?: {
-          id: string;
-          reachable: boolean;
-          leader: boolean;
-          active: boolean;
-          healthy: boolean;
-        }[];
-      }>("gateway", "/v1/status"),
+      }>("sequencer", "/v1/status"),
     refetchInterval: 2_000,
   });
   return (
@@ -465,14 +269,6 @@ function Network({ status }: { status?: ChainStatus }) {
         <div>
           <dt>取り込み済み</dt>
           <dd className="metric">{show(status?.indexedBlock)}</dd>
-        </div>
-        <div>
-          <dt>最新ブロック</dt>
-          <dd>{show(status?.unsafeBlock)}</dd>
-        </div>
-        <div>
-          <dt>Safe</dt>
-          <dd>{show(status?.safeBlock)}</dd>
         </div>
         <div>
           <dt>Finalized</dt>
@@ -490,54 +286,23 @@ function Network({ status }: { status?: ChainStatus }) {
         </div>
         <div>
           <dt>最新の受付通番</dt>
-          <dd>{show(gateway.data?.lastSeq)}</dd>
+          <dd>{show(sequencer.data?.lastSeq)}</dd>
         </div>
         <div>
           <dt>受付ログを記録済みの通番</dt>
-          <dd>{show(gateway.data?.lastCommittedSeq)}</dd>
+          <dd>{show(sequencer.data?.lastCommittedSeq)}</dd>
         </div>
         <div>
           <dt>処理待ち</dt>
-          <dd>{gateway.data?.queueLength ?? "—"}</dd>
+          <dd>{sequencer.data?.queueLength ?? "—"}</dd>
         </div>
       </dl>
-      {gateway.data?.sequencers && (
-        <>
-          <h3 className="subhead">Sequencer</h3>
-          <ul className="history">
-            {gateway.data.sequencers.map((node) => (
-              <li key={node.id}>
-                <strong>{node.id}</strong>
-                <span>
-                  {node.id === gateway.data?.leader
-                    ? "リーダー"
-                    : node.reachable
-                      ? "フォロワー"
-                      : "—"}
-                </span>
-                <span>
-                  {node.reachable && node.active && node.healthy
-                    ? "稼働中"
-                    : "停止または同期中"}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {!gateway.data.leader && <p className="notice">リーダーを確認中</p>}
-        </>
-      )}
-      <ErrorNotice error={gateway.error} />
+      <ErrorNotice error={sequencer.error} />
     </>
   );
 }
 
-export function ChainPanel({
-  demo,
-  batcher,
-}: {
-  demo: boolean;
-  batcher?: string;
-}) {
+export function ChainPanel() {
   const [tab, setTab] = useState<Tab>("transactions");
   const index = useQuery({
     queryKey: ["indexer", "status"],
@@ -575,10 +340,7 @@ export function ChainPanel({
       </fieldset>
       <div className="chain-content">
         {tab === "transactions" && <Transactions />}
-        {tab === "registry" && <RegistryList demo={demo} />}
-        {tab === "l1" && (
-          <L1 status={index.data} batcher={batcher} demo={demo} />
-        )}
+        {tab === "registry" && <RegistryList />}
         {tab === "network" && <Network status={index.data} />}
       </div>
     </aside>

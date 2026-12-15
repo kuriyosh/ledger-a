@@ -11,11 +11,11 @@ import {
   type Violation,
 } from "./checks.ts";
 import type { AuditStore } from "./db/store.ts";
-import type { auditSource, gatewaySource } from "./sources.ts";
+import type { auditSource, sequencerSource } from "./sources.ts";
 
 type RunnerOptions = {
   source: ReturnType<typeof auditSource>;
-  gateway: ReturnType<typeof gatewaySource>;
+  sequencer: ReturnType<typeof sequencerSource>;
   store: Pick<AuditStore, "inputs" | "persist">;
   startBlock: bigint;
   intervalMs: number;
@@ -41,18 +41,15 @@ function observation(
 }
 
 export async function scanReceipts(
-  gateway: RunnerOptions["gateway"],
+  sequencer: RunnerOptions["sequencer"],
   saved: AuditReceipt[],
   full: boolean,
   signal: AbortSignal,
 ) {
-  const head = await gateway.head(signal);
+  const head = await sequencer.head(signal);
   const receipts = new Map(saved.map((receipt) => [receipt.seq, receipt]));
   const last = saved.at(-1)?.seq ?? 0n;
-  const firstWaiting = saved.find(
-    (entry) =>
-      entry.forwardStatus === "queued" || entry.forwardStatus === "held_demo",
-  );
+  const firstWaiting = saved.find((entry) => entry.forwardStatus === "queued");
   let next = full ? 1n : (firstWaiting?.seq ?? (last > 0n ? last : 1n));
   const problems: Violation[] = [];
   const published = new Set<bigint>();
@@ -60,7 +57,7 @@ export async function scanReceipts(
   while (next <= head.seq) {
     signal.throwIfAborted();
     const before = next;
-    const page = await gateway.page(next, signal);
+    const page = await sequencer.page(next, signal);
     for (const receipt of page) {
       if (receipt.seq > head.seq) continue;
       if (full) published.add(receipt.seq);
@@ -70,7 +67,7 @@ export async function scanReceipts(
         problems.push(
           observation(
             receipt.seq,
-            "Gateway returned a duplicate or out-of-order sequence",
+            "Sequencer returned a duplicate or out-of-order sequence",
             {
               observed,
               expectedSeq: next,
@@ -89,7 +86,7 @@ export async function scanReceipts(
           problems.push(
             observation(
               receipt.seq,
-              "Gateway returned conflicting Receipt data",
+              "Sequencer returned conflicting Receipt data",
               { archived: saved, observed },
             ),
           );
@@ -111,13 +108,13 @@ export async function scanReceipts(
     : [];
   const incomplete = next <= head.seq;
   if (missing.length || incomplete) {
-    const repeated = await gateway.head(signal);
+    const repeated = await sequencer.head(signal);
     const changed =
       repeated.seq < head.seq ||
       (repeated.seq === head.seq && repeated.entryHash !== head.entryHash);
     if (changed) {
       problems.push(
-        observation(head.seq, "Gateway changed its head without appending", {
+        observation(head.seq, "Sequencer changed its head without appending", {
           advertised: head,
           observed: repeated,
         }),
@@ -127,7 +124,7 @@ export async function scanReceipts(
         problems.push(
           observation(
             next,
-            "Gateway log did not reach the advertised head",
+            "Sequencer log did not reach the advertised head",
             { fromSeq: next, advertised: head, observed: repeated },
             { fromSeq: next, check: "incomplete ledger page" },
           ),
@@ -137,7 +134,7 @@ export async function scanReceipts(
         problems.push(
           observation(
             receipt.seq,
-            "Gateway omitted an archived Receipt",
+            "Sequencer omitted an archived Receipt",
             { archived: receiptEvidence(receipt), advertised: head },
             {
               seq: receipt.seq,
@@ -156,22 +153,9 @@ export async function scanReceipts(
   return { receipts: ordered, head, problems };
 }
 
-type BlockLookup = Pick<RunnerOptions["source"], "blockHash">;
-
-export async function isLagging(
-  source: BlockLookup,
-  saved: readonly AuditBlock[],
-  tip: bigint,
-) {
-  const previous = saved.at(-1);
-  if (!previous || tip >= previous.number) return false;
-  const known = saved.find((block) => block.number === tip);
-  return !known || (await source.blockHash(tip)) === known.hash;
-}
-
 export function createAuditRunner({
   source,
-  gateway,
+  sequencer,
   store,
   startBlock,
   intervalMs,
@@ -191,7 +175,7 @@ export function createAuditRunner({
     const identity = [
       policy.chainId,
       policy.verifyingContract,
-      policy.gatewaySigner,
+      policy.receiptSigner,
       previous.seq,
       previous.hash,
       receipt.entryHash,
@@ -235,33 +219,23 @@ export function createAuditRunner({
       : (loaded ?? (await store.inputs()));
     let retained = saved.blocks;
     const tip = await source.tip();
-    if (await isLagging(source, retained, tip)) {
+    const checkpoint = retained.at(-1);
+    if (checkpoint && tip < checkpoint.number) {
       if (reset)
         throw new Error("Audit RPC has not reached the previous checkpoint");
       return;
     }
-    let keep = retained.length;
-
-    while (keep > 0) {
-      const block = retained[keep - 1];
-      if (
-        block.number <= tip &&
-        (await source.blockHash(block.number)) === block.hash
-      )
-        break;
-      keep--;
-    }
-    retained = retained.slice(0, keep);
+    if (
+      checkpoint &&
+      (await source.blockHash(checkpoint.number)) !== checkpoint.hash
+    )
+      throw new Error("Audit RPC conflicts with finalized history");
     const firstBlock = startBlock - 1n;
-    const ancestor = retained.at(-1)?.number ?? firstBlock - 1n;
+    const next = checkpoint ? checkpoint.number + 1n : firstBlock;
     if (reset) retained = [];
     const added: AuditBlock[] = [];
     let previous = retained.at(-1);
-    for (
-      let from = reset ? firstBlock : ancestor + 1n;
-      from <= tip;
-      from += 250n
-    ) {
+    for (let from = reset ? firstBlock : next; from <= tip; from += 250n) {
       signal.throwIfAborted();
       const lastInBatch = from + 249n;
       const to = lastInBatch <= tip ? lastInBatch : tip;
@@ -269,6 +243,13 @@ export function createAuditRunner({
       if (range.length !== Number(to - from + 1n))
         throw new Error("Incomplete L2 block range");
       for (const block of range) {
+        if (
+          reset &&
+          checkpoint &&
+          block.number <= checkpoint.number &&
+          saved.blocks[Number(block.number - firstBlock)]?.hash !== block.hash
+        )
+          throw new Error("Audit RPC conflicts with finalized history");
         if (
           previous &&
           (block.number !== previous.number + 1n ||
@@ -286,7 +267,7 @@ export function createAuditRunner({
       receipts,
       head: advertised,
       problems,
-    } = await scanReceipts(gateway, saved.receipts, reset, signal);
+    } = await scanReceipts(sequencer, saved.receipts, reset, signal);
     const policy = await source.policy();
     const snapshot = await audit(
       receipts,
@@ -307,7 +288,7 @@ export function createAuditRunner({
       advertised.seq !== lastSeq ||
       advertised.entryHash !== (lastReceipt?.entryHash ?? policy.genesisHash)
     ) {
-      const repeated = await gateway.head(signal);
+      const repeated = await sequencer.head(signal);
       if (
         repeated.seq === advertised.seq &&
         repeated.entryHash === advertised.entryHash
@@ -316,7 +297,7 @@ export function createAuditRunner({
         problems.push(
           observation(
             sequence,
-            "Gateway log does not match its advertised head",
+            "Sequencer log does not match its advertised head",
             {
               advertised,
               archived: lastReceipt ? receiptEvidence(lastReceipt) : null,
@@ -330,8 +311,7 @@ export function createAuditRunner({
       throw new Error("L2 changed before the audit checkpoint");
     }
     signal.throwIfAborted();
-    const checkpoint = await store.persist({
-      ancestor,
+    const state = await store.persist({
       blocks: added,
       snapshot,
       tip: head,
@@ -345,7 +325,7 @@ export function createAuditRunner({
       decisions: new Map(
         snapshot.decisions.map((decision) => [decision.seq, decision]),
       ),
-      state: checkpoint,
+      state,
     };
   }
 

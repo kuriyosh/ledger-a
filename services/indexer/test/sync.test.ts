@@ -23,17 +23,10 @@ function fixture(local: string, remote: string, start = 0n) {
   const head = BigInt(remote.length - 1);
   const store: Parameters<typeof indexerSync>[0] = {
     tip: vi.fn(async () => Array.from(indexed.values()).at(-1)),
-    blockAt: vi.fn(async (number) => indexed.get(number)),
-    rewind: vi.fn(async (_tip, ancestor) => {
-      for (const height of indexed.keys())
-        if (height > ancestor) indexed.delete(height);
-      return true;
-    }),
     append: vi.fn(async (_tip, block) => {
       indexed.set(block.number, block);
       return true;
     }),
-    updateFinality: vi.fn(async () => true),
   };
   function read(height: bigint) {
     const block = chain.get(height);
@@ -42,15 +35,9 @@ function fixture(local: string, remote: string, start = 0n) {
   }
   const header = vi.fn(async (height: bigint) => read(height));
   const rpc: Parameters<typeof indexerSync>[1] = {
-    chainId: async () => 31337,
     latest: async () => head,
     header,
     block: async (height) => ({ ...read(height), transactions: [] }),
-    finality: vi.fn(async () => ({
-      unsafe: head,
-      safe: null,
-      finalized: null,
-    })),
   };
   return {
     state: indexed,
@@ -61,76 +48,38 @@ function fixture(local: string, remote: string, start = 0n) {
   };
 }
 
-test("replaces all blocks after the nearest common ancestor", async () => {
-  const scenario = fixture("abcde", "abcf0");
+test.each([
+  ["abcdef", "abc"],
+  ["abcde", "abcf0"],
+  ["abc", "abdf"],
+])(
+  "does not rewrite finalized blocks when %s is served as %s",
+  async (local, remote) => {
+    const scenario = fixture(local, remote);
+    await expect(scenario.run()).rejects.toThrow(
+      "conflicts with finalized history",
+    );
+    expect(scenario.store.append).not.toHaveBeenCalled();
+    expect(scenario.state).toEqual(branch(local));
+  },
+);
+
+test("stops on a stale writer and retries from the stored position", async () => {
+  const scenario = fixture("abc", "abcde");
+  vi.mocked(scenario.store.append).mockResolvedValueOnce(false);
   await scenario.run();
-  expect(scenario.store.rewind).toHaveBeenCalledWith(
-    expect.objectContaining({ number: 4n }),
-    2n,
-  );
-  expect(scenario.store.append).toHaveBeenCalledTimes(2);
-  expect(scenario.state.get(4n)?.hash).toBe(zeroHash);
-});
-
-test("rewinds a shortened chain and one that diverged before the configured range", async () => {
-  const shortened = fixture("abcdef", "abc");
-  await shortened.run();
-  expect(shortened.store.rewind).toHaveBeenCalledWith(
-    expect.objectContaining({ number: 5n }),
-    2n,
-  );
-  expect(shortened.store.append).not.toHaveBeenCalled();
-
-  const disjoint = fixture("abcdef", "abc123", 3n);
-  await disjoint.run();
-  expect(disjoint.store.rewind).toHaveBeenCalledWith(
-    expect.objectContaining({ number: 5n }),
-    2n,
-  );
-  expect(disjoint.store.append).toHaveBeenCalledTimes(3);
-});
-
-test("does not rewind if the remote snapshot changed or a competing writer moved the DB", async () => {
-  const moved = fixture("abcde", "aaabf");
-  const fresh = branch("aaabf").get(4n);
-  const stale = branch("abcde").get(4n);
-  if (!fresh || !stale) throw new Error("Missing fixture head");
-  moved.header.mockImplementation(async (height) =>
-    height === 4n ? stale : fresh,
-  );
-  moved.header.mockResolvedValueOnce(fresh);
-  await expect(moved.run()).rejects.toThrow(
-    "reorganized during ancestor search",
-  );
-  expect(moved.store.rewind).not.toHaveBeenCalled();
-
-  const raced = fixture("abcde", "abcf1");
-  vi.mocked(raced.store.rewind).mockResolvedValue(false);
-  await raced.run();
-  expect(raced.store.append).not.toHaveBeenCalled();
-
-  const append = fixture("abc", "abcd");
-  vi.mocked(append.store.append).mockResolvedValue(false);
-  await append.run();
-  expect(append.store.updateFinality).not.toHaveBeenCalled();
-});
-
-test("bounds safe and finalized positions to the indexed range while retaining the observed head", async () => {
-  const scenario = fixture("a", "123456789abcdef0".repeat(3));
-  const head = BigInt("123456789abcdef0".repeat(3).length - 1);
-  const final = await scenario.rpc.header(head);
-  vi.mocked(scenario.rpc.finality).mockResolvedValue({
-    unsafe: head,
-    safe: final,
-    finalized: final,
-  });
+  expect(scenario.store.append).toHaveBeenCalledTimes(1);
   await scenario.run();
-  expect(scenario.store.updateFinality).toHaveBeenCalledWith(
-    {
-      unsafe: head,
-      safe: expect.objectContaining({ number: 31n }),
-      finalized: expect.objectContaining({ number: 31n }),
-    },
-    expect.objectContaining({ number: 31n }),
-  );
+  expect(scenario.state.size).toBe(5);
+  expect(scenario.state.get(4n)).toMatchObject(branch("abcde").get(4n) ?? {});
+});
+
+test("verifies the parent of a partial scan and catches up in bounded batches", async () => {
+  const remote = "123456789abcdef0".repeat(3);
+  const scenario = fixture("", remote, 3n);
+  await scenario.run();
+  expect(scenario.header).toHaveBeenCalledWith(2n);
+  expect(scenario.state.size).toBe(32);
+  await scenario.run();
+  expect(scenario.state.size).toBe(remote.length - 3);
 });

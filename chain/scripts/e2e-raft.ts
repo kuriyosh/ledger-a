@@ -1,38 +1,35 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { parseEnv } from "node:util";
+import { type Address, createPublicClient, type Hex, http } from "viem";
 import {
-  type Address,
-  createPublicClient,
-  encodeFunctionData,
-  type Hex,
-  http,
-} from "viem";
-import { privateKeyToAccount } from "viem/accounts";
-import { api, waitFor } from "../../e2e/scenes/support.ts";
-import { ledgerTokenAbi } from "../../packages/abis/src/index.ts";
-import { readDeployment } from "../../packages/config/src/deployment.ts";
+  api,
+  depositTjpy,
+  issueTjpy,
+  treasuryStatus,
+  waitFor,
+} from "../../e2e/support.ts";
 
-assert.equal(process.env.LEDGERA_WEB_URL, "http://127.0.0.1:13000");
-const dir = process.env.RAFT_DIR ?? "chain/runtime/raft";
-const deployment = await readDeployment(join(dir, "deployments.json"));
-assert.equal(deployment.environment, "raft");
+for (const url of [process.env.LEDGERA_WEB_URL, process.env.RAFT_RPC_URL]) {
+  assert.match(url ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
+}
 const client = createPublicClient({
-  transport: http("http://127.0.0.1:18545"),
+  transport: http(process.env.RAFT_RPC_URL),
   cacheTime: 0,
 });
-assert.equal(await client.getChainId(), deployment.chainId);
-const keys = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
-const issuer = privateKeyToAccount(keys.ISSUER_PRIVATE_KEY as Hex);
+assert.equal(await client.getChainId(), 202611);
+const overview = () =>
+  api<{ totalSupply: string; issues: { status: string; txHash: Hex }[] }>(
+    "demo",
+    "/v1/issuer/overview",
+  );
+assert.equal((await overview()).totalSupply, "0");
 const bankA = "vasp-a",
   bankB = "vasp-b";
 async function customer(bank: string) {
   const email = `${randomUUID()}@example.test`;
   const row = await api<{ id: string }>(bank, "/v1/customers", {
     body: {
-      familyName: "Ledger",
+      familyName: "RaftPrivacyTest",
       givenName: "Test",
       country: bank === bankA ? "JP" : "SG",
       addressLine: "Test",
@@ -57,33 +54,25 @@ async function customer(bank: string) {
   return { token, address };
 }
 const [a, b] = await Promise.all([customer(bankA), customer(bankB)]);
-const raw = await issuer.signTransaction({
-  chainId: deployment.chainId,
-  nonce: await client.getTransactionCount({
-    address: issuer.address,
-    blockTag: "pending",
-  }),
-  type: "eip1559",
-  gas: 250000n,
-  maxFeePerGas: 1n,
-  maxPriorityFeePerGas: 1n,
-  to: deployment.contracts.tJPY,
-  data: encodeFunctionData({
-    abi: ledgerTokenAbi,
-    functionName: "mint",
-    args: [a.address, 1000000n],
-  }),
-});
-const hash = await client.sendRawTransaction({ serializedTransaction: raw });
+const amount = "1000000";
+for (const bank of ["a", "b"] as const) {
+  const key = randomUUID();
+  const issued = await issueTjpy(bank, amount, key);
+  assert.equal((await issueTjpy(bank, amount, key)).txHash, issued.txHash);
+  assert.equal((await treasuryStatus(bank)).balance, amount);
+}
+const issued = await overview();
+assert.equal(issued.totalSupply, "2000000");
+assert.deepEqual(
+  issued.issues.map((row) => row.status),
+  ["confirmed", "confirmed"],
+);
+await depositTjpy("a", a.address, amount);
+assert.equal((await treasuryStatus("a")).balance, "0");
 assert.equal(
-  (
-    await client.waitForTransactionReceipt({
-      hash,
-      pollingInterval: 100,
-      timeout: 10000,
-    })
-  ).status,
-  "success",
+  (await api<{ tJPY: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .tJPY,
+  amount,
 );
 const { id } = await api<{ id: string }>(bankA, "/v1/me/transfers", {
   body: {
@@ -91,7 +80,7 @@ const { id } = await api<{ id: string }>(bankA, "/v1/me/transfers", {
     token: "tJPY",
     amount: "1000000",
     beneficiaryName: {
-      primaryIdentifier: "Ledger",
+      primaryIdentifier: "RaftPrivacyTest",
       secondaryIdentifier: "Test",
     },
   },
@@ -132,6 +121,11 @@ assert.equal(
   "1000000",
 );
 const receipt = await client.getTransactionReceipt({ hash: tx.txHash });
+const proof = await api<{ txHash: Hex }>(
+  "sequencer",
+  `/v1/receipts/${tx.txHash}`,
+);
+assert.equal(proof.txHash, tx.txHash);
 await waitFor(async () => {
   const indexer = await api<{ finalizedBlock: string }>(
     "indexer",
@@ -149,6 +143,40 @@ await waitFor(async () => {
     return true;
   }
 }, "Indexer and auditor did not catch up");
+await api("auditor", "/v1/fifo/run", { method: "POST" });
+const trace = await api<{ transfers: { txHash: Hex }[] }>(
+  "auditor",
+  `/v1/trace/${b.address}`,
+);
+assert(trace.transfers.some((row) => row.txHash === tx.txHash));
+assert(!JSON.stringify(trace).includes("RaftPrivacyTest"));
+const reason = `Settlement review ${randomUUID()}`;
+const disclosure = await api<{ id: string; status: string }>(
+  "auditor",
+  "/v1/disclosures",
+  {
+    body: { address: b.address, reasonCategory: "SUPERVISORY_REVIEW", reason },
+  },
+);
+assert.equal(disclosure.status, "pending");
+const path = `/v1/disclosures/${disclosure.id}`;
+assert.deepEqual(await api("auditor", path), disclosure);
+const { requests } = await api<{
+  requests: { id: string; status: string; reason: string }[];
+}>(bankB, "/v1/admin/disclosure-requests");
+const pending = requests.find(
+  (row) => row.status === "pending" && row.reason === reason,
+);
+assert(pending);
+await api(bankB, `/v1/admin/disclosure-requests/${pending.id}/approve`, {
+  method: "POST",
+});
+const result = await api<{
+  status: string;
+  disclosure: { name: { primaryIdentifier: string } };
+}>("auditor", path);
+assert.equal(result.status, "approved");
+assert.equal(result.disclosure.name.primaryIdentifier, "RaftPrivacyTest");
 console.log(
-  "Raft E2E: customer registration, KYC, mint, inter-VASP transfer, Travel Rule, balances and audit passed",
+  "Raft E2E: customer registration, KYC, issuance, deposit, inter-VASP transfer, Travel Rule, audit and disclosure passed",
 );

@@ -1,11 +1,9 @@
 import {
   atomicSwapAbi,
   consortiumSafeAbi,
-  depositProbeAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
-  receiptLogAbi,
   travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
@@ -62,10 +60,8 @@ export type Event = {
 const abis: Record<Contract, Abi> = {
   atomicSwap: atomicSwapAbi,
   consortiumSafe: consortiumSafeAbi,
-  depositProbe: depositProbeAbi,
   kycRegistry: kycRegistryAbi,
   ledgerForwarder: ledgerForwarderAbi,
-  receiptLog: receiptLogAbi,
   tJPY: ledgerTokenAbi,
   tUSD: ledgerTokenAbi,
   travelRuleCompliance: travelRuleComplianceAbi,
@@ -74,17 +70,12 @@ const abis: Record<Contract, Abi> = {
 const labels: Record<Contract, string> = {
   atomicSwap: "AtomicSwap",
   consortiumSafe: "ConsortiumSafe",
-  depositProbe: "DepositProbe",
   kycRegistry: "KycRegistry",
   ledgerForwarder: "LedgerForwarder",
-  receiptLog: "ReceiptLog",
   tJPY: "tJPY",
   tUSD: "tUSD",
   travelRuleCompliance: "TravelRuleCompliance",
 };
-
-const l1Block = "0x4200000000000000000000000000000000000015";
-const l1AttributesDepositor = "0xdeaddeaddeaddeaddeaddeaddeaddeaddead0001";
 
 function json(value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
@@ -114,11 +105,6 @@ function kind(
   call: Call | undefined,
   events: Event[],
 ) {
-  if (transaction.type === 126)
-    return transaction.to === l1Block &&
-      transaction.from === l1AttributesDepositor
-      ? "L1_ATTRIBUTES"
-      : "DEPOSIT";
   if (transaction.to === null) return "CONTRACT_DEPLOY";
   if (call?.contract === "consortiumSafe") {
     if (call.function === "approveHash") return "SAFE_APPROVE";
@@ -139,15 +125,6 @@ function kind(
     calls.some((item) => item.contract === "kycRegistry" && item.mutates)
   )
     return "REGISTRY_UPDATE";
-  if (
-    calls.some(
-      (item) => item.contract === "receiptLog" && item.function === "commit",
-    ) ||
-    events.some(
-      (item) => item.contract === "receiptLog" && item.name === "Committed",
-    )
-  )
-    return "RECEIPT_COMMIT";
   for (const item of calls) {
     if (!item.contract || !isToken(item.contract)) continue;
     if (item.function === "mint") return "TOKEN_MINT";

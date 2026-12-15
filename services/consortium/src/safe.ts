@@ -62,10 +62,7 @@ export function consortiumChain(
 ) {
   const address = deployment.contracts.consortiumSafe;
   const client = createPublicClient({
-    chain: defineLedgerChain(deployment.environment, {
-      rpcUrl,
-      devnetChainId: deployment.chainId,
-    }),
+    chain: defineLedgerChain(deployment.chainId, rpcUrl),
     transport: http(rpcUrl, { timeout: 5_000, retryCount: 0 }),
     cacheTime: 0,
   });

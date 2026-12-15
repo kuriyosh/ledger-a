@@ -3,10 +3,7 @@ import { encodeFunctionData, type Hex, keccak256, zeroHash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test, vi } from "vitest";
 import type { ForwardPayload } from "../src/db/transfers.ts";
-import {
-  matchesForwardCall,
-  transferGateway,
-} from "../src/transfer-gateway.ts";
+import { matchesForwardCall, receiptHistory } from "../src/sequencer-relay.ts";
 
 const forwarder = "0x1111111111111111111111111111111111111111";
 const payload: ForwardPayload = {
@@ -65,7 +62,7 @@ test("picks a forwarded match over earlier rejections and checks raw transaction
       txHash: keccak256(rawTx),
       rawTx,
       forwardStatus,
-      source: "relay",
+      source: "sequencer",
     };
   }
   const rejected = await row(1, execute, "rejected");
@@ -79,40 +76,32 @@ test("picks a forwarded match over earlier rejections and checks raw transaction
     .mockResolvedValueOnce(
       Response.json({ entries: [{ ...rejected, txHash: zeroHash }, accepted] }),
     );
-  const gateway = transferGateway(
-    "http://gateway.invalid",
-    "fixture",
+  const sequencer = receiptHistory(
+    "http://sequencer.invalid",
     forwarder,
     request,
   );
-  await expect(gateway.find(payload, 1n)).resolves.toEqual({
+  await expect(sequencer.find(payload, 1n)).resolves.toEqual({
     status: "accepted",
     seq: 2n,
     txHash: accepted.txHash,
   });
-  await expect(gateway.find(payload, 1n)).rejects.toMatchObject({
-    code: "GATEWAY_LOG_INVALID",
+  await expect(sequencer.find(payload, 1n)).rejects.toMatchObject({
+    code: "SEQUENCER_LOG_INVALID",
   });
 });
 
-test("keeps credential failures retryable and rejects gaps in acknowledged Gateway history", async () => {
+test("rejects gaps in acknowledged Sequencer history", async () => {
   const request = vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(
-      Response.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 }),
-    )
     .mockResolvedValueOnce(Response.json({ seq: "4" }))
     .mockResolvedValueOnce(Response.json({ entries: [] }));
-  const gateway = transferGateway(
-    "http://gateway.invalid",
-    "fixture",
+  const sequencer = receiptHistory(
+    "http://sequencer.invalid",
     forwarder,
     request,
   );
-  await expect(gateway.forward(payload, false)).resolves.toEqual({
-    status: "unavailable",
-  });
-  await expect(gateway.find(payload, 3n)).rejects.toMatchObject({
-    code: "GATEWAY_LOG_INVALID",
+  await expect(sequencer.find(payload, 3n)).rejects.toMatchObject({
+    code: "SEQUENCER_LOG_INVALID",
   });
 });

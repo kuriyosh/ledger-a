@@ -29,22 +29,19 @@ const headerSchema = z.object({
   timestamp: quantity.pipe(z.bigint().max(8_640_000_000_000n)),
 });
 
-const rpcTransaction = z
-  .object({
-    hash,
-    blockNumber: bigintColumn,
-    blockHash: hash,
-    transactionIndex: integer,
-    type: transactionType,
-    from: address,
-    to: address.nullable(),
-    value: quantity,
-    nonce: bigintColumn.optional(),
-    gas: bigintColumn,
-    input: data,
-    mint: quantity.nullish(),
-  })
-  .refine((value) => value.type === 126 || value.nonce !== undefined);
+const rpcTransaction = z.object({
+  hash,
+  blockNumber: bigintColumn,
+  blockHash: hash,
+  transactionIndex: integer,
+  type: transactionType,
+  from: address,
+  to: address.nullable(),
+  value: quantity,
+  nonce: bigintColumn,
+  gas: bigintColumn,
+  input: data,
+});
 
 const rpcLog = z.object({
   blockNumber: bigintColumn,
@@ -69,36 +66,6 @@ const rpcReceipt = z.object({
 });
 
 const rpcBlock = headerSchema.extend({ transactions: z.array(rpcTransaction) });
-const rollupNumber = z.union([
-  z.int().nonnegative().transform(BigInt),
-  bigintColumn,
-]);
-const blockRef = z.object({ hash, number: rollupNumber });
-const syncStatus = z.object({
-  unsafe_l2: blockRef,
-  safe_l2: blockRef,
-  finalized_l2: blockRef,
-});
-export type TraceFrame = {
-  to?: Address;
-  error?: string;
-  output?: Hex;
-  calls?: TraceFrame[];
-};
-const traceFrame: z.ZodType<TraceFrame> = z.lazy(() =>
-  z.object({
-    to: address.nullish().transform((value) => value ?? undefined),
-    error: z.string().optional(),
-    output: data.optional(),
-    calls: z.array(traceFrame).optional(),
-  }),
-);
-const unsupportedTrace = z.object({
-  jsonrpc: z.literal("2.0"),
-  id: z.literal(1),
-  error: z.object({ code: z.literal(-32601) }),
-});
-
 const rpcReply = z.object({
   jsonrpc: z.literal("2.0"),
   id: z.literal(1),
@@ -111,31 +78,17 @@ export type ChainBlock = Header & {
     z.infer<typeof rpcTransaction> & { receipt: z.infer<typeof rpcReceipt> }
   >;
 };
-export type BlockRef = z.infer<typeof blockRef>;
-export type Finality = {
-  unsafe: bigint;
-  safe: BlockRef | null;
-  finalized: BlockRef | null;
-};
-
 const tag = (height: bigint) => `0x${height.toString(16)}`;
 
 function unavailable() {
   return new Error("Indexer RPC returned incomplete or inconsistent data");
 }
 
-export function indexerRpc(
-  l2: string,
-  rollup: string,
-  requestHttp = fetch,
-  independentFinality = false,
-) {
+export function indexerRpc(url: string, requestHttp = fetch) {
   async function request<T>(
-    url: string,
     method: string,
     input: unknown[],
     schema: z.ZodType<T>,
-    unavailableValue?: T,
   ) {
     const response = await requestHttp(url, {
       method: "POST",
@@ -145,11 +98,6 @@ export function indexerRpc(
     });
     if (!response.ok) throw unavailable();
     const payload = await response.json();
-    if (
-      unavailableValue !== undefined &&
-      unsupportedTrace.safeParse(payload).success
-    )
-      return unavailableValue;
     const parsed = rpcReply.safeParse(payload);
     if (!parsed.success) throw unavailable();
     const result = schema.safeParse(parsed.data.result);
@@ -159,7 +107,6 @@ export function indexerRpc(
 
   async function header(height: bigint) {
     const observed = await request(
-      l2,
       "eth_getBlockByNumber",
       [tag(height), false],
       headerSchema,
@@ -169,21 +116,13 @@ export function indexerRpc(
   }
 
   return {
-    chainId: () => request(l2, "eth_chainId", [], integer),
-    latest: () => request(l2, "eth_blockNumber", [], bigintColumn),
-    trace: (hash: Hex) =>
-      request(
-        l2,
-        "debug_traceTransaction",
-        [hash, { tracer: "callTracer", timeout: "4s" }],
-        traceFrame.nullable(),
-        null,
-      ),
+    chainId: () => request("eth_chainId", [], integer),
+    latest: () => request("eth_blockNumber", [], bigintColumn),
     header,
     async block(height: bigint): Promise<ChainBlock> {
       const [block, receipts] = await Promise.all([
-        request(l2, "eth_getBlockByNumber", [tag(height), true], rpcBlock),
-        request(l2, "eth_getBlockReceipts", [tag(height)], z.array(rpcReceipt)),
+        request("eth_getBlockByNumber", [tag(height), true], rpcBlock),
+        request("eth_getBlockReceipts", [tag(height)], z.array(rpcReceipt)),
       ]);
       if (
         block.number !== height ||
@@ -233,51 +172,10 @@ export function indexerRpc(
         args: z.object({ fromSeq: seq, toSeq: seq, headHash: hash }),
       });
       return request(
-        l2,
         "ledgera_getReceiptCommitments",
         [tag(height), limit],
         z.array(row).max(limit),
       );
-    },
-    async finality(latest: bigint): Promise<Finality> {
-      if (independentFinality) {
-        const { number, hash } = await header(latest);
-        return {
-          unsafe: latest,
-          safe: { number, hash },
-          finalized: { number, hash },
-        };
-      }
-      if (!rollup) return { unsafe: latest, safe: null, finalized: null };
-      const status = await request(
-        rollup,
-        "optimism_syncStatus",
-        [],
-        syncStatus,
-      );
-      const {
-        unsafe_l2: unsafe,
-        safe_l2: safe,
-        finalized_l2: finalized,
-      } = status;
-      if (finalized.number > safe.number || safe.number > unsafe.number)
-        throw unavailable();
-      const references = [unsafe, safe, finalized];
-      const anchors = await Promise.all(
-        references.map((ref) => header(ref.number)),
-      );
-      if (
-        anchors.some(
-          (block, index) => block.hash !== references[index]?.hash,
-        ) ||
-        (await header(unsafe.number)).hash !== unsafe.hash
-      )
-        throw unavailable();
-      return {
-        unsafe: unsafe.number,
-        safe,
-        finalized,
-      };
     },
   };
 }

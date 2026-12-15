@@ -1,13 +1,12 @@
 import { type Hex, zeroHash } from "viem";
 import { expect, test, vi } from "vitest";
-import type { registryChain } from "../src/chain.ts";
 import {
   type Transfer,
   type TransferStore,
   transferBytes,
 } from "../src/db/transfers.ts";
+import type { sequencerRelay } from "../src/sequencer-relay.ts";
 import type { transferChain } from "../src/transfer-chain.ts";
-import type { transferGateway } from "../src/transfer-gateway.ts";
 import { transferService } from "../src/transfers.ts";
 
 const alternative: Hex = `0x${"e".repeat(64)}`;
@@ -33,14 +32,12 @@ function fixture() {
     token: transferBytes(token),
     beneficiaryName: null,
     txHash: transferBytes(zeroHash),
-    gatewayTxHash: transferBytes(zeroHash),
-    gatewaySeq: 1n,
-    firstGatewaySeq: 1n,
+    submittedTxHash: transferBytes(zeroHash),
+    receiptSeq: 1n,
+    firstReceiptSeq: 1n,
     counterpartyVaspId: 1,
     refId: null,
     revision: 0,
-    skipChecks: false,
-    submitOnRevert: false,
     simulationError: null,
     errorCode: null,
     createdAt: new Date(0),
@@ -68,7 +65,6 @@ function fixture() {
   const settled = {
     update,
     pending: async () => [row],
-    orphanedWallets: async () => [],
     trackedTip: async () => ({ number: 8n, hash: blockHash }),
     trackedBlock: vi.fn(async (_number: bigint) => ({
       number: 8n,
@@ -87,7 +83,6 @@ function fixture() {
     >
   >(async () => undefined);
   const chain = {
-    isAnvil: true,
     startBlock: 3n,
     block: async () => ({ number: 8n, hash: blockHash }),
     execution,
@@ -103,8 +98,7 @@ function fixture() {
       await transferService(
         settled as unknown as TransferStore,
         chain as unknown as ReturnType<typeof transferChain>,
-        {} as ReturnType<typeof transferGateway>,
-        {} as Pick<ReturnType<typeof registryChain>, "receipt">,
+        {} as ReturnType<typeof sequencerRelay>,
         {
           advance: vi.fn(),
           approval: vi.fn(),

@@ -12,8 +12,6 @@
     "test:integration": "vitest run integration.test.ts"
   },
   "dependencies": {
-    "@scure/bip39": "1.6.0",
-    "smol-toml": "1.9.1",
     "viem": "2.58.4"
   },
   "devDependencies": {

@@ -31,7 +31,7 @@ mise run setup
 
 新規環境でのみ、次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
 
-![鍵と初期状態の生成、3台の起動、コントラクトの配備、アプリの起動](docs/figures/devnet-startup.drawio.svg)
+![鍵と初期状態の生成、3台の起動、コントラクトの配備、アプリの起動](docs/figures/raft-startup.drawio.svg)
 
 ```sh
 mise run raft-init
@@ -94,51 +94,14 @@ mise run test-contracts
 mise run test-integration
 ```
 
-結合テストには Docker を使います。DB テストには空の PostgreSQL データベースを用意し、各サービスのテストで指定する `TEST_*_DATABASE_URL` を設定します。未設定の DB テストはスキップされます。
+DB の結合テストには、テストごとに空の PostgreSQL データベースを用意します。`TEST_VASP_DATABASE_URL`、`TEST_VASP_TRANSFERS_DATABASE_URL`、`TEST_INDEXER_DATABASE_URL`、`TEST_AUDITOR_DATABASE_URL` にそれぞれ別の接続先を指定してください。未設定の DB テストはスキップされます。
 
 | コマンド | 対象と影響 |
 | --- | --- |
-| `mise run test-raft` | 一時環境で代理送信・監査・履歴照会・FIFO・除外・復元・Anvil への公開と再構築を確認します。 |
-| `mise run bench-rpc` / `mise run bench-raft` / `mise run bench-100` | 一時環境で [100 TPS の性能試験](docs/architecture.md#100-tps-の性能試験)を行います。順に実行してください。 |
-| `mise run e2e-raft` | **起動中の Raft 環境に書き込みます。** 実行ごとに顧客 2 人を登録し、顧客に直接 1 tJPY を発行して、事業者間の送金承認・残高・確定高・監査を検査します。既存データを変えられない場合は実行しません。 |
+| `mise run test-raft` | 一時環境で代理送信・監査・履歴照会・FIFO・除外・復元・一時的な L1（Anvil）への公開と再構築を確認します。 |
+| `mise run bench-rpc` / `mise run bench-raft` | 一時環境で [100 TPS の性能試験](docs/architecture.md#100-tps-の性能試験)を行います。順に実行してください。 |
+| `mise run e2e-raft` | 専用の Compose プロジェクトで両 VASP への発行、顧客への入金、送金承認、着金、監査、開示、デモ無効時のアクセス制限を検査します。終了時に試験用のコンテナ、ボリューム、鍵を削除します。 |
+
+E2E は Web と RPC にループバックの空きポートを使います。試験用ネットワークが重複する場合は `E2E_CONSENSUS_SUBNET`、`E2E_RPC_SUBNET`、`E2E_APP_SUBNET` を指定してください。
 
 ホストで Rust をビルドする `raft-build`、`test-raft`、Raft の性能試験には C コンパイラ、リンカ、libclang が必要です。mise のタスクでは Rust 1.98.1、etcd 3.6.15 を使います。
-
-## 比較用の環境
-
-Anvil と Sepolia DevNet は Gateway を使う別構成です。Raft の起動には必要ありません。両者は同じ既定ポートを使うため、相互に切り替える前に稼働中のモードを停止します。
-
-<details>
-<summary>Anvil とアプリをローカルで起動する</summary>
-
-```sh
-DEMO_MODE=true mise run anvil-up
-DEMO_MODE=true APP_MODE=anvil mise run demo-seed
-```
-
-[Web](http://localhost:3000) を開きます。アプリの更新は `DEMO_MODE=true APP_MODE=anvil mise run app-up`、停止は `DEMO_MODE=true mise run anvil-down` です。`demo-seed` は新しいデモ回を作るときだけ実行します。
-
-</details>
-
-<details>
-<summary>Sepolia DevNet と HA 構成を起動する</summary>
-
-[.env.example](.env.example) をもとに `.env` に `L1_RPC_URL`、`L1_BEACON_URL`、新規の `LEDGERA_MNEMONIC`、`POSTGRES_PASSWORD`、`DEMO_MODE=true` を設定します。`mise run keys` が表示する admin アドレスにテスト用の Sepolia ETH を用意します。初回の目安は 3 ETH です。`fund-l1` と `chain-deploy` は実際に Sepolia へ送信します。
-
-```sh
-mise run fund-l1
-mise run chain-image
-mise run chain-deploy
-mise run chain-up
-mise run l2-bootstrap
-APP_MODE=devnet mise run app-up
-APP_MODE=devnet mise run demo-seed
-```
-
-[Web](http://localhost:3000) を開きます。再開は `chain-up` と `APP_MODE=devnet mise run app-up`、停止は `APP_MODE=devnet mise run app-down` と `mise run chain-down` の順です。
-
-HA 構成は新規環境で `chain-deploy` まで済ませ、以降は `mise run ha-up`、`mise run l2-bootstrap-ha`、`APP_MODE=devnet-ha mise run app-up`、`APP_MODE=devnet-ha mise run demo-seed` に替えます。停止には `APP_MODE=devnet-ha mise run app-down` と `mise run ha-down` を使います。
-
-</details>
-
-比較用の E2E は `APP_MODE=anvil mise run e2e` で実行します。対象に応じて `anvil` を `devnet` または `devnet-ha` に替えます。実行すると新しいデモ回が作られます。

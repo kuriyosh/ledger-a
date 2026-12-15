@@ -6,10 +6,7 @@ const artifacts = {
   travelRuleComplianceAbi: "TravelRuleCompliance",
   ledgerForwarderAbi: "LedgerForwarder",
   atomicSwapAbi: "AtomicSwap",
-  receiptLogAbi: "ReceiptLog",
-  depositProbeAbi: "DepositProbe",
   consortiumSafeAbi: "GnosisSafeL2",
-  safeProxyAbi: "GnosisSafeProxy",
 } as const;
 
 const root = new URL("../../../contracts/out/", import.meta.url);

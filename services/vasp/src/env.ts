@@ -18,11 +18,9 @@ export const vaspEnv = serverEnv
     PORT: serverEnv.shape.PORT.optional(),
     DATABASE_URL: databaseUrl,
     DEPLOYMENTS_FILE: z.string().min(1),
-    L2_RPC_URL: httpUrl,
-    GATEWAY_URL: httpUrl,
+    SEQUENCER_URL: httpUrl,
     CONSORTIUM_URL: httpUrl.optional(),
-    GATEWAY_API_KEY: token.optional(),
-    RELAYER_PRIVATE_KEY: privateKey.optional(),
+    RELAYER_PRIVATE_KEY: privateKey,
     VASP_ID: z.coerce.number().pipe(z.union([z.literal(1), z.literal(2)])),
     VASP_NAME: z.string().min(1),
     CUSTOMER_ID_PREFIX: z.enum(["A", "B"]),
@@ -60,7 +58,6 @@ export const vaspEnv = serverEnv
     TREASURY_PRIVATE_KEY: privateKey.optional(),
     RFQ_RATE_JPY_PER_USD: rfqRate.prefault("155.20"),
     RFQ_TTL_SEC: z.coerce.number().int().positive().max(86_400).default(30),
-    DEMO_MODE: z.stringbool().default(false),
   })
   .refine((env) => env.CUSTOMER_ID_PREFIX === (env.VASP_ID === 1 ? "A" : "B"), {
     path: ["CUSTOMER_ID_PREFIX"],

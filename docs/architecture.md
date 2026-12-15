@@ -12,7 +12,7 @@ Web は操作ごとに許可した API だけを中継する。VASP は顧客の
 
 顧客の送金には二つの署名がある。VASP は預かっている顧客鍵で送金依頼に署名し、さらに自社の代理送信鍵で `LedgerForwarder` を呼ぶ EIP-1559 取引に署名する。ガス代を支払うのは代理送信口座である。別の VASP の顧客に送る場合は、受取側の署名付き承認も添える。
 
-VASP 管理者による登録、発行体による発行、コンソーシアムの操作は、それぞれの鍵で取引に署名する。どの経路も HAProxy を通してリーダーの RPC に送る。独立した Gateway や転送待ちの DB は使わない。
+VASP 管理者による登録、発行体による発行、コンソーシアムの操作は、それぞれの鍵で取引に署名する。どの経路も HAProxy を通してリーダーの RPC に送る。受付順は Sequencer が決める。
 
 ### ブロックの生成と読み取り
 
@@ -75,9 +75,9 @@ VASP は氏名・住所・暗号化した顧客鍵を保管し、トラベルル
 
 ![通番ごとに直前のハッシュを含め、最後に処理した受付ハッシュをヘッダーに格納する例](figures/receipt-hash-chain.drawio.svg)
 
-受付証は `seq`、`txHash`、`sender`、`receivedAtMs`、`prevHash` を含む。検証側は [共通の署名定義](../packages/shared/src/receipt.ts)から `entryHash` を再計算する。EIP-712 の名前は `ledgerA Gateway`、バージョンは `1`、`verifyingContract` は Genesis の `receiptSigner` である。署名名はサービスの接続先を意味しない。
+受付証は `seq`、`txHash`、`sender`、`receivedAtMs`、`prevHash` を含む。検証側は [共通の署名定義](../packages/shared/src/receipt.ts)から `entryHash` を再計算する。EIP-712 の名前は `ledgerA Gateway`、バージョンは `1`、`verifyingContract` は Genesis の `receiptSigner` である。この名前と、先頭ハッシュの計算に使う `ledgerA ReceiptLog` は署名と受付履歴の検証に必要な固定値である。
 
-Auditor は `ledgerAReceiptRange` が示す通番範囲とヘッダーの `extraData` を読み、受付証の署名とハッシュ連鎖を照合する。通番と実際のブロック番号・ブロック内位置を比べ、逆転、理由を確認できない未取り込み、受付証がない取引などを報告する。Raft では `ReceiptLog` コントラクトを使わず、配備情報の `receiptLog` はゼロアドレスである。
+Auditor は `ledgerAReceiptRange` が示す通番範囲とヘッダーの `extraData` を読み、受付証の署名とハッシュ連鎖を照合する。通番と実際のブロック番号・ブロック内位置を比べ、逆転、理由を確認できない未取り込み、受付証がない取引などを報告する。保存済みの確定ブロックとハッシュが異なる場合、Auditor と Indexer は履歴を書き換えずに同期を中断する。
 
 受付証を発行せずブロックにも残らなかった依頼は、この照合からは検出できない。署名付き受付証は処理順を検証する証拠であり、送金成功の証明ではない。
 
@@ -116,7 +116,7 @@ etcd 内部の Raft リーダーと、ブロックを作る Sequencer のリー�
 
 **検証**。`mise run raft-build` の後、`L1_URL`、`L1_START_BLOCK`、`PUBLISHER_ADDRESS`、信頼できる `GENESIS_FILE` を環境変数に設定し、`node chain/execution/publication.ts verify` を実行する。投稿者の鍵や etcd を使わず、受付署名、実行結果、ヘッダーと状態ルートを照合する。分割途中のデータが残っていると検証は完了しない。完成したデータだけが並んでいても、その先の未投稿分は別経路で得た最新の確定高・ハッシュと比較しなければ分からない。
 
-**投稿**。同じ設定に `L1_CHAIN_ID`、`PUBLISHER_KEY_FILE`、`L2_URL`、`ALLOW_PUBLIC_CALLDATA=yes` を加えたときだけ `node chain/execution/publication.ts publish` を実行できる。公開先のガス代が発生する。1 回の上限は `MAX_FRAMES`（既定 1）。同じ投稿鍵を複数プロセスで共用しない。毎回指定高から再走査し、再編成で消えた部分を次の実行で再投稿する。
+**投稿**。同じ設定に `L1_CHAIN_ID`、`PUBLISHER_KEY_FILE`、`SEQUENCER_URL`、`ALLOW_PUBLIC_CALLDATA=yes` を加えたときだけ `node chain/execution/publication.ts publish` を実行できる。公開先のガス代が発生する。1 回の上限は `MAX_FRAMES`（既定 1）。同じ投稿鍵を複数プロセスで共用しない。毎回指定高から再走査し、再編成で消えた部分を次の実行で再投稿する。
 
 ## 100 TPS の性能試験
 
@@ -126,7 +126,6 @@ etcd 内部の Raft リーダーと、ブロックを作る Sequencer のリー�
 | --- | --- | --- |
 | `mise run bench-rpc` | 同一ホストの実行ノード 3 台、各 MDBX、etcd 3 メンバー。JSON-RPC 経由で送信し `eth_getBlockReceipts` で照合する。 | 未処理分を残し、リーダーと対応する etcd を停止する。新リーダーの確定、重複拒否、元の MDBX での再起動後のハッシュ一致を確認する。 |
 | `mise run bench-raft` | 実行プロセス 1 個と etcd 3 メンバー。Sequencer を直接呼び、5 件ずつ受け付けて毎秒 100 件を処理する。外部 RPC、MDBX、実行層の KYC は測定しない。 | ログ再生後の残高、未処理取引の Revert と受付連鎖、過半数喪失時の確定停止を確認する。 |
-| `mise run bench-100` | 比較用の Anvil。顧客と代理送信口座は各 1 つ。25 ms 間隔でブロック高を監視し、取り込みまでを測る。 | Raft の確定や複数口座間の順序は検査しない。 |
 
 [試験用コントラクト](../contracts/bench/TransferBenchmark.sol)で 2 社の VASP と顧客を登録する。1 件は受取側の承認を伴う 1 tJPY の送金で、`LedgerForwarder.execute` から `LedgerToken.transferWithTravelRule` を呼ぶ。署名は事前に作る。Raft の試験では 2 つの代理送信口座を交互に使う。
 
@@ -135,21 +134,17 @@ JSON-RPC 試験では 1 本の HTTP 接続に 5 件ずつ 50 ms 間隔で投入�
 | 同一ホストでの JSON-RPC 測定例 | 結果 |
 | --- | ---: |
 | 設定レート `targetTps` / 成功件数 `finalized` | 100 TPS / 3,000 件 |
-| 全件確認まで `elapsedMs` / 実効 `finalizedTps` | 30,470 ms / 98.46 TPS |
-| `p99Ms` / `maxMs` / `over2s` | 1,125 ms / 1,173 ms / 0 件 |
-| 最大投入遅延 `maxSendLagMs` / 平均 `meanGasUsed` | 3 ms / 142,937 gas |
+| 全件確認まで `elapsedMs` / 実効 `finalizedTps` | 30,582 ms / 98.10 TPS |
+| `p99Ms` / `maxMs` / `over2s` | 1,122 ms / 1,199 ms / 0 件 |
+| 最大投入遅延 `maxSendLagMs` / 平均 `meanGasUsed` | 2 ms / 142,925 gas |
 
-Anvil は `included` と `includedTps` を出力する。実効レートは最終ブロックの確認までの時間で件数を割った値である。30 秒間の投入試験は 100 TPS の持続処理能力を保証しない。
+実効レートは最終ブロックの確認までの時間で件数を割った値である。30 秒間の投入試験は 100 TPS の持続処理能力を保証しない。
 
-100 件分の公開データの測定例は 42,480 バイト、calldata のガス下限は 1,716,510 gas。同じ規模のブロックを毎秒公開すると約 3.67 GB/日、約 1,483 億 gas/日になる。Ethereum 実網での費用と投稿が追いつくかは未検証である。
+100 件分の公開データの測定例は 42,467 バイト、calldata のガス下限は 1,715,420 gas。同じ規模のブロックを毎秒公開すると約 3.67 GB/日、約 1,482 億 gas/日になる。Ethereum 実網での費用と投稿が追いつくかは未検証である。
 
 ## 実行環境と検証範囲
 
-| 環境 | 用途 |
-| --- | --- |
-| Raft（`raft`） | 受付から確定までと監査を検証する。実行ノードは 3 台だが、Compose ではホスト、HAProxy、業務 DB を共有する。 |
-| Anvil（`anvil`） | Gateway 経由の業務デモ、交換、コントラクトの検査。Raft 合意や実行層の KYC は使わない。 |
-| Sepolia DevNet（`devnet` / `devnet-ha`） | OP Stack の L1 Deposit、バッチ投稿、再導出、HA での `op-conductor` による切替を検査する。Raft 版のデータ公開とは異なる。 |
+Compose では実行ノード 3 台がホスト、HAProxy、業務 DB を共有する。`test-raft` で起動する Anvil は、Ethereum への投稿と再構築を試すための一時的な L1 である。
 
 開発環境では内部ネットワークとローカルファイルの鍵を信頼する。別ホスト間での障害、相互 TLS、鍵管理、長時間運転、災害復旧は未検証である。etcd の受付記録は別々のキーに残り、リビジョンの圧縮だけでは削除されない。メモリ上の実行状態・索引も増えるため、容量監視と履歴の退避・復元が必要になる。
 

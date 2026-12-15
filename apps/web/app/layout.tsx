@@ -17,11 +17,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         <a className="skip-link" href="#role-workspace">
           アプリ画面へ
         </a>
-        <Dashboard
-          mode={process.env.LEDGERA_APP_MODE ?? "devnet"}
-          demo={process.env.DEMO_MODE === "true"}
-          batcher={process.env.BATCHER_ADDRESS}
-        >
+        <Dashboard demo={process.env.DEMO_MODE === "true"}>
           {children}
         </Dashboard>
       </body>

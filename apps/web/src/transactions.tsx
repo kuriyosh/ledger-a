@@ -29,9 +29,8 @@ export type ChainTransaction = {
   safety: string;
   status: string;
   call: Call | null;
-  failure: { kind: string; errorName?: string } | null;
 };
-export type GatewayReceipt = { txHash: string; seq: string };
+export type SequencerReceipt = { txHash: string; seq: string };
 
 function calls(tx: ChainTransaction) {
   return tx.call?.inner ?? (tx.call ? [tx.call] : []);
@@ -99,10 +98,10 @@ export function TransactionDetail({
       count < 1 && !(error instanceof ApiError && error.status === 404),
   });
   const receipt = useQuery({
-    queryKey: ["gateway", "receipt", hash],
+    queryKey: ["sequencer", "receipt", hash],
     queryFn: async ({ signal }) => {
-      const response = await api<{ receipts: GatewayReceipt[] }>(
-        "gateway",
+      const response = await api<{ receipts: SequencerReceipt[] }>(
+        "sequencer",
         "/v1/receipts/lookup",
         { ...jsonPost({ txHashes: [hash] }), signal },
       );
@@ -225,15 +224,6 @@ export function TransactionDetail({
               <dd>{transaction.txIndex}</dd>
             </div>
           </dl>
-          {transaction.failure && (
-            <details open>
-              <summary>
-                失敗理由 ·{" "}
-                {transaction.failure.errorName ?? transaction.failure.kind}
-              </summary>
-              <pre>{JSON.stringify(transaction.failure, null, 2)}</pre>
-            </details>
-          )}
           {transaction.call && (
             <details>
               <summary>呼び出し · {transaction.call.function}</summary>

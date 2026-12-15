@@ -80,7 +80,7 @@ test.skipIf(!connection)(
           throw new Error("wire timeout");
         },
       };
-      const gateway = {
+      const sequencer = {
         async submit(tx: { txHash: Hex }) {
           tried++;
           oldHash = tx.txHash;
@@ -88,7 +88,7 @@ test.skipIf(!connection)(
         },
       };
       await expect(
-        customerService(store, chain, gateway, 365).mutate(
+        customerService(store, chain, sequencer, 365).mutate(
           first.id,
           "register",
         ),
@@ -102,7 +102,7 @@ test.skipIf(!connection)(
       const updated = await customerService(
         restarted,
         chain,
-        gateway,
+        sequencer,
         365,
       ).mutate(first.id, "register");
       expect(updated.customer.kycStatus).toBe("approved");
@@ -172,7 +172,7 @@ test.skipIf(!connection)(
             receipt: async () => undefined,
             replaced: confirmedReplaced,
           },
-          gateway,
+          sequencer,
           365,
         ).mutate(displaced.id, "register"),
       ).rejects.toMatchObject({ code: "REGISTRY_REJECTED" });

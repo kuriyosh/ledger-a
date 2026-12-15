@@ -5,7 +5,6 @@ import {
   asc,
   count,
   eq,
-  gt,
   gte,
   inArray,
   isNull,
@@ -110,7 +109,6 @@ export class AuditStore {
   }
 
   async persist({
-    ancestor,
     blocks,
     snapshot,
     tip,
@@ -118,7 +116,6 @@ export class AuditStore {
     reset,
     priorState,
   }: {
-    ancestor: bigint;
     blocks: readonly AuditBlock[];
     snapshot: Snapshot;
     tip?: AuditBlock;
@@ -140,9 +137,6 @@ export class AuditStore {
         throw new Error("Audit checkpoint changed during inspection");
       }
       if (reset) await tx.delete(auditBlocks);
-      else await tx.delete(auditBlocks).where(gt(auditBlocks.number, ancestor));
-      await tx.delete(violations).where(gt(violations.block, ancestor));
-      await tx.delete(exclusions).where(gt(exclusions.block, ancestor));
       for (let offset = 0; offset < blocks.length; offset += 1_000) {
         await tx.insert(auditBlocks).values(
           blocks.slice(offset, offset + 1_000).map((block) => ({

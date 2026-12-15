@@ -3,9 +3,9 @@ import { encodeFunctionData, type Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import type { Swap } from "../src/db/swaps.ts";
 import { type ForwardPayload, transferBytes } from "../src/db/transfers.ts";
+import { matchesForwardCall } from "../src/sequencer-relay.ts";
 import type { swapChain } from "../src/swap-chain.ts";
 import { swapService } from "../src/swaps.ts";
-import { matchesForwardCall } from "../src/transfer-gateway.ts";
 
 const address = "0x0000000000000000000000000000000000000001";
 const signature: Hex = `0x${"12".repeat(65)}`;
@@ -50,16 +50,15 @@ function fixture(initial: Partial<Swap> = {}) {
     },
     quoteHash: transferBytes(hash),
     makerSignature: transferBytes(signature),
-    gatewaySeq: null,
-    firstGatewaySeq: 2n,
+    receiptSeq: null,
+    firstReceiptSeq: 2n,
     forwardFirstBlock: 1n,
     forwardNonce: 0n,
     forwardRequests: commands,
     txHash: null,
-    gatewayTxHash: null,
+    submittedTxHash: null,
     blockHash: null,
     blockNumber: null,
-    allowExpired: false,
     errorCode: null,
     simulationError: null,
     revision: 0,
@@ -86,17 +85,17 @@ function fixture(initial: Partial<Swap> = {}) {
     finalizedRequest: vi.fn<ReturnType<typeof swapChain>["finalizedRequest"]>(),
     receipt: vi.fn<ReturnType<typeof swapChain>["receipt"]>(),
   };
-  const gateway = {
+  const sequencer = {
     head: vi.fn(),
     find: vi.fn(),
     forward: vi.fn(),
   };
-  const service = swapService(store, wallet, chain, gateway, false);
+  const service = swapService(store, wallet, chain, sequencer);
   const tracked = vi.fn().mockResolvedValue(true);
   return {
     store,
     chain,
-    gateway,
+    sequencer,
     tracked,
     read: () => row,
     replace: (updates: Partial<Swap>) => {
@@ -131,32 +130,32 @@ function receipt(
 }
 
 describe("swap settlement", () => {
-  it("recovers the Gateway Receipt after a lost response", async () => {
+  it("recovers the Sequencer Receipt after a lost response", async () => {
     const test = fixture();
-    test.gateway.forward.mockResolvedValue({ status: "unavailable" });
+    test.sequencer.forward.mockResolvedValue({ status: "unavailable" });
     await test.sweep();
-    expect(test.gateway.forward).toHaveBeenCalledWith(commands, false);
-    test.gateway.find.mockResolvedValue({
+    expect(test.sequencer.forward).toHaveBeenCalledWith(commands);
+    test.sequencer.find.mockResolvedValue({
       status: "accepted",
       seq: 2n,
       txHash: hash,
     });
     await test.sweep();
-    expect(test.gateway.forward).toHaveBeenCalledTimes(1);
+    expect(test.sequencer.forward).toHaveBeenCalledTimes(1);
     test.chain.receipt.mockResolvedValue(receipt("success"));
     await test.sweep();
-    expect(test.read()).toMatchObject({ status: "confirmed", gatewaySeq: 2n });
+    expect(test.read()).toMatchObject({ status: "confirmed", receiptSeq: 2n });
   });
 
   it("holds a consumed nonce until its canonical receipt can be tracked", async () => {
     const test = fixture();
     test.chain.nonce.mockResolvedValue(2n);
-    test.gateway.forward.mockResolvedValue({
+    test.sequencer.forward.mockResolvedValue({
       status: "rejected",
       code: "FORWARD_REVERT",
     });
     await test.sweep();
-    expect(test.gateway.forward).not.toHaveBeenCalled();
+    expect(test.sequencer.forward).not.toHaveBeenCalled();
     expect(test.read().status).toBe("submitted");
     test.chain.finalizedRequest.mockResolvedValue({
       status: "consumed",
@@ -166,7 +165,7 @@ describe("swap settlement", () => {
     test.chain.receipt.mockResolvedValue(receipt("success"));
     test.tracked.mockResolvedValueOnce(false);
     await test.sweep();
-    expect(test.gateway.forward).not.toHaveBeenCalled();
+    expect(test.sequencer.forward).not.toHaveBeenCalled();
     expect(test.read().status).toBe("submitted");
     await test.sweep();
     expect(test.read()).toMatchObject({
@@ -175,9 +174,9 @@ describe("swap settlement", () => {
     });
   });
 
-  it("keeps a request rejected without a Gateway Receipt until expiry is finalized", async () => {
+  it("keeps a request rejected without a Sequencer Receipt until expiry is finalized", async () => {
     const test = fixture();
-    test.gateway.forward.mockResolvedValue({
+    test.sequencer.forward.mockResolvedValue({
       status: "rejected",
       code: "FORWARD_REVERT",
     });
@@ -197,8 +196,8 @@ describe("swap settlement", () => {
   it("keeps a reverted receipt through expiry and accepts a tracked replacement", async () => {
     const test = fixture({
       txHash: transferBytes(hash),
-      gatewayTxHash: transferBytes(hash),
-      gatewaySeq: 2n,
+      submittedTxHash: transferBytes(hash),
+      receiptSeq: 2n,
       simulationError: "QuoteExpired",
     });
     test.chain.receipt.mockResolvedValue(receipt("reverted"));
@@ -226,7 +225,7 @@ describe("swap settlement", () => {
     expect(test.read()).toMatchObject({
       status: "confirmed",
       blockHash: transferBytes(replacementBlock),
-      gatewaySeq: 2n,
+      receiptSeq: 2n,
       errorCode: null,
     });
   });

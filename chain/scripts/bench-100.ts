@@ -1,21 +1,17 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { Agent, request } from "node:http";
-import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Abi,
   type Address,
   createPublicClient,
-  createTestClient,
+  createWalletClient,
   encodeFunctionData,
   type Hex,
   http,
   keccak256,
-  parseEther,
   toHex,
-  walletActions,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
@@ -38,10 +34,9 @@ export const accounts = Array.from({ length: 2 }, () => ({
   sender: key(),
   relayer: key(),
 }));
-const single = accounts.slice(0, 1);
 const { relayer } = accounts[0];
 
-export async function fixture(users = single) {
+export async function fixture(users = accounts) {
   const { abi, bytecode }: { abi: Abi; bytecode: { object: Hex } } = JSON.parse(
     await readFile(
       "contracts/out/TransferBenchmark.sol/TransferBenchmark.json",
@@ -65,7 +60,7 @@ export async function prepare(
   token: Address,
   compliance: Address,
   forwarder: Address,
-  users = single,
+  users = accounts,
 ) {
   const chainId = foundry.id;
   const deadline = Math.floor(Date.now() / 1000) + 600;
@@ -127,20 +122,14 @@ export async function prepare(
   return transactions;
 }
 
-export async function benchmark(url: string, raft = false) {
+export async function benchmark(url: string) {
   const options = { chain: foundry, transport: http(url, { retryCount: 0 }) };
   const client = createPublicClient(options);
-  const node = createTestClient({
+  const node = createWalletClient({
     ...options,
-    mode: "anvil",
     account: relayer,
-  }).extend(walletActions);
-  if (!raft)
-    await node.setBalance({
-      address: relayer.address,
-      value: parseEther("1000"),
-    });
-  const users = raft ? accounts : single;
+  });
+  const users = accounts;
   const contract = await fixture(users);
   const deployment = await node.deployContract({
     ...contract,
@@ -171,7 +160,6 @@ export async function benchmark(url: string, raft = false) {
     await addressOf("forwarder"),
     users,
   );
-  if (!raft) await node.setIntervalMining({ interval: 1 });
 
   const latencies: number[] = [];
   let gasUsed = 0n;
@@ -181,82 +169,68 @@ export async function benchmark(url: string, raft = false) {
   const stop = new AbortController();
   // 応答待ちで負荷が下がると、遅いノードほど待ち時間を過小評価してしまう。
   async function send() {
-    if (raft) {
-      // Multiple HTTP connections can reorder writes before admission. Queue on one connection without pacing the producer on replies.
-      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-      const replies: Promise<void>[] = [];
-      try {
-        for (let i = 0; i < count; i += 5) {
-          const batch = transactions.slice(i, i + 5);
-          const deadline = due(i + batch.length - 1);
-          const delay = deadline - performance.now();
-          if (delay > 0) await sleep(delay, undefined, { signal: stop.signal });
-          stop.signal.throwIfAborted();
-          maxSendLag = Math.max(maxSendLag, performance.now() - deadline);
-          const reply = new Promise<void>((resolve, reject) => {
-            const req = request(
-              url,
-              {
-                agent,
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                signal: stop.signal,
-              },
-              (res) => {
-                let body = "";
-                res.on("data", (part) => {
-                  body += part;
-                });
-                res.on("error", reject);
-                res.on("end", () => {
-                  try {
-                    const items = JSON.parse(body);
-                    assert.equal(items.length, batch.length);
-                    for (const [id, tx] of batch.entries())
-                      assert.equal(
-                        items[id].result,
-                        tx.hash,
-                        JSON.stringify(items[id].error),
-                      );
-                    resolve();
-                  } catch (e) {
-                    reject(e);
-                  }
-                });
-              },
-            );
-            req.on("error", reject);
-            req.end(
-              JSON.stringify(
-                batch.map(({ raw }, id) => ({
-                  jsonrpc: "2.0",
-                  id,
-                  method: "eth_sendRawTransaction",
-                  params: [raw],
-                })),
-              ),
-            );
-          });
-          reply.catch((e) => stop.abort(e));
-          replies.push(reply);
-        }
-        await Promise.all(replies);
-      } finally {
-        agent.destroy();
-      }
-      return;
-    }
-    await Promise.all(
-      transactions.map(async ({ raw, hash }, i) => {
-        const delay = due(i) - performance.now();
+    // Multiple HTTP connections can reorder writes before admission. Queue on one connection without pacing the producer on replies.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const replies: Promise<void>[] = [];
+    try {
+      for (let i = 0; i < count; i += 5) {
+        const batch = transactions.slice(i, i + 5);
+        const deadline = due(i + batch.length - 1);
+        const delay = deadline - performance.now();
         if (delay > 0) await sleep(delay, undefined, { signal: stop.signal });
-        maxSendLag = Math.max(maxSendLag, performance.now() - due(i));
-        assert.equal(
-          await client.sendRawTransaction({ serializedTransaction: raw }),
-          hash,
-        );
-      }),
-    );
+        stop.signal.throwIfAborted();
+        maxSendLag = Math.max(maxSendLag, performance.now() - deadline);
+        const reply = new Promise<void>((resolve, reject) => {
+          const req = request(
+            url,
+            {
+              agent,
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              signal: stop.signal,
+            },
+            (res) => {
+              let body = "";
+              res.on("data", (part) => {
+                body += part;
+              });
+              res.on("error", reject);
+              res.on("end", () => {
+                try {
+                  const items = JSON.parse(body);
+                  assert.equal(items.length, batch.length);
+                  for (const [id, tx] of batch.entries())
+                    assert.equal(
+                      items[id].result,
+                      tx.hash,
+                      JSON.stringify(items[id].error),
+                    );
+                  resolve();
+                } catch (e) {
+                  reject(e);
+                }
+              });
+            },
+          );
+          req.on("error", reject);
+          req.end(
+            JSON.stringify(
+              batch.map(({ raw }, id) => ({
+                jsonrpc: "2.0",
+                id,
+                method: "eth_sendRawTransaction",
+                params: [raw],
+              })),
+            ),
+          );
+        });
+        reply.catch((e) => stop.abort(e));
+        replies.push(reply);
+      }
+      await Promise.all(replies);
+    } finally {
+      agent.destroy();
+    }
   }
   async function observe() {
     let next = blockNumber + 1n;
@@ -298,11 +272,11 @@ export async function benchmark(url: string, raft = false) {
     latencies.sort((a, b) => a - b);
     const p99 = latencies[Math.ceil(count * 0.99) - 1];
     console.log({
-      mode: raft ? "raft-rpc-finality" : "anvil-inclusion",
+      mode: "raft-rpc-finality",
       targetTps: tps,
-      included: latencies.length,
+      finalized: latencies.length,
       elapsedMs: Math.round(elapsedMs),
-      includedTps: Number(((count * 1000) / elapsedMs).toFixed(2)),
+      finalizedTps: Number(((count * 1000) / elapsedMs).toFixed(2)),
       maxSendLagMs: Math.ceil(maxSendLag),
       meanGasUsed: Number(gasUsed / BigInt(count)),
       over2s: latencies.filter((ms) => ms > 2000).length,
@@ -310,42 +284,8 @@ export async function benchmark(url: string, raft = false) {
       maxMs: Math.ceil(latencies[count - 1]),
     });
     assert(maxSendLag <= 100, "Load generator fell behind by more than 100ms");
-    assert(p99 <= 2000, "P99 inclusion latency exceeded 2 seconds");
+    assert(p99 <= 2000, "P99 finality latency exceeded 2 seconds");
   } finally {
     stop.abort();
-  }
-}
-
-if (import.meta.main) {
-  const anvil = spawn(
-    "anvil",
-    [
-      "--host",
-      "127.0.0.1",
-      "--port",
-      "0",
-      "--accounts",
-      "0",
-      "--order",
-      "fifo",
-      "--gas-limit",
-      "60000000",
-    ],
-    { stdio: ["ignore", "pipe", "inherit"], timeout: 120_000 },
-  );
-  try {
-    let url: string | undefined;
-    for await (const line of createInterface({ input: anvil.stdout })) {
-      const ready = /^Listening on (127\.0\.0\.1:\d+)/.exec(line);
-      if (ready) {
-        url = `http://${ready[1]}`;
-        break;
-      }
-    }
-    assert(url, "Anvil did not start");
-    anvil.stdout.resume();
-    await benchmark(url);
-  } finally {
-    anvil.kill();
   }
 }

@@ -42,8 +42,7 @@ x-service: &service
 x-common: &common
   DATABASE_URL: postgres://ledgera:${POSTGRES_PASSWORD:?Run raft-init}@postgres:5432/ledgera
   DEPLOYMENTS_FILE: /deployments.json
-  L2_RPC_URL: http://rpc:8545
-  GATEWAY_URL: http://rpc:8545
+  SEQUENCER_URL: http://rpc:8545
 
 x-vasp: &vasp
   <<: *service
@@ -163,7 +162,6 @@ services:
       args: { <<: *args, SERVICE: auditor }
     environment:
       <<: *common
-      AUDIT_RPC_URL: http://rpc:8545
       INDEXER_URL: http://indexer:8640
       AUDITOR_ADMIN_TOKEN: ${AUDITOR_ADMIN_TOKEN}
       VASP_A_URL: http://vasp-a:8621
@@ -180,16 +178,12 @@ services:
     environment:
       <<: *common
       DEMO_MODE: "true"
-      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN}
+      DEMO_ADMIN_TOKEN: ${DEMO_ADMIN_TOKEN:-${GATEWAY_ADMIN_TOKEN:-}}
       ISSUER_PRIVATE_KEY: ${ISSUER_PRIVATE_KEY}
       VASP_A_TREASURY_PRIVATE_KEY: ${VASP_A_TREASURY_PRIVATE_KEY}
       VASP_B_TREASURY_PRIVATE_KEY: ${VASP_B_TREASURY_PRIVATE_KEY}
       VASP_A_ADMIN_PRIVATE_KEY: ${VASP_A_ADMIN_PRIVATE_KEY}
       VASP_B_ADMIN_PRIVATE_KEY: ${VASP_B_ADMIN_PRIVATE_KEY}
-      VASP_A_URL: http://vasp-a:8621
-      VASP_B_URL: http://vasp-b:8622
-      VASP_A_ADMIN_TOKEN: ${VASP_A_ADMIN_TOKEN}
-      VASP_B_ADMIN_TOKEN: ${VASP_B_ADMIN_TOKEN}
   web:
     profiles: [apps]
     build:
@@ -198,10 +192,9 @@ services:
       args: *args
     ports: [127.0.0.1:13000:3000]
     environment:
-      LEDGERA_APP_MODE: raft
       DEMO_MODE: ${DEMO_MODE:-false}
       DEMO_TOOLS_URL: http://demo-tools:8660
-      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN}
+      DEMO_ADMIN_TOKEN: ${DEMO_ADMIN_TOKEN:-${GATEWAY_ADMIN_TOKEN:-}}
       VASP_A_URL: http://vasp-a:8621
       VASP_B_URL: http://vasp-b:8622
       VASP_A_ADMIN_TOKEN: ${VASP_A_ADMIN_TOKEN}
@@ -211,7 +204,7 @@ services:
       INDEXER_URL: http://indexer:8640
       AUDITOR_URL: http://auditor:8650
       AUDITOR_ADMIN_TOKEN: ${AUDITOR_ADMIN_TOKEN}
-      GATEWAY_URL: http://rpc:8545
+      SEQUENCER_URL: http://rpc:8545
 
 networks:
   consensus:

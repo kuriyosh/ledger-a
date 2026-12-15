@@ -20,10 +20,10 @@ import { signForwardRequest } from "../../packages/shared/src/forward-request.ts
 import { audit } from "../../services/auditor/src/checks.ts";
 import {
   auditSource,
-  gatewaySource,
+  sequencerSource,
 } from "../../services/auditor/src/sources.ts";
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
-import { sequencerRelay } from "../../services/vasp/src/transfer-gateway.ts";
+import { sequencerRelay } from "../../services/vasp/src/sequencer-relay.ts";
 import { startNode } from "../execution/node.ts";
 import { publishOnce, reconstruct, scanL1 } from "../execution/publication.ts";
 import { withCluster } from "../execution/raft.ts";
@@ -85,7 +85,7 @@ await withCluster(async (cluster) => {
       data: message.data,
       signature,
     };
-    const forwarded = await relay.forward(payload, false);
+    const forwarded = await relay.forward(payload);
     assert.equal(forwarded.status, "accepted");
     const rpc = createPublicClient({ transport: http(url), cacheTime: 0 });
     assert.equal(
@@ -116,7 +116,7 @@ await withCluster(async (cluster) => {
     );
     const source = auditSource(deployment, url);
     const policy = await source.policy();
-    const entries = await gatewaySource(url).page(
+    const entries = await sequencerSource(url).page(
       1n,
       AbortSignal.timeout(5000),
     );
@@ -131,10 +131,10 @@ await withCluster(async (cluster) => {
       source.readSender,
     );
     assert.deepEqual(result.violations, []);
-    const indexer = indexerRpc(url, "", fetch, true);
+    const indexer = indexerRpc(url);
     for (const block of blocks)
       assert.equal((await indexer.block(block.number)).hash, block.hash);
-    assert.equal((await indexer.finality(tip)).finalized?.number, tip);
+    assert.equal((await indexer.header(tip)).hash, await source.blockHash(tip));
     const [commitment] = await indexer.headerCommitments(tip, 1);
     assert.equal(commitment.args.headHash, entries.at(-1)?.entryHash);
     assert.equal(
