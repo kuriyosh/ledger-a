@@ -4,6 +4,10 @@ ledgerA の取引は、Sequencer が受付を記録し、EVM で実行し、ブ�
 
 ## 全体構成
 
+![業務サービスから Sequencer への送信、受付とブロック確定の 2 回の Raft 書き込み、待機ノードの同期、監査と Ethereum への公開](figures/raft-overview.drawio.svg)
+
+[全体構成図](figures/raft-overview.drawio.svg)をダウンロードして draw.io で開くと、図形や接続線を編集できる。
+
 ### 取引の送信
 
 ![送金に必要な当事者情報は両 VASP が直接交換する。各サービスは署名済み取引を共通の RPC に送る](figures/architecture-writes.drawio.svg)

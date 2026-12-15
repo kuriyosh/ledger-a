@@ -2,7 +2,7 @@
 
 ledgerA は、金融事業者が共通の台帳でステーブルコインを発行・送金するための開発環境です。許可型の EVM チェーン上で、顧客の本人確認、事業者間の送金承認、受付順の監査を試せます。送金は ledgerA の Raft クラスタで確定します。Ethereum へのデータ公開は任意で、確定を待たせません。
 
-![口座開設、発行と入金、送金、拒否、遮断、監査、障害時の切替](docs/figures/demo-scenes.drawio.svg)
+![ledgerA の全体構成。各サービスが署名した取引を Sequencer が受付順に実行し、Raft で確定する。Ethereum への公開は確定後に行う](docs/figures/raft-overview.drawio.svg)
 
 ## ドキュメント
 
