@@ -1,0 +1,23 @@
+[package]
+name = "ledgera-execution"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+alloy-consensus = { version = "2.5.0", features = ["k256", "serde"] }
+alloy-eips = "2.5.0"
+alloy-primitives = { version = "1.6", features = ["serde"] }
+alloy-trie = { version = "0.9", features = ["ethereum"] }
+anyhow = "1"
+reth-chainspec = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
+reth-evm = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
+reth-evm-ethereum = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
+revm = { version = "43.0.3", default-features = false, features = ["std", "secp256k1", "c-kzg", "blst"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+opt-level = 1

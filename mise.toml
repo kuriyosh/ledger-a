@@ -214,6 +214,22 @@ LEDGERA_E2E=1 pnpm exec vitest run --no-file-parallelism e2e/scenes
 bash chain/scripts/app-compose.sh "$APP_MODE" exec -T postgres psql -v ON_ERROR_STOP=1 -U ledgera -d ledgera < e2e/check-privacy.sql
 '''
 
+[tasks.bench-100]
+description = "Measure inclusion of 100 cross-VASP transfers/s on an isolated Anvil node"
+run = [
+  "forge build --root contracts bench/TransferBenchmark.sol",
+  "node chain/scripts/bench-100.ts",
+]
+
+[tasks.bench-raft]
+description = "Measure Reth execution and three-member Raft finality at 100 transfers/s"
+tools = { etcd = "3.6.15", rust = "1.98.1" }
+run = [
+  "forge build --root contracts bench/TransferBenchmark.sol",
+  "cargo build --locked --manifest-path chain/execution/Cargo.toml --target-dir chain/execution/target",
+  "node chain/scripts/bench-raft.ts",
+]
+
 [tasks.e2e-fifo]
 run = 'LEDGERA_FIFO_E2E=1 APP_MODE="${APP_MODE:-devnet}" pnpm exec vitest run e2e/fifo.test.ts'
 
