@@ -19,9 +19,26 @@ mise run raft-down
 - `raft-init` は `chain/runtime/raft/` に `genesis.json`、受付署名鍵 `receipt.key`、開発用の鍵と認証情報 `roles.env` を生成する。既存ディレクトリへの再生成は拒否する。Git に追加しない。
 - `raft-up` は `docker-compose.raft.yml` で etcd 3 メンバー、実行ノード 3 台、リーダーへ接続する HAProxy を起動する。JSON-RPC は `http://127.0.0.1:18545`。`cast chain-id --rpc-url http://127.0.0.1:18545` の期待値は `202611`。Docker のサブネットは `RAFT_CONSENSUS_SUBNET`、`RAFT_RPC_SUBNET`、`RAFT_APP_SUBNET` で変更できる。
 - `raft-deploy` は管理者の nonce からコントラクトのアドレスを決める。新規環境では他の取引を送信する前に実行する。KYC、Forwarder、Travel Rule、tJPY、tUSD、AtomicSwap、2-of-3 Safe を設定し、`deployments.json` を生成する。`receiptLog` は互換性のためゼロアドレス。受付上限のハッシュはブロックヘッダーで確認する。
-- `raft-apps` は PostgreSQL、VASP A/B、Consortium、Indexer、Auditor、Web を起動する。Gateway と OP Stack は使わない。各 VASP が専用鍵で代理送信する。Web は `http://127.0.0.1:13000`。デモ用の資金供給、マーケットメイカー、L1 Deposit は起動しない。
+- `raft-apps` は PostgreSQL、VASP A/B、Consortium、Indexer、Auditor、Web を起動する。Gateway と OP Stack は使わない。各 VASP が専用鍵で代理送信する。Web は `http://127.0.0.1:13000`。マーケットメイカー、L1 Deposit、Gateway の順序入れ替えは利用できない。
 - `e2e-raft` は Web API から架空の顧客を 2 人登録して KYC を承認し、発行者鍵で 1 tJPY を発行する。VASP 間送金、トラベルルール承認、入金残高、Indexer の確定高、Auditor の違反件数を確認する。実行ごとに顧客と取引が増える。
 - `raft-down` はボリュームを残す。再開には `raft-up` と `raft-apps` を使う。`genesis.json`、鍵、デプロイ結果、etcd、MDBX、PostgreSQL のデータを別のネットワークと混在させない。
+
+### 発行体（信託）のデモ
+
+`.env` に `DEMO_MODE=true` を設定し、`mise run raft-apps` を実行する。デモ用の発行サービスが起動し、[発行体（信託）](http://127.0.0.1:13000/issuer) で tJPY の総供給量、両 VASP の自己勘定残高、発行履歴を確認できる。発行と顧客への入金は各 VASP の管理画面で操作する。未登録の自己勘定は初回発行時に各 VASP の管理者が登録する。起動だけでは発行しない。
+
+デモを無効にするには `DEMO_MODE=false` で `mise run raft-apps` を再実行する。LAN 公開中は接続できる人がデモの発行操作も行えるため、開発用ネットワークでのみ使用する。
+
+### LAN から Web を開く
+
+管理 API も利用できるため、信頼できる閉じた LAN でのみ有効にする。`raft-init` の後、ホストの LAN 側 IP アドレスを指定して Web を起動する。
+
+```sh
+printf 'RAFT_WEB_LAN_IP=192.168.100.30\n' > chain/runtime/raft/lan.env
+mise run raft-apps
+```
+
+同じ LAN のブラウザで `http://192.168.100.30:13000/` を開く。ローカルの `127.0.0.1:13000` も引き続き使える。JSON-RPC はループバック限定。LAN 公開を止めるには `chain/runtime/raft/lan.env` を削除して `mise run raft-apps` を再実行する。
 
 ## 受付と確定
 

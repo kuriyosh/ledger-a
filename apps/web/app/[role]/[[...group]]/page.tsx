@@ -13,6 +13,7 @@ export default async function RolePage({
 }) {
   const { role, group } = await params;
   const demo = process.env.DEMO_MODE === "true";
+  const scenarioDemo = demo && process.env.LEDGERA_APP_MODE !== "raft";
   const path = `/${[role, ...(group ?? [])].join("/")}`;
   const selected = visibleRoles(demo).find((item) => item.path === path);
   if (!selected) notFound();
@@ -20,33 +21,25 @@ export default async function RolePage({
   if (role === "attacker") {
     return (
       <ExternalWallet
-        demo={process.env.DEMO_MODE === "true"}
+        demo={scenarioDemo}
         address={process.env.ATTACKER_ADDRESS}
-        enabled={
-          process.env.DEMO_MODE === "true" &&
-          process.env.LEDGERA_APP_MODE !== "anvil"
-        }
+        enabled={scenarioDemo && process.env.LEDGERA_APP_MODE !== "anvil"}
       />
     );
   }
 
-  if (role === "auditor")
-    return <Auditor demo={process.env.DEMO_MODE === "true"} />;
+  if (role === "auditor") return <Auditor demo={scenarioDemo} />;
   if (role === "user")
     return (
       <Wallet
         key={path}
         bank={path === "/user/a" ? "a" : "b"}
-        demo={process.env.DEMO_MODE === "true"}
+        demo={scenarioDemo}
       />
     );
   if (role === "vasp")
     return (
-      <VaspAdmin
-        key={path}
-        bank={path === "/vasp/a" ? "a" : "b"}
-        demo={process.env.DEMO_MODE === "true"}
-      />
+      <VaspAdmin key={path} bank={path === "/vasp/a" ? "a" : "b"} demo={demo} />
     );
   if (role === "consortium") return <Consortium />;
   return (

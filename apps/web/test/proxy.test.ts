@@ -80,6 +80,30 @@ test("exposes issuer balances and history only through the demo admin proxy", as
   );
 });
 
+test.each([
+  ["GET", "issuer/overview", 200],
+  ["POST", "treasury/a/issue", 200],
+  ["POST", "treasury/b/deposit", 200],
+  ["POST", "demo/reorder-next", 404],
+  ["POST", "attacker/l1-deposit", 404],
+] as const)("Raft demo: %s %s returns %i", async (method, path, status) => {
+  const env = {
+    LEDGERA_APP_MODE: "raft",
+    DEMO_MODE: "true",
+    GATEWAY_ADMIN_TOKEN: "demo-fixture",
+  };
+  const send = vi.fn<typeof fetch>(async () => Response.json({}));
+  const response = await proxyApi(
+    request(`/api/demo/v1/${path}`, { method }),
+    "demo",
+    ["v1", ...path.split("/")],
+    env,
+    send,
+  );
+  expect(response.status).toBe(status);
+  expect(send).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+});
+
 test.each(["a", "b"])("routes transfer history to VASP %s", async (bank) => {
   const service = `vasp-${bank}`;
   const prefix = `VASP_${bank.toUpperCase()}`;

@@ -41,7 +41,12 @@ const treasury = treasuryService(
     a: privateKeyToAccount(env.VASP_A_TREASURY_PRIVATE_KEY),
     b: privateKeyToAccount(env.VASP_B_TREASURY_PRIVATE_KEY),
   },
-  privateKeyToAccount(env.VASP_A_ADMIN_PRIVATE_KEY),
+  {
+    a: privateKeyToAccount(env.VASP_A_ADMIN_PRIVATE_KEY),
+    b: env.VASP_B_ADMIN_PRIVATE_KEY
+      ? privateKeyToAccount(env.VASP_B_ADMIN_PRIVATE_KEY)
+      : undefined,
+  },
 );
 const runs = runService(
   database,

@@ -17,6 +17,7 @@ export const demoEnv = serverEnv.extend({
   GATEWAY_URL: url,
   ISSUER_PRIVATE_KEY: privateKey,
   VASP_A_ADMIN_PRIVATE_KEY: privateKey,
+  VASP_B_ADMIN_PRIVATE_KEY: privateKey.optional(),
   VASP_A_TREASURY_PRIVATE_KEY: privateKey,
   VASP_B_TREASURY_PRIVATE_KEY: privateKey,
   ATTACKER_PRIVATE_KEY: z.union([privateKey, z.literal("")]).optional(),

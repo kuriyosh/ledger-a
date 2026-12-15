@@ -212,7 +212,11 @@ export async function proxyApi(
   const rule = target?.rules.find(
     (item) => item.method === request.method && item.path.test(route),
   );
-  if (!target || !rule || (rule.demo && env.DEMO_MODE !== "true"))
+  const demoEnabled =
+    env.DEMO_MODE === "true" &&
+    (env.LEDGERA_APP_MODE !== "raft" ||
+      (service === "demo" && /^\/v1\/(issuer|treasury)\//.test(route)));
+  if (!target || !rule || (rule.demo && !demoEnabled))
     return failure(404, "ROUTE_NOT_FOUND", "API が見つかりません");
   const requestUrl = new URL(request.url);
   const host = request.headers.get("Host") ?? requestUrl.host;

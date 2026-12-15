@@ -28,6 +28,7 @@ export function Dashboard({
   const pathname = usePathname();
   const explorer = pathname === "/explorer";
   const roles = visibleRoles(demo);
+  const scenarioDemo = demo && mode !== "raft";
   const selected = roles.find((role) => role.path === pathname);
   const screenLabel = explorer
     ? "チェーンの検証画面"
@@ -66,7 +67,7 @@ export function Dashboard({
           <div className="demo-panel-heading">
             <h2>デモ・検証用</h2>
             <span className="environment">
-              {mode === "anvil" ? "Anvil" : "DevNet"}
+              {mode === "raft" ? "Raft" : mode === "anvil" ? "Anvil" : "DevNet"}
             </span>
           </div>
           <p className="demo-caption">利用者には表示しない操作とチェーン情報</p>
@@ -90,8 +91,8 @@ export function Dashboard({
               </Link>
             </div>
           </nav>
-          {demo && <DemoControl />}
-          {demo && (
+          {scenarioDemo && <DemoControl />}
+          {scenarioDemo && (
             <section
               className="demo-wallet-actions"
               aria-label="デモ用の送金・交換検証"
@@ -104,7 +105,7 @@ export function Dashboard({
               <div id="demo-swap-actions" />
             </section>
           )}
-          {demo && (
+          {scenarioDemo && (
             <section
               className="demo-wallet-actions"
               aria-label="外部ユーザーの検証"
@@ -113,7 +114,7 @@ export function Dashboard({
               <div id="demo-external-actions" />
             </section>
           )}
-          <ChainPanel demo={demo} batcher={batcher} />
+          <ChainPanel demo={scenarioDemo} batcher={batcher} />
         </aside>
       </div>
     </QueryClientProvider>
