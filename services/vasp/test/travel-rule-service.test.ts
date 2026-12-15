@@ -19,10 +19,11 @@ const signer = privateKeyToAccount(generatePrivateKey());
 const signedAt = Math.floor(Date.now() / 1_000);
 const name = { primaryIdentifier: "Test", secondaryIdentifier: "Person" };
 const deployment: Deployment = {
-  environment: "anvil",
+  environment: "raft",
+  receiptSigner: recipient,
   chainId: 31337,
   enforcementBlock: 1,
-  auditStartBlock: 2,
+  auditStartBlock: 1,
   vasps: { network: 0, a: 1, b: 2 },
   contracts: {
     kycRegistry: sender,
@@ -31,8 +32,6 @@ const deployment: Deployment = {
     tJPY: recipient,
     tUSD: token,
     atomicSwap: recipient,
-    receiptLog: recipient,
-    depositProbe: recipient,
     consortiumSafe: recipient,
   },
 };

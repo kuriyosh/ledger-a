@@ -1,0 +1,6 @@
+services:
+  web:
+    ports:
+      - "${RAFT_WEB_LAN_IP:?Set RAFT_WEB_LAN_IP in chain/runtime/raft/lan.env}:13000:3000"
+    environment:
+      WEB_ALLOWED_ORIGIN: http://${RAFT_WEB_LAN_IP}:13000

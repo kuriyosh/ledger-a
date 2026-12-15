@@ -20,12 +20,6 @@ const vasp: Rule[] = [
     auth: "user",
   },
   {
-    method: "POST",
-    path: /^\/v1\/me\/test-transaction$/,
-    auth: "user",
-    demo: true,
-  },
-  {
     method: "GET",
     path: /^\/v1\/admin\/(customers|addresses|transfers|travel-rule|alerts|disclosure-requests)$/,
     auth: "admin",
@@ -111,48 +105,20 @@ function services(env: Environment): Record<string, Service> {
         { method: "POST", path: /^\/v1\/disclosures$/, auth: "admin" },
       ],
     },
-    gateway: {
-      url: env.GATEWAY_URL ?? "http://127.0.0.1:8600",
+    sequencer: {
+      url: env.SEQUENCER_URL ?? "http://127.0.0.1:18545",
       rules: [
         {
           method: "GET",
-          path: new RegExp(
-            `^/v1/(?:log(?:/head)?|status|commitments|receipts/${id})$`,
-          ),
+          path: new RegExp(`^/v1/(?:log(?:/head)?|status|receipts/${id})$`),
         },
         { method: "POST", path: /^\/v1\/receipts\/lookup$/ },
       ],
     },
     demo: {
       url: env.DEMO_TOOLS_URL ?? "http://127.0.0.1:8660",
-      token: env.GATEWAY_ADMIN_TOKEN,
+      token: env.DEMO_ADMIN_TOKEN,
       rules: [
-        {
-          method: "GET",
-          path: /^\/v1\/attacker\/(?:status|deposits\/(?:latest|0x[0-9a-fA-F]{64}))$/,
-          demo: true,
-          auth: "admin",
-        },
-        {
-          method: "POST",
-          path: /^\/v1\/attacker\/(?:l1-deposit|l2-send|test-transaction)$/,
-          demo: true,
-          auth: "admin",
-        },
-
-        { method: "GET", path: /^\/v1\/demo\/runs\/current$/, demo: true },
-        {
-          method: "GET",
-          path: /^\/v1\/demo\/state$/,
-          auth: "admin",
-          demo: true,
-        },
-        {
-          method: "POST",
-          path: /^\/v1\/demo\/reorder-next$/,
-          auth: "admin",
-          demo: true,
-        },
         {
           method: "GET",
           path: /^\/v1\/issuer\/overview$/,
@@ -212,7 +178,8 @@ export async function proxyApi(
   const rule = target?.rules.find(
     (item) => item.method === request.method && item.path.test(route),
   );
-  if (!target || !rule || (rule.demo && env.DEMO_MODE !== "true"))
+  const demoEnabled = env.DEMO_MODE === "true";
+  if (!target || !rule || (rule.demo && !demoEnabled))
     return failure(404, "ROUTE_NOT_FOUND", "API が見つかりません");
   const requestUrl = new URL(request.url);
   const host = request.headers.get("Host") ?? requestUrl.host;

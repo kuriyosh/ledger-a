@@ -5,7 +5,6 @@ import { logService, serviceApp, startService } from "@ledgera/shared/server";
 import { IndexerStore } from "./db/store.ts";
 import { decoder } from "./decode.ts";
 import { indexerEnv } from "./env.ts";
-import { failureWorker } from "./failures.ts";
 import { indexerRoutes } from "./http.ts";
 import { chainQuery } from "./query.ts";
 import { registryQuery } from "./registry-query.ts";
@@ -15,16 +14,11 @@ import { indexerSync } from "./sync.ts";
 
 const env = indexerEnv.parse(process.env);
 const deployment = await readDeployment(env.DEPLOYMENTS_FILE);
-if (deployment.environment === "devnet" && !env.ROLLUP_RPC_URL)
-  throw new Error("DevNet Indexer requires ROLLUP_RPC_URL");
-const rpc = indexerRpc(
-  env.L2_RPC_URL,
-  deployment.environment === "anvil" ? "" : env.ROLLUP_RPC_URL,
-);
+const rpc = indexerRpc(env.SEQUENCER_URL);
 if ((await rpc.chainId()) !== deployment.chainId)
   throw new Error("Indexer L2 chain ID does not match the deployment");
 
-const state = chainState(env.L2_RPC_URL, deployment.contracts);
+const state = chainState(env.SEQUENCER_URL, deployment.contracts);
 if (env.INDEXER_START_BLOCK > 0n) {
   const parent = env.INDEXER_START_BLOCK - 1n;
   if (parent <= (await rpc.latest())) {
@@ -55,40 +49,32 @@ const indexer = indexerSync(
   env.POLL_INTERVAL_MS,
 );
 const controller = new AbortController();
-const failures = failureWorker(database.db, deployment, env.L2_RPC_URL, rpc);
 const app = serviceApp("indexer");
 indexerRoutes(
   app,
-  chainQuery(database.db, decode),
-  registryQuery(database.db, deployment, env.L2_RPC_URL, state),
+  chainQuery(database.db, decode, rpc.headerCommitments),
+  registryQuery(database.db, deployment, env.SEQUENCER_URL, state),
   deployment.contracts,
 );
 startService(app, env, {
   onShutdown: () => controller.abort(),
   onClose: async () => {
-    await workers;
+    await worker;
     await database.close();
   },
 });
 
-async function runWorker(
-  name: string,
-  run: (signal: AbortSignal) => Promise<void>,
-) {
+async function runWorker() {
   try {
-    await run(controller.signal);
+    await indexer.run(controller.signal);
     if (!controller.signal.aborted) throw new Error("Worker stopped");
   } catch (error) {
     if (controller.signal.aborted) return;
     logService("indexer", "error", "Indexer worker exited", null, {
-      worker: name,
       error: error instanceof Error ? error.message : String(error),
     });
     process.exitCode = 1;
     process.kill(process.pid, "SIGTERM");
   }
 }
-const workers = Promise.allSettled([
-  runWorker("sync", indexer.run),
-  runWorker("failure-classification", failures.run),
-]);
+const worker = runWorker();

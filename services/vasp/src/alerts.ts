@@ -22,18 +22,11 @@ import { type AlertStore, alertView } from "./db/alerts.ts";
 const proposal = z.object({
   id: z.string().startsWith("p_"),
   type: z.literal("BLOCK_ACCOUNT"),
-  safeNonce: z.string().regex(/^\d+$/).transform(BigInt),
-  cancellation: z
-    .object({ cancelSafeTxHash: z.string().nullable() })
-    .nullable(),
   params: z.object({
     account: z.string(),
     reasonId: z.string(),
   }),
   requestedBy: z.object({ vaspId: z.number() }),
-  withdrawalRequest: z
-    .object({ requestedAt: z.string(), reason: z.string() })
-    .nullable(),
   status: z.enum([
     "open",
     "executable",
@@ -62,7 +55,6 @@ export function alertService(
   chain: {
     senderKind(from: Address, blockHash: Hex): Promise<number>;
     blocked(address: Address): Promise<boolean>;
-    finalizedSafeNonce(): Promise<bigint>;
   },
   tokens: Record<TokenSymbol, Address>,
   config: {
@@ -197,39 +189,10 @@ export function alertService(
       !(await chain.blocked(getAddress(bytesToHex(row.address))))
     )
       throw offline();
-    if (row.status === "invalidated") {
-      if (current.status === "executed") {
-        await store.status(row, "frozen", true);
-      } else if (current.status === "cancelled") {
-        if (
-          current.cancellation?.cancelSafeTxHash === null ||
-          (await chain.finalizedSafeNonce()) > current.safeNonce
-        )
-          await store.settled(row.id);
-      } else if (current.withdrawalRequest && !row.withdrawalSentAt) {
-        await store.withdrawn(row.id);
-      } else if (!row.withdrawalSentAt) {
-        const result = await request(`${path}/withdrawal-request`, {
-          reason: "The supporting deposit left the canonical chain",
-        });
-        if (
-          result.status === 200 &&
-          linked(result.value, row)?.withdrawalRequest
-        )
-          await store.withdrawn(row.id);
-      }
-      return;
-    }
     if (current.status === "executed") {
-      await store.status(row, "frozen", row.evidenceReorged);
+      await store.status(row, "frozen");
     } else if (current.status === "cancelled") {
-      await store.status(row, "closed", row.evidenceReorged);
-    } else if (row.status === "frozen") {
-      await store.status(
-        row,
-        row.evidenceReorged ? "invalidated" : "freeze_requested",
-        row.evidenceReorged,
-      );
+      await store.status(row, "closed");
     }
   }
 

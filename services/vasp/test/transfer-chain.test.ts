@@ -56,10 +56,11 @@ function forward(logIndex: number, nonce: bigint, success = true) {
 }
 function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
   const deployment: Deployment = {
-    environment: "anvil",
+    environment: "raft",
+    receiptSigner: wrapper,
     chainId: 31337,
     enforcementBlock: 1,
-    auditStartBlock: 2,
+    auditStartBlock: 1,
     vasps: { network: 0, a: 1, b: 2 },
     contracts: {
       ledgerForwarder: forwarder,
@@ -68,8 +69,6 @@ function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       kycRegistry: wrapper,
       travelRuleCompliance: wrapper,
       atomicSwap: wrapper,
-      receiptLog: wrapper,
-      depositProbe: wrapper,
       consortiumSafe: wrapper,
     },
   };

@@ -15,11 +15,11 @@ type Change = Partial<
     typeof swaps.$inferInsert,
     | "status"
     | "txHash"
-    | "gatewayTxHash"
+    | "submittedTxHash"
     | "blockNumber"
     | "blockHash"
-    | "gatewaySeq"
-    | "firstGatewaySeq"
+    | "receiptSeq"
+    | "firstReceiptSeq"
     | "forwardNonce"
     | "forwardFirstBlock"
     | "forwardRequests"
@@ -105,12 +105,7 @@ export class SwapStore {
     return row;
   }
 
-  async submit(
-    customerId: string,
-    id: string,
-    allowExpired: boolean,
-    now: number,
-  ) {
+  async submit(customerId: string, id: string, now: number) {
     return this.db.transaction(async (tx) => {
       await tx.execute(walletLock(customerId));
       const [row] = await tx
@@ -118,10 +113,10 @@ export class SwapStore {
         .from(swaps)
         .where(and(eq(swaps.customerId, customerId), eq(swaps.id, id)));
       if (!row) throw missing();
-      if (row.status === "expired" && !allowExpired)
+      if (row.status === "expired")
         throw new ServiceError("QUOTE_EXPIRED", "Quote has expired", 409);
-      if (row.status !== "quoted" && row.status !== "expired") return row;
-      if (!allowExpired && row.quote.expiry <= now)
+      if (row.status !== "quoted") return row;
+      if (row.quote.expiry <= now)
         throw new ServiceError("QUOTE_EXPIRED", "Quote has expired", 409);
       const occupied = await findWalletOperation(tx, customerId);
       if (occupied)
@@ -135,7 +130,6 @@ export class SwapStore {
         .update(swaps)
         .set({
           status: "submitted",
-          allowExpired,
           errorCode: null,
           updatedAt: new Date(),
         })

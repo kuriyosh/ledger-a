@@ -1,7 +1,7 @@
 import { setTimeout } from "node:timers/promises";
 import { ServiceError } from "@ledgera/shared/errors";
 import { logService } from "@ledgera/shared/server";
-import type { registryChain, registryGateway } from "./chain.ts";
+import type { registryChain, registrySequencer } from "./chain.ts";
 import type {
   RegistryAction,
   RegistryRequest,
@@ -18,7 +18,7 @@ export function customerService(
     ReturnType<typeof registryChain>,
     "build" | "receipt" | "replaced" | "wait"
   >,
-  gateway: ReturnType<typeof registryGateway>,
+  sequencer: ReturnType<typeof registrySequencer>,
   validityDays: number,
 ) {
   let tail = Promise.resolve();
@@ -51,7 +51,7 @@ export function customerService(
     try {
       outcome = await chain.receipt(pending.txHash);
       if (!outcome) {
-        const decision = await gateway.submit(pending);
+        const decision = await sequencer.submit(pending);
         if (decision === "accepted") {
           try {
             outcome = await chain.wait(pending.txHash);

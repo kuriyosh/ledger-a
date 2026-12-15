@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
 import { Auditor } from "../../../src/auditor";
-import { ExternalWallet } from "../../../src/enforcement-demo";
 import { Issuer } from "../../../src/issuer";
 import { Consortium, VaspAdmin } from "../../../src/management";
 import { visibleRoles } from "../../../src/roles";
@@ -17,36 +16,13 @@ export default async function RolePage({
   const selected = visibleRoles(demo).find((item) => item.path === path);
   if (!selected) notFound();
   if (role === "issuer") return <Issuer />;
-  if (role === "attacker") {
-    return (
-      <ExternalWallet
-        demo={process.env.DEMO_MODE === "true"}
-        address={process.env.ATTACKER_ADDRESS}
-        enabled={
-          process.env.DEMO_MODE === "true" &&
-          process.env.LEDGERA_APP_MODE !== "anvil"
-        }
-      />
-    );
-  }
 
-  if (role === "auditor")
-    return <Auditor demo={process.env.DEMO_MODE === "true"} />;
+  if (role === "auditor") return <Auditor />;
   if (role === "user")
-    return (
-      <Wallet
-        key={path}
-        bank={path === "/user/a" ? "a" : "b"}
-        demo={process.env.DEMO_MODE === "true"}
-      />
-    );
+    return <Wallet key={path} bank={path === "/user/a" ? "a" : "b"} />;
   if (role === "vasp")
     return (
-      <VaspAdmin
-        key={path}
-        bank={path === "/vasp/a" ? "a" : "b"}
-        demo={process.env.DEMO_MODE === "true"}
-      />
+      <VaspAdmin key={path} bank={path === "/vasp/a" ? "a" : "b"} demo={demo} />
     );
   if (role === "consortium") return <Consortium />;
   return (

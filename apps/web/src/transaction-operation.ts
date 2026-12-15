@@ -35,18 +35,6 @@ const kinds: Record<string, [string, string]> = {
     "コンソーシアム決議の実行",
     "複数の構成員が承認した決議を実行する操作です。",
   ],
-  RECEIPT_COMMIT: [
-    "Gateway 受付ログの記録",
-    "受付ログのハッシュをチェーンに記録する操作です。監査時に受付順や記録の書き換えを照合するために使います。",
-  ],
-  L1_ATTRIBUTES: [
-    "L1 ブロック情報の記録",
-    "L2 が参照する L1 のブロック情報を記録するシステム取引です。",
-  ],
-  DEPOSIT: [
-    "L1 から L2 への取引",
-    "L1 で受け付けた取引を L2 で実行する操作です。",
-  ],
   CONTRACT_DEPLOY: [
     "スマートコントラクトの作成",
     "新しいスマートコントラクトをチェーンに配置する操作です。",
@@ -184,22 +172,6 @@ export function transactionOperation(tx: Transaction): Operation {
     "実行内容は、呼び出しデータとイベントで確認できます。",
   ];
   const fields: Field[] = [];
-  if (tx.kind === "RECEIPT_COMMIT") {
-    const args = calls.find(
-      (call) => call.contract === "ReceiptLog" && call.function === "commit",
-    )?.args;
-    if (typeof args?.fromSeq === "string" && typeof args.toSeq === "string")
-      fields.push({
-        label: "記録する受付通番",
-        value: `${args.fromSeq}〜${args.toSeq}`,
-      });
-    return {
-      title,
-      description: `${description} 対象の送金が成功したことを示すものではありません。`,
-      fields,
-      senderRole: "Gateway（受付ログを記録するアカウント）",
-    };
-  }
   const transfer = calls.find((call) =>
     [
       "transfer",

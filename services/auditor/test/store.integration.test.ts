@@ -26,7 +26,7 @@ const receipt: AuditReceipt = {
   forwardError: null,
 };
 const canonicalHash: Hex = `0x${"a".repeat(64)}`;
-const replacementHash: Hex = `0x${"b".repeat(64)}`;
+const secondHash: Hex = `0x${"b".repeat(64)}`;
 const block: AuditBlock = {
   number: 5n,
   hash: canonicalHash,
@@ -46,7 +46,7 @@ const missing: Violation = {
 };
 
 test.skipIf(!connection)(
-  "persists findings, filters periods, and replaces orphaned findings",
+  "persists findings, filters periods and rejects conflicting finalized history",
   async () => {
     if (!connection)
       throw new Error("Set a disposable TEST_AUDITOR_DATABASE_URL");
@@ -67,7 +67,6 @@ test.skipIf(!connection)(
         evidence: {},
       };
       const saved = {
-        ancestor: 4n,
         blocks: [block],
         tip: block,
         lastSeq: 1n,
@@ -110,7 +109,7 @@ test.skipIf(!connection)(
         check: "C2",
         type: "BROKEN_CHAIN",
         seqA: 1n,
-        detail: "conflicting gateway receipt",
+        detail: "conflicting sequencer receipt",
         evidence: {
           archived: receipt,
           observed: { ...receipt, signature: "0x11" },
@@ -122,7 +121,7 @@ test.skipIf(!connection)(
       expect(persisted.blocks[0]?.hash).toBe(canonicalHash);
       const position = {
         block: 6n,
-        blockHash: replacementHash,
+        blockHash: secondHash,
         index: 0,
         timestampMs: 125_000n,
       };
@@ -130,14 +129,13 @@ test.skipIf(!connection)(
         ...block,
         number: 6n,
         parentHash: canonicalHash,
-        hash: replacementHash,
+        hash: secondHash,
       };
       const priorFinding = (
         await store.listViolations({ fromSeq: 1n, fromBlock: 0n })
       )[0];
       await store.persist({
         ...saved,
-        ancestor: 5n,
         blocks: [added],
         tip: added,
         priorState: persisted.state,
@@ -161,54 +159,25 @@ test.skipIf(!connection)(
         position: { block: "6", index: 0 },
       });
 
-      const replacement = { ...block, hash: replacementHash };
-      await store.persist({
-        ...saved,
-        blocks: [replacement],
-        tip: replacement,
-        priorState: (await store.inputs()).state,
-        snapshot: {
-          entries: [
-            {
-              receipt,
-              position: {
-                block: 5n,
-                blockHash: replacementHash,
-                timestampMs: 121_000n,
-                index: 0,
-              },
-            },
-          ],
-          violations: [],
-          exclusions: [],
-          decisions: [],
-        },
-      });
-      expect(await summary("")).toMatchObject({
-        lastBlockHash: replacementHash,
-        violations: 1,
-        checks: { C2: 1, C5: 0, C6: 0 },
-      });
-      const storedAncestor = replacement;
       const previousHash: Hex = `0x${"c".repeat(64)}`;
       const currentHash: Hex = `0x${"d".repeat(64)}`;
       let end = {
-        ...storedAncestor,
-        number: 6n,
+        ...added,
+        number: 7n,
         hash: previousHash,
-        parentHash: replacementHash,
+        parentHash: secondHash,
         timestampMs: 128_000n,
       };
       const source = {
         chainId: async () => 31337,
         tip: async () => end.number,
         blockHash: async (height: bigint) =>
-          height === 5n ? replacementHash : end.hash,
+          height === 6n ? secondHash : end.hash,
         blocks: async () => [end],
         policy: async () => ({
           chainId: 31337,
           verifyingContract: receipt.sender,
-          gatewaySigner: receipt.sender,
+          receiptSigner: receipt.sender,
           genesisHash: zeroHash,
         }),
         readSender: async () => ({ active: true, balance: 1_000_000n }),
@@ -237,7 +206,7 @@ test.skipIf(!connection)(
       );
       const worker = createAuditRunner({
         source,
-        gateway: {
+        sequencer: {
           head: async () => ({ seq: 1n, entryHash: receipt.entryHash }),
           page: async () => [receipt],
         },
@@ -251,12 +220,12 @@ test.skipIf(!connection)(
       await worker.run();
       await worker.run();
       end = { ...end, hash: currentHash };
-      await worker.run();
-      expect(reads).toHaveBeenCalledTimes(1);
-      expect(checked).toHaveBeenCalledTimes(3);
-      expect((await store.inputs()).decisions.get(1n)?.deadlineHash).toBe(
-        currentHash,
+      await expect(worker.run()).rejects.toThrow(
+        "conflicts with finalized history",
       );
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(checked).toHaveBeenCalledTimes(2);
+      expect((await store.inputs()).blocks.at(-1)?.hash).toBe(previousHash);
     } finally {
       await database.close();
     }

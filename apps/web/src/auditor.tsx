@@ -14,7 +14,6 @@ import {
   shortAddress,
 } from "./ui";
 
-type Run = { run: number; startSeq: string; startBlock: string };
 type Summary = {
   lastSeq: string;
   lastBlock: string | null;
@@ -104,20 +103,11 @@ function Evidence({ rows }: { rows: Detail[] }) {
   );
 }
 
-function Fifo({ demo }: { demo: boolean }) {
-  const [all, setAll] = useState(false);
+function Fifo() {
   const [from, setFrom] = useState<string>();
   const cache = useQueryClient();
-  const run = useQuery({
-    queryKey: ["demo", "run"],
-    queryFn: () => api<Run>("demo", "/v1/demo/runs/current"),
-    enabled: demo,
-    retry: false,
-    refetchInterval: 2_000,
-  });
-  const current = !all ? run.data : undefined;
-  const fromSeq = current?.startSeq ?? "1";
-  const fromBlock = current?.startBlock ?? "0";
+  const fromSeq = "1";
+  const fromBlock = "0";
   const range = new URLSearchParams({ fromSeq, fromBlock });
   const query = <Data,>(part: string) =>
     api<Data>("auditor", `/v1/fifo/${part}?${range}`);
@@ -151,7 +141,7 @@ function Fifo({ demo }: { demo: boolean }) {
       api<{
         commitments: {
           args: { fromSeq: string; toSeq: string; headHash: string };
-          txHash: string;
+          blockHash: string;
         }[];
       }>("indexer", "/v1/receipt-commitments?limit=20"),
     refetchInterval: 2_000,
@@ -165,30 +155,6 @@ function Fifo({ demo }: { demo: boolean }) {
     <>
       <Section title="到着順の監査">
         <div className="button-row">
-          {demo && run.data && (
-            <button
-              type="button"
-              className="secondary"
-              aria-pressed={!all}
-              onClick={() => {
-                setAll(false);
-                setFrom(undefined);
-              }}
-            >
-              この回
-            </button>
-          )}
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={!current}
-            onClick={() => {
-              setAll(true);
-              setFrom(undefined);
-            }}
-          >
-            全期間
-          </button>
           <button
             type="button"
             disabled={rerun.isPending}
@@ -197,11 +163,6 @@ function Fifo({ demo }: { demo: boolean }) {
             再検査
           </button>
         </div>
-        {current && (
-          <p className="small-note">
-            第 {current.run} 回 · 通番 {fromSeq} · ブロック {fromBlock} から
-          </p>
-        )}
         <ErrorNotice error={summary.error ?? rerun.error} />
         {summary.data && (
           <>
@@ -312,7 +273,7 @@ function Fifo({ demo }: { demo: boolean }) {
           {commitments.data?.commitments
             .filter((row) => BigInt(row.args.toSeq) >= BigInt(fromSeq))
             .map((row) => (
-              <li key={row.txHash}>
+              <li key={row.blockHash}>
                 <strong>
                   通番 {row.args.fromSeq}〜{row.args.toSeq}
                 </strong>
@@ -322,8 +283,10 @@ function Fifo({ demo }: { demo: boolean }) {
                   </code>
                 </p>
                 <p>
-                  取引{" "}
-                  <code title={row.txHash}>{shortAddress(row.txHash)}</code>
+                  ブロック
+                  <code title={row.blockHash}>
+                    {shortAddress(row.blockHash)}
+                  </code>
                 </p>
               </li>
             ))}
@@ -522,7 +485,7 @@ function AddressTrace({ address }: { address: string }) {
   );
 }
 
-export function Auditor({ demo }: { demo: boolean }) {
+export function Auditor() {
   const [tab, setTab] = useState<"fifo" | "trace">("fifo");
   const [address, setAddress] = useState<string>();
   return (
@@ -545,7 +508,7 @@ export function Auditor({ demo }: { demo: boolean }) {
         </button>
       </div>
       {tab === "fifo" ? (
-        <Fifo demo={demo} />
+        <Fifo />
       ) : (
         <>
           <Section title="アドレス追跡">

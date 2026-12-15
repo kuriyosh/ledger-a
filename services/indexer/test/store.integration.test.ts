@@ -33,8 +33,6 @@ const contracts = {
   tJPY: address(4),
   tUSD: address(5),
   atomicSwap: address(6),
-  receiptLog: address(7),
-  depositProbe: address(8),
   consortiumSafe: address(9),
 };
 const sender = address(11);
@@ -110,7 +108,7 @@ function block(
 }
 
 test.skipIf(!databaseUrl)(
-  "backfills stored events and balances, then rewinds only the orphaned branch",
+  "backfills stored events and balances without replacing finalized history",
   async () => {
     if (!databaseUrl)
       throw new Error("Set TEST_INDEXER_DATABASE_URL to a disposable database");
@@ -198,29 +196,9 @@ test.skipIf(!databaseUrl)(
         changes.find((row) => row.blockNumber === 1n)?.travelRuleRef,
       ).toEqual(Buffer.from(refId.slice(2), "hex"));
 
-      const attributes = block(
-        2n,
-        `0x${"c".repeat(64)}` as Hex,
-        secondHash,
-        [],
-      );
-      attributes.transactions = attributes.transactions.map((transaction) => ({
-        ...transaction,
-        type: 126,
-        from: "0xdeaddeaddeaddeaddeaddeaddeaddeaddead0001",
-        to: "0x4200000000000000000000000000000000000015",
-      }));
-      await expect(
-        derived.append(await derived.tip(), attributes),
-      ).resolves.toBe(true);
-      const query = chainQuery(database.db, decoder(contracts));
-      const unfiltered = await query.transactions({ limit: 1 });
-      expect(unfiltered.transactions).toMatchObject([
-        { kind: "L1_ATTRIBUTES" },
-      ]);
+      const query = chainQuery(database.db, decoder(contracts), async () => []);
       const recent = await query.transactions({
         limit: 1,
-        includeL1Attributes: false,
       });
       expect(recent.transactions).toMatchObject([{ blockNumber: "1" }]);
       expect(recent.nextBefore).toBe("1:0");
@@ -231,44 +209,11 @@ test.skipIf(!databaseUrl)(
 
       const last = await store.tip();
       if (!last) throw new Error("Expected an indexed block");
-      const wrong = { number: 0n, hash: zeroHash };
+      expect(initial?.finalizedBlock).toBe(1n);
       await expect(
-        store.updateFinality(
-          {
-            unsafe: 8n,
-            safe: wrong,
-            finalized: wrong,
-          },
-          last,
-        ),
-      ).rejects.toThrow("does not match");
-      const verified = { number: 0n, hash: firstHash };
-      await expect(
-        store.updateFinality(
-          {
-            unsafe: 8n,
-            safe: verified,
-            finalized: verified,
-          },
-          last,
-        ),
-      ).resolves.toBe(true);
-      await expect(derived.rewind(last, -1n)).rejects.toThrow(
-        "finalized block",
-      );
+        store.append(last, block(2n, zeroHash, firstHash, [])),
+      ).rejects.toThrow("does not continue");
       expect(await store.tip()).toEqual(last);
-      await expect(derived.rewind(last, 0n)).resolves.toBe(true);
-      const [status] = await database.db.select().from(chainStatus);
-      expect(status).toMatchObject({
-        indexedBlock: 0n,
-        finalizedBlock: 0n,
-        derivedBlock: 0n,
-        enforcementEnabled: false,
-        registryVersion: 0n,
-      });
-      expect(await database.db.select().from(balancesHistory)).toEqual([
-        expect.objectContaining({ blockNumber: 0n, balance: 10n }),
-      ]);
     } finally {
       await database.close();
     }

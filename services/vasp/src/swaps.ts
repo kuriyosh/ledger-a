@@ -2,11 +2,11 @@ import { logService } from "@ledgera/shared/server";
 import { bytesToHex, type Hex } from "viem";
 import type { Swap, SwapStore } from "./db/swaps.ts";
 import { type TransferStore, transferBytes } from "./db/transfers.ts";
+import type { sequencerRelay } from "./sequencer-relay.ts";
 import type { swapChain } from "./swap-chain.ts";
-import type { transferGateway } from "./transfer-gateway.ts";
 
 type Chain = ReturnType<typeof swapChain>;
-type Gateway = ReturnType<typeof transferGateway>;
+type Sequencer = ReturnType<typeof sequencerRelay>;
 type Position = { blockNumber: bigint; blockHash: Hex };
 const now = () => Math.floor(Date.now() / 1000);
 const batchSize = 50;
@@ -17,8 +17,8 @@ function view(row: Swap) {
     quote: row.quote,
     status: row.status,
     txHash: row.txHash && bytesToHex(row.txHash),
-    gatewayTxHash: row.gatewayTxHash && bytesToHex(row.gatewayTxHash),
-    gatewaySeq: row.gatewaySeq?.toString() ?? null,
+    submittedTxHash: row.submittedTxHash && bytesToHex(row.submittedTxHash),
+    receiptSeq: row.receiptSeq?.toString() ?? null,
     blockNumber: row.blockNumber?.toString() ?? null,
     blockHash: row.blockHash && bytesToHex(row.blockHash),
     errorCode: row.errorCode,
@@ -34,8 +34,7 @@ export function swapService(
   >,
   wallets: Pick<TransferStore, "signer">,
   chain: Chain,
-  gateway: Gateway,
-  demo: boolean,
+  sequencer: Sequencer,
 ) {
   let cursor: string | undefined;
 
@@ -124,10 +123,10 @@ export function swapService(
       return;
     }
     let requests = row.forwardRequests;
-    let first = row.firstGatewaySeq;
+    let first = row.firstReceiptSeq;
     let fresh = false;
     if (!requests || first === null) {
-      if (!row.allowExpired && row.quote.expiry <= now()) {
+      if (row.quote.expiry <= now()) {
         await store.update(row, {
           status: "expired",
           errorCode: "QUOTE_EXPIRED",
@@ -139,27 +138,26 @@ export function swapService(
         signer,
         row.quote,
         bytesToHex(row.makerSignature),
-        row.allowExpired,
       );
       const retained = await store.update(row, {
         forwardRequests: plan.requests,
         forwardNonce: plan.nonce,
         forwardFirstBlock: plan.firstBlock,
-        firstGatewaySeq: (await gateway.head()) + 1n,
+        firstReceiptSeq: (await sequencer.head()) + 1n,
       });
-      if (!retained || retained.firstGatewaySeq === null) return;
+      if (!retained || retained.firstReceiptSeq === null) return;
       row = retained;
       requests = plan.requests;
-      first = retained.firstGatewaySeq;
+      first = retained.firstReceiptSeq;
       fresh = true;
     }
-    let result: Awaited<ReturnType<Gateway["forward"]>> | undefined = fresh
+    let result: Awaited<ReturnType<Sequencer["forward"]>> | undefined = fresh
       ? undefined
-      : await gateway.find(requests, first);
+      : await sequencer.find(requests, first);
     if (!result && !fresh && (await settle(row, tracked)) !== "open") return;
-    result ??= await gateway.forward(requests, demo);
+    result ??= await sequencer.forward(requests);
     if (result.status === "rejected" && !result.receipt)
-      result = (await gateway.find(requests, first)) ?? result;
+      result = (await sequencer.find(requests, first)) ?? result;
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       if (row.simulationError !== result.code)
@@ -167,20 +165,19 @@ export function swapService(
       return;
     }
     const recorded = result.status === "accepted" ? result : result.receipt;
-    if (!recorded) throw new Error("Missing Gateway Receipt for swap");
+    if (!recorded) throw new Error("Missing Sequencer Receipt for swap");
     await store.update(row, {
       txHash: transferBytes(recorded.txHash),
-      gatewayTxHash: transferBytes(recorded.txHash),
-      gatewaySeq: recorded.seq,
-      simulationError:
-        result.status === "accepted" ? result.simulationError : result.code,
+      submittedTxHash: transferBytes(recorded.txHash),
+      receiptSeq: recorded.seq,
+      simulationError: result.status === "accepted" ? null : result.code,
     });
   }
 
   return {
     fills: chain.fills,
-    async submit(customerId: string, id: string, allowExpired: boolean) {
-      return view(await store.submit(customerId, id, allowExpired, now()));
+    async submit(customerId: string, id: string) {
+      return view(await store.submit(customerId, id, now()));
     },
     async get(customerId: string, id: string) {
       return view(await store.get(customerId, id));

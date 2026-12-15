@@ -58,7 +58,6 @@ type Alert = {
   status: string;
   detail: { token: string; amount: string };
   proposalId: string | null;
-  evidenceReorged: boolean;
   blockNumber: string;
 };
 type TravelParty = {
@@ -95,7 +94,6 @@ type Disclosure = {
 };
 type RegistryStatus = {
   indexedBlock: string;
-  safeBlock: string | null;
   finalizedBlock: string | null;
   registryVersion: string;
   enforcementEnabled: boolean;
@@ -128,9 +126,7 @@ function useAction(service: string) {
 export function safetyAt(block: string, chain?: RegistryStatus) {
   if (chain?.finalizedBlock && BigInt(block) <= BigInt(chain.finalizedBlock))
     return "finalized";
-  if (chain?.safeBlock && BigInt(block) <= BigInt(chain.safeBlock))
-    return "safe";
-  return "unsafe";
+  return "pending";
 }
 
 function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
@@ -620,13 +616,8 @@ function Alerts({ service }: { service: string }) {
                 <code title={row.transferId}>
                   {shortAddress(row.transferId)}
                 </code>{" "}
-                {row.status !== "invalidated" && !row.evidenceReorged && (
-                  <span>{safetyAt(row.blockNumber, chain.data)}</span>
-                )}
+                <span>{safetyAt(row.blockNumber, chain.data)}</span>
               </p>
-              {row.evidenceReorged && (
-                <p className="error-notice">根拠の入金が消えました。</p>
-              )}
               {proposal && (
                 <p>
                   凍結の承認 {proposal.approvals.length} / {proposal.threshold}

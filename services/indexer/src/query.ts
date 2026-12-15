@@ -7,7 +7,6 @@ import {
   exists,
   lt,
   lte,
-  ne,
   or,
   type SQL,
   sql,
@@ -17,7 +16,6 @@ import {
   blocks,
   chainStatus,
   logs,
-  receiptCommitments,
   type registryAccountEvents,
   safeEvents,
   swaps,
@@ -27,6 +25,7 @@ import {
 } from "./db/schema.ts";
 import type { IndexerDatabase } from "./db/store.ts";
 import type { decoder } from "./decode.ts";
+import type { indexerRpc } from "./rpc.ts";
 
 export const bytes = (value: Hex) => Buffer.from(value.slice(2), "hex");
 
@@ -39,8 +38,7 @@ type Position = { blockNumber: bigint; logIndex: number; txHash: Buffer };
 function safety(block: bigint, status: ChainStatus) {
   if (status.finalizedBlock !== null && block <= status.finalizedBlock)
     return "finalized";
-  if (status.safeBlock !== null && block <= status.safeBlock) return "safe";
-  return "unsafe";
+  return "pending";
 }
 
 export async function readStatus(db: Reader) {
@@ -113,8 +111,6 @@ function txView(
     2: "eip1559",
     3: "eip4844",
     4: "eip7702",
-    125: "post-exec",
-    126: "deposit",
   };
   return {
     hash: bytesToHex(row.hash),
@@ -133,11 +129,6 @@ function txView(
     status: row.status === 1 ? "success" : "failed",
     kind: row.kind,
     call: row.decodedCall,
-    failure: row.failureKind && {
-      ...(row.failureDetail as Record<string, unknown>),
-      kind: row.failureKind,
-    },
-    mint: row.mint?.toString() ?? null,
   };
 }
 
@@ -169,6 +160,7 @@ function knownEvent(
 export function chainQuery(
   db: IndexerDatabase,
   decode: ReturnType<typeof decoder>,
+  headerCommitments: ReturnType<typeof indexerRpc>["headerCommitments"],
 ) {
   function snapshot<T>(
     act: (reader: Reader, state: ChainStatus) => Promise<T>,
@@ -185,8 +177,6 @@ export function chainQuery(
         startBlock: state.startBlock.toString(),
         indexedBlock: state.indexedBlock.toString(),
         derivedBlock: state.derivedBlock?.toString() ?? null,
-        unsafeBlock: state.unsafeBlock?.toString() ?? null,
-        safeBlock: state.safeBlock?.toString() ?? null,
         finalizedBlock: state.finalizedBlock?.toString() ?? null,
         enforcementEnabled: state.enforcementEnabled,
         registryVersion: state.registryVersion.toString(),
@@ -217,7 +207,6 @@ export function chainQuery(
         address?: Address;
         block?: bigint;
         kind?: string;
-        includeL1Attributes?: boolean;
       },
     ) {
       return snapshot(async (reader, state) => {
@@ -258,9 +247,6 @@ export function chainQuery(
                 state.derivedBlock ?? state.startBlock - 1n,
               ),
               input.kind ? eq(transactions.kind, input.kind) : undefined,
-              input.includeL1Attributes === false
-                ? ne(transactions.kind, "L1_ATTRIBUTES")
-                : undefined,
               beforePosition(
                 input.before,
                 transactions.blockNumber,
@@ -426,15 +412,12 @@ export function chainQuery(
       return { safeTxHash: hash, events: rows.map(knownEvent) };
     },
     async receiptCommitments(limit: number) {
-      const rows = await db
-        .select()
-        .from(receiptCommitments)
-        .orderBy(
-          desc(receiptCommitments.blockNumber),
-          desc(receiptCommitments.logIndex),
-        )
-        .limit(limit);
-      return { commitments: rows.map(knownEvent) };
+      return {
+        commitments: await headerCommitments(
+          (await readStatus(db)).indexedBlock,
+          limit,
+        ),
+      };
     },
   };
 }

@@ -19,7 +19,7 @@ import {
 } from "viem";
 import type { registryChain } from "./chain.ts";
 import type { ForwardPayload, IncomingTransfer } from "./db/transfers.ts";
-import { matchesForwardCall } from "./transfer-gateway.ts";
+import { matchesForwardCall } from "./sequencer-relay.ts";
 import type { AttestationWire } from "./travel-rule-model.ts";
 
 const transferEvent = getAbiItem({ abi: ledgerTokenAbi, name: "Transfer" });
@@ -55,11 +55,8 @@ export function transferChain(
     calls: ReadonlyArray<{ to: Address; gas: bigint; data: Hex }>,
     deadline = Math.floor(Date.now() / 1_000) + 300,
   ) {
-    const [head, finalized] = await Promise.all([
-      client.getBlock({ blockTag: "latest" }),
-      client.getBlock({ blockTag: "finalized" }),
-    ]);
-    const firstNonce = await nonce(signer.address, head.hash);
+    const finalized = await client.getBlock({ blockTag: "finalized" });
+    const firstNonce = await nonce(signer.address, finalized.hash);
     const domain = {
       chainId: deployment.chainId,
       verifyingContract: contracts.ledgerForwarder,
@@ -89,10 +86,7 @@ export function transferChain(
     );
     return {
       nonce: firstNonce,
-      firstBlock:
-        deployment.environment === "anvil"
-          ? BigInt(deployment.auditStartBlock)
-          : finalized.number,
+      firstBlock: finalized.number,
       requests,
     };
   }
@@ -102,7 +96,6 @@ export function transferChain(
     forwarder: contracts.ledgerForwarder,
     chainId: deployment.chainId,
     startBlock: BigInt(deployment.auditStartBlock),
-    isAnvil: deployment.environment === "anvil",
     block(
       input: { blockNumber: bigint } | { blockTag: "latest" | "finalized" },
     ) {

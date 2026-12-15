@@ -33,7 +33,7 @@ const customerInput = z.object({
   email,
 });
 const customerId = z.string().regex(/^[AB]-\d{6,19}$/);
-const transferInput = z.object({
+const transferInput = z.strictObject({
   toAddress: z
     .string()
     .refine((value) => isAddress(value, { strict: false }))
@@ -47,7 +47,6 @@ const transferInput = z.object({
   beneficiaryName: z
     .object({ primaryIdentifier: name, secondaryIdentifier: name })
     .optional(),
-  demo: z.object({ skipChecks: z.boolean() }).optional(),
 });
 const transferId = z.string().regex(/^tr_[a-zA-Z0-9-]{1,64}$/);
 const historyLimit = z.coerce.number().int().positive().max(1000).default(100);
@@ -55,9 +54,8 @@ const sessionInput = z.object({ email });
 const authHash = (value: string) => createHash("sha256").update(value).digest();
 
 const swapId = z.string().regex(/^q_[0-9a-f]{32}$/);
-const swapInput = z.object({
+const swapInput = z.strictObject({
   quoteId: swapId,
-  demo: z.object({ allowExpired: z.boolean().optional() }).optional(),
 });
 function signedJson(bytes: Uint8Array): unknown {
   try {
@@ -86,7 +84,6 @@ export function vaspApp(
   quotes: ReturnType<typeof quoteService>,
   swaps: ReturnType<typeof swapService>,
   alerts: ReturnType<typeof alertService>,
-  demoMode: boolean,
 ) {
   const app = serviceApp("vasp");
   const knownAdmin = authHash(`Bearer ${adminToken}`);
@@ -129,44 +126,17 @@ export function vaspApp(
     if (!customer.address) return context.json({ tJPY: "0", tUSD: "0" });
     return context.json(await chain.balances(customer.address));
   });
-  if (demoMode) {
-    app.post("/v1/me/test-transaction", async (context) => {
-      const customer = await session(context.req.header("Authorization"));
-      if (!customer.address || customer.kycStatus !== "approved")
-        throw new ServiceError(
-          "KYC_REQUIRED",
-          "有効なウォレットが必要です。",
-          403,
-        );
-      const operation = await transfers.create(customer.id, {
-        to: customer.address,
-        symbol: "tJPY",
-        amount: 0n,
-        skipChecks: false,
-        submitOnRevert: false,
-      });
-      return context.json(operation, 201);
-    });
-  }
   app.post("/v1/me/transfers", async (context) => {
     const customer = await session(context.req.header("Authorization"));
     const transfer = parse(
       transferInput,
       await context.req.json().catch(() => undefined),
     );
-    if (transfer.demo && !demoMode)
-      throw new ServiceError(
-        "INVALID_REQUEST",
-        "Demo options are disabled",
-        400,
-      );
     const accepted = await transfers.create(customer.id, {
       to: transfer.toAddress,
       symbol: transfer.token,
       amount: transfer.amount,
       beneficiaryName: transfer.beneficiaryName,
-      skipChecks: transfer.demo?.skipChecks ?? false,
-      submitOnRevert: demoMode,
     });
     return context.json(accepted, 201);
   });
@@ -236,7 +206,7 @@ export function vaspApp(
   });
   app.post("/v1/me/swaps", async (context) => {
     const customer = await session(context.req.header("Authorization"));
-    if (!demoMode && (!customer.address || customer.kycStatus !== "approved"))
+    if (!customer.address || customer.kycStatus !== "approved")
       throw new ServiceError(
         "KYC_REQUIRED",
         "An approved customer wallet is required",
@@ -246,20 +216,7 @@ export function vaspApp(
       swapInput,
       await context.req.json().catch(() => undefined),
     );
-    if (input.demo !== undefined && !demoMode)
-      throw new ServiceError(
-        "DEMO_MODE_DISABLED",
-        "Demo mode is disabled",
-        403,
-      );
-    return context.json(
-      await swaps.submit(
-        customer.id,
-        input.quoteId,
-        input.demo?.allowExpired === true,
-      ),
-      201,
-    );
+    return context.json(await swaps.submit(customer.id, input.quoteId), 201);
   });
   app.get("/v1/me/swaps", async (context) => {
     const customer = await session(context.req.header("Authorization"));

@@ -1,23 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  inArray,
-  isNull,
-  lt,
-  ne,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { createWalletVault } from "../wallet-vault.ts";
 import {
-  alerts,
   customers,
   processedBlocks,
   quotesIssued,
@@ -37,8 +25,6 @@ export type TransferCommand = {
   token: Address;
   amount: bigint;
   beneficiaryName?: Transfer["beneficiaryName"];
-  skipChecks: boolean;
-  submitOnRevert: boolean;
 };
 type TransferChange = Partial<
   Pick<
@@ -50,12 +36,12 @@ type TransferChange = Partial<
     | "blockNumber"
     | "blockHash"
     | "logIndex"
-    | "gatewaySeq"
+    | "receiptSeq"
     | "forwardRequest"
     | "forwardNonce"
     | "forwardFirstBlock"
-    | "gatewayTxHash"
-    | "firstGatewaySeq"
+    | "submittedTxHash"
+    | "firstReceiptSeq"
     | "simulationError"
     | "errorCode"
   >
@@ -115,8 +101,8 @@ export function transferJson(row: Transfer, tokenSymbol: string) {
     blockNumber: row.blockNumber?.toString() ?? null,
     blockHash: row.blockHash && bytesToHex(row.blockHash),
     logIndex: row.logIndex,
-    gatewaySeq: row.gatewaySeq?.toString() ?? null,
-    gatewayTxHash: row.gatewayTxHash && bytesToHex(row.gatewayTxHash),
+    receiptSeq: row.receiptSeq?.toString() ?? null,
+    submittedTxHash: row.submittedTxHash && bytesToHex(row.submittedTxHash),
     errorCode: row.errorCode,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -167,8 +153,6 @@ export class TransferStore {
           token: transferBytes(command.token),
           amount: command.amount,
           beneficiaryName: command.beneficiaryName,
-          skipChecks: command.skipChecks,
-          submitOnRevert: command.submitOnRevert,
         })
         .returning();
       return created;
@@ -288,29 +272,18 @@ export class TransferStore {
       await tx
         .insert(processedBlocks)
         .values({ number: block.number, hash: transferBytes(block.hash) });
-      const walletsOrphaned = await tx
-        .update(wallets)
-        .set({ registeredBlockNumber: null, registeredBlockHash: null })
+      const [conflict] = await tx
+        .select({ id: wallets.customerId })
+        .from(wallets)
         .where(
           and(
             eq(wallets.registeredBlockNumber, block.number),
             ne(wallets.registeredBlockHash, transferBytes(block.hash)),
           ),
         )
-        .returning({ id: wallets.customerId });
-      if (walletsOrphaned.length)
-        await tx
-          .update(customers)
-          .set({ kycStatus: "error", updatedAt: new Date() })
-          .where(
-            and(
-              eq(customers.kycStatus, "approved"),
-              inArray(
-                customers.id,
-                walletsOrphaned.map(({ id }) => id),
-              ),
-            ),
-          );
+        .limit(1);
+      if (conflict)
+        throw new Error("Block conflicts with finalized wallet registration");
       for (const fill of fills) {
         await tx
           .update(quotesIssued)
@@ -376,21 +349,7 @@ export class TransferStore {
           },
         ];
       });
-      if (rows.length)
-        await tx
-          .insert(transfers)
-          .values(rows)
-          .onConflictDoUpdate({
-            target: [
-              transfers.txHash,
-              transfers.blockHash,
-              transfers.logIndex,
-              transfers.customerId,
-            ],
-            targetWhere: sql`${transfers.direction} = 'in'`,
-            set: { status: "confirmed", updatedAt: new Date() },
-            setWhere: eq(transfers.status, "reorged"),
-          });
+      if (rows.length) await tx.insert(transfers).values(rows);
       for (const row of rows) {
         if (!row.refId) continue;
         await tx
@@ -407,171 +366,9 @@ export class TransferStore {
     });
   }
 
-  async rewind(ancestor: bigint) {
-    await this.db.transaction(async (tx) => {
-      const blockRemoved = gt(transfers.blockNumber, ancestor);
-      await tx
-        .update(travelRuleMessages)
-        .set({ txHash: null })
-        .where(
-          and(
-            eq(travelRuleMessages.direction, "in"),
-            inArray(
-              travelRuleMessages.refId,
-              tx
-                .select({ refId: transfers.refId })
-                .from(transfers)
-                .where(
-                  and(
-                    eq(transfers.direction, "in"),
-                    eq(transfers.status, "confirmed"),
-                    blockRemoved,
-                  ),
-                ),
-            ),
-          ),
-        );
-      await tx
-        .update(transfers)
-        .set({
-          status: "reorged",
-          revision: sql`${transfers.revision} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(transfers.direction, "in"),
-            eq(transfers.status, "confirmed"),
-            blockRemoved,
-          ),
-        );
-      await tx
-        .update(transfers)
-        .set({
-          status: "submitted",
-          blockNumber: null,
-          blockHash: null,
-          logIndex: null,
-          txHash: sql`coalesce(${transfers.gatewayTxHash}, ${transfers.txHash})`,
-          errorCode: null,
-          revision: sql`${transfers.revision} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(transfers.direction, "out"),
-            inArray(transfers.status, ["confirmed", "submitted", "failed"]),
-            blockRemoved,
-          ),
-        );
-      await tx
-        .update(swaps)
-        .set({
-          status: "submitted",
-          txHash: sql`coalesce(${swaps.gatewayTxHash}, ${swaps.txHash})`,
-          blockNumber: null,
-          blockHash: null,
-          errorCode: null,
-          revision: sql`${swaps.revision} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            inArray(swaps.status, ["confirmed", "failed", "submitted"]),
-            gt(swaps.blockNumber, ancestor),
-          ),
-        );
-      await tx
-        .update(quotesIssued)
-        .set({ filledTxHash: null, filledBlockNumber: null })
-        .where(gt(quotesIssued.filledBlockNumber, ancestor));
-      await tx
-        .update(alerts)
-        .set({ status: "invalidated", updatedAt: new Date() })
-        .where(
-          and(
-            gt(alerts.blockNumber, ancestor),
-            inArray(alerts.status, ["open", "freeze_requested"]),
-          ),
-        );
-      await tx
-        .update(alerts)
-        .set({ evidenceReorged: true, updatedAt: new Date() })
-        .where(
-          and(gt(alerts.blockNumber, ancestor), eq(alerts.status, "frozen")),
-        );
-      const walletsOrphaned = await tx
-        .update(wallets)
-        .set({ registeredBlockNumber: null, registeredBlockHash: null })
-        .where(gt(wallets.registeredBlockNumber, ancestor))
-        .returning({ id: wallets.customerId });
-      if (walletsOrphaned.length) {
-        await tx
-          .update(customers)
-          .set({ kycStatus: "error", updatedAt: new Date() })
-          .where(
-            and(
-              eq(customers.kycStatus, "approved"),
-              inArray(
-                customers.id,
-                walletsOrphaned.map(({ id }) => id),
-              ),
-            ),
-          );
-      }
-      await tx
-        .delete(processedBlocks)
-        .where(gt(processedBlocks.number, ancestor));
-    });
-  }
-
   async prune(finalized: bigint) {
     await this.db
       .delete(processedBlocks)
       .where(lt(processedBlocks.number, finalized));
-  }
-
-  async orphanedWallets() {
-    const rows = await this.db
-      .select({ id: wallets.customerId, hash: wallets.registeredTxHash })
-      .from(wallets)
-      .innerJoin(customers, eq(wallets.customerId, customers.id))
-      .where(
-        and(
-          isNull(wallets.registeredBlockNumber),
-          eq(customers.kycStatus, "error"),
-        ),
-      );
-    return rows.flatMap((row) =>
-      row.hash ? [{ id: row.id, hash: bytesToHex(row.hash) }] : [],
-    );
-  }
-
-  async restoreWallet(
-    id: string,
-    hash: Hex,
-    position: { blockNumber: bigint; blockHash: Hex },
-  ) {
-    await this.db.transaction(async (tx) => {
-      const changed = await tx
-        .update(wallets)
-        .set({
-          registeredBlockNumber: position.blockNumber,
-          registeredBlockHash: transferBytes(position.blockHash),
-        })
-        .where(
-          and(
-            eq(wallets.customerId, id),
-            eq(wallets.registeredTxHash, transferBytes(hash)),
-            isNull(wallets.registeredBlockNumber),
-          ),
-        )
-        .returning({ id: wallets.customerId });
-      if (changed.length)
-        await tx
-          .update(customers)
-          .set({ kycStatus: "approved", updatedAt: new Date() })
-          .where(and(eq(customers.id, id), eq(customers.kycStatus, "error")));
-    });
   }
 }

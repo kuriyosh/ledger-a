@@ -310,7 +310,7 @@ contract KycRegistryTest is Test {
         assertEq(uint8(registry.getAccount(VASP_A_ADMIN).status), uint8(AccountStatus.REVOKED));
     }
 
-    function testBlockedAdminCannotRegisterAccountsOnAnvil() public {
+    function testBlockedAdminCannotRegisterAccounts() public {
         registry.blockAccount(VASP_A_ADMIN, bytes32(0));
         vm.expectRevert(abi.encodeWithSelector(IKycRegistry.NotVaspAdmin.selector, VASP_A_ADMIN));
         vm.prank(VASP_A_ADMIN);

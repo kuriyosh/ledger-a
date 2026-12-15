@@ -1,23 +1,23 @@
 # ledgerA
 
-ledgerA は、既存金融の業務に Ethereum L2 を組み込むための DevNet です。ステーブルコインの発行・交換・送金、利用資格の検査、受付順の監査をデモで確認できます。
+ledgerA は、金融事業者が共通の台帳でステーブルコインを発行・送金するための開発環境です。許可型の EVM チェーン上で、顧客の本人確認、事業者間の送金承認、受付順の監査を試せます。送金は ledgerA の Raft クラスタで確定します。Ethereum へのデータ公開は任意で、確定を待たせません。
 
-![デモの7場面。口座開設、交換、送金、規則の検査、遮断、監査、Sequencer の切替](docs/figures/demo-scenes.drawio.svg)
+![ledgerA の全体構成。各サービスが署名した取引を Sequencer が受付順に実行し、Raft で確定する。Ethereum への公開は確定後に行う](docs/figures/raft-overview.drawio.svg)
 
 ## ドキュメント
 
-| ファイル | 内容 |
+| 読みたいこと | ガイド |
 | --- | --- |
-| [overview.md](docs/overview.md) | プロジェクトの目的、前提、業務要件 |
-| [architecture.md](docs/architecture.md) | システムの構成、取引経路、実行モード |
-| [code-deep-dive.md](docs/code-deep-dive.md) | 機能ごとのコードの入口と対応テスト |
-| [demo.md](docs/demo.md) | 画面での操作手順、確認点、再演 |
+| だれが台帳を運営し、どんな業務を検証するか | [概要と業務要件](docs/overview.md) |
+| どこで順序が決まり、何をもって確定するか | [アーキテクチャ・RPC・性能試験](docs/architecture.md) |
+| 画面操作やバックグラウンド処理からどの関数が動くか | [コードをたどる](docs/code-deep-dive.md) |
+| 発行から着金、監査までを自分で試すには | [デモ手順](docs/demo.md) |
 
 ## セットアップ
 
-mise 2026.7.10 以降、Docker、Docker Compose 2.24.4 以降、Docker Buildx、Bash、Git、curl、OpenSSL を用意します。Windows では WSL2 の Ubuntu から実行します。Ubuntu 上で `docker compose version` と `docker buildx version` が通ることを確認してください。
+mise 2026.7.10 以降、Docker、Docker Compose 2.24.4 以降、Docker Buildx、Bash、Git、curl、OpenSSL を用意します。Windows では WSL2 の Ubuntu から実行します。`docker compose version` と `docker buildx version` が通ることを確認してください。
 
-リポジトリのルートで実行します。Node.js、pnpm、Foundry などのバージョンは [mise.toml](mise.toml) に定義しています。
+リポジトリのルートで次を実行し、依存パッケージとサブモジュールを取得してコントラクトの ABI を生成します。ツールのバージョンは [mise.toml](mise.toml) に定義しています。
 
 ```sh
 mise trust
@@ -25,90 +25,65 @@ mise install
 mise run setup
 ```
 
-## ローカルデモ（Anvil）
-
-```sh
-DEMO_MODE=true mise run anvil-up
-DEMO_MODE=true APP_MODE=anvil mise run demo-seed
-```
-
-[http://localhost:3000](http://localhost:3000) を開き、[デモ手順](docs/demo.md) に沿って操作します。実行層の KYC 検査と L1 Deposit には Sepolia DevNet が必要です。Sequencer の切替には HA 構成を使います。
-
-アプリの変更を反映するときは `DEMO_MODE=true APP_MODE=anvil mise run app-up` を実行します。停止は `DEMO_MODE=true mise run anvil-down` です。
-
-### Anvil の初期化
-
-デプロイ済みのコントラクトを作り直す場合は、次の手順で Anvil とアプリを初期化します。ローカルの取引履歴と PostgreSQL のデータが消えます。
-
-```sh
-DEMO_MODE=true mise exec -- bash chain/scripts/app-compose.sh anvil down --volumes
-mise exec -- bash chain/scripts/compose.sh anvil down --volumes
-rm -f deployments/anvil.json
-DEMO_MODE=true mise run anvil-up
-```
-
-## Sepolia DevNet
+## Raft 開発ネットワーク
 
 ### 初回起動
 
-![設定、Sepolia ETH の準備、チェーンとアプリの起動](docs/figures/devnet-startup.drawio.svg)
+新規環境でのみ、次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
 
-[.env.example](.env.example) をもとに `.env` を作ります。Sepolia の実行 RPC（`L1_RPC_URL`）と Beacon API（`L1_BEACON_URL`）を設定します。新しく生成した `LEDGERA_MNEMONIC`、`POSTGRES_PASSWORD`、`DEMO_MODE=true` も設定します。
-
-`mise run keys` が表示する admin アドレスに Sepolia ETH を入れます。初回の目安は 3 ETH です。入金を確認してから、次を順に実行します。`fund-l1` と `chain-deploy` は Sepolia に取引を送ります。
+![鍵と初期状態の生成、3台の起動、コントラクトの配備、アプリの起動](docs/figures/raft-startup.drawio.svg)
 
 ```sh
-mise run fund-l1
-mise run chain-image
-mise run chain-deploy
-mise run chain-up
-mise run l2-bootstrap
-APP_MODE=devnet mise run app-up
-APP_MODE=devnet mise run demo-seed
+mise run raft-init
+mise run raft-up
+mise run raft-deploy
+mise run raft-apps
 ```
 
-[http://localhost:3000](http://localhost:3000) を開きます。チェーンの稼働状況とブロック高は `mise run status` で確認できます。
+| タスク | 作成するものと注意点 |
+| --- | --- |
+| `raft-init` | `chain/runtime/raft/` に `genesis.json`、受付署名鍵 `receipt.key`、開発用の鍵と認証情報 `roles.env` を生成します。既存の環境には実行しません。生成物を Git に追加しないでください。 |
+| `raft-up` | [Compose 構成](docker-compose.raft.yml)に従い、etcd 3 メンバー、実行ノード 3 台、HAProxy を起動します。初回は Rust のビルドに時間がかかります。 |
+| `raft-deploy` | 管理者の nonce から配備先を決めるため、ほかの取引を送る前に実行します。登録簿、代理送信、トラベルルール、tJPY・tUSD、交換、Safe を設定して `deployments.json` を保存します。 |
+| `raft-apps` | PostgreSQL、VASP A・B、コンソーシアム、Indexer、監査サービス、Web を起動します。`DEMO_MODE=true` のときだけ `demo-tools` も起動します。自動で通貨を発行することはありません。 |
 
-### 再起動と停止
+Docker のネットワークが重複する場合は `RAFT_CONSENSUS_SUBNET`、`RAFT_RPC_SUBNET`、`RAFT_APP_SUBNET` に空いている CIDR を指定します。起動時のシェルで設定し、各タスクで同じ値を使ってください。
 
-- 初期化済みの環境は、`mise run chain-up`、`APP_MODE=devnet mise run app-up` の順に起動します。
-- アプリを変更したときは `APP_MODE=devnet mise run app-up` を実行します。
-- 停止は `APP_MODE=devnet mise run app-down`、`mise run chain-down` の順です。通常の停止ではチェーンと PostgreSQL のデータが残ります。モードの切替前に稼働中の環境を停止してください。
-- コントラクトのインターフェースを変更した場合は、アプリをビルドする前に `mise run generate-abis` を実行します。新しいデモ回を作る手順は [デモ手順](docs/demo.md) を参照してください。
-
-### Sequencer の冗長化（HA）
-
-新しい DevNet で、初回起動の `chain-deploy` まで済ませます。次の手順で Sequencer 3 台とアプリを起動します。
+### 起動の確認
 
 ```sh
-mise run ha-up
-mise run l2-bootstrap-ha
-APP_MODE=devnet-ha mise run app-up
-APP_MODE=devnet-ha mise run demo-seed
+mise exec -- cast chain-id --rpc-url http://127.0.0.1:18545
+curl -fsS http://127.0.0.1:18545/leader
+curl -fsS http://127.0.0.1:13000/api/indexer/v1/status
 ```
 
-初期化済みの HA 構成は `ha-up` と `APP_MODE=devnet-ha mise run app-up` で再起動できます。停止は `APP_MODE=devnet-ha mise run app-down`、`mise run ha-down` の順です。切替の確認は [デモ手順](docs/demo.md) を参照してください。
+チェーン ID は `202611` です。`/leader` が HTTP 200 を返し、Indexer の `finalizedBlock` が進むことを確認します。[Web](http://127.0.0.1:13000/) を開き、[デモ手順](docs/demo.md)に進みます。デモ有効時は [発行体（信託）](http://127.0.0.1:13000/issuer) で総供給量・自己勘定残高・発行履歴を確認できます。
 
-## Web 画面を LAN から開く
+### 更新・停止・再起動
 
-既定の Web 待受は `127.0.0.1:3000` です。LAN から開く場合は、リポジトリのルートに次の `compose.lan.yml` を作ります。待受アドレスとポートは使う環境に合わせます。デモ用の閉じたネットワークで使ってください。
+- Web やサービスの変更を反映するときは `mise run raft-apps` を再実行します。デモを無効にする場合は `.env` を `DEMO_MODE=false` にしてから実行します。
+- コントラクトのインターフェースを変えた場合は `mise run generate-abis` で ABI を更新します。これは配備済みのコントラクトを変更しません。異なる実装を試すときは別の新規環境を使います。
+- `mise run raft-down` で停止します。Docker ボリュームは残ります。再開するときは `mise run raft-up`、`mise run raft-apps` の順に実行します。初期化や再配備は不要です。
 
-```yaml
-services:
-  web:
-    ports: !override
-      - "192.168.100.30:18374:3000"
+### Web 画面を LAN から開く
+
+既定では Web と JSON-RPC はループバックでのみ待ち受けます。Web から管理 API やデモの発行操作も使えるため、信頼できる閉じた開発ネットワークでのみ公開してください。
+
+`raft-init` の後、`chain/runtime/raft/lan.env` にホストの LAN 側 IP アドレスを指定します。たとえば次の 1 行を保存します。
+
+```dotenv
+RAFT_WEB_LAN_IP=192.168.100.30
 ```
 
-ブラウザで開く URL と同じオリジンを指定します。次は Anvil の例です。
+`mise run raft-apps` は [LAN 用の追加設定](docker-compose.raft.lan.yml)を読み込み、[Web](http://192.168.100.30:13000/) と [発行体画面](http://192.168.100.30:13000/issuer) を同じ LAN から開けるようにします。`127.0.0.1:13000` も引き続き使えます。JSON-RPC の `18545` 番は LAN に公開しません。LAN 公開をやめるには `lan.env` を外して `mise run raft-apps` を再実行します。
 
-```sh
-export LEDGERA_APP_COMPOSE_OVERLAY="$PWD/compose.lan.yml"
-export WEB_ALLOWED_ORIGIN=http://192.168.100.30:18374
-DEMO_MODE=true APP_MODE=anvil mise run app-up
-```
+### 監視とバックアップ
 
-DevNet では `APP_MODE=devnet`、HA では `APP_MODE=devnet-ha` を使います。停止時も同じ追加ファイルとモードを指定します。
+`GET /health` の確定高と処理待ち件数、`GET /v1/status` の受付通番と処理済み通番を監視します。リーダー不在時はプロキシが一時的に HTTP 503 を返すことがあります。送信の応答が途切れたら、再送前に[取引ハッシュで受付と確定を照会](docs/code-deep-dive.md#取引がどの段階にあるかを調べる)します。
+
+1. `etcd1` の稼働中に `mise run raft-backup` を実行します。出力先は `chain/runtime/raft/snapshot.*` です。`journal.db`、`etcdutl snapshot status` の結果、初期設定と配備情報が入ります。
+2. 出力先で `sha256sum -c SHA256SUMS` を実行し、受付記録と生取引を含むバックアップを安全な別ストレージに移します。`receipt.key`、`roles.env`、PostgreSQL は含まれません。別途保護してください。
+3. 復元先は隔離し、既知の確定高・ブロックハッシュと照合します。古いスナップショットだけで受付を再開すると取得後の確定記録を失います。異なる環境の Genesis、鍵、etcd、MDBX、業務 DB を混在させないでください。完全な災害復旧は未検証です。
 
 ## テスト
 
@@ -119,12 +94,14 @@ mise run test-contracts
 mise run test-integration
 ```
 
-結合テストは Docker を使います。DB を使うテストを実行する場合は、対象のテストに空の PostgreSQL データベースの接続 URL を設定します。設定名は [サービスのテスト](services) にある `TEST_*_DATABASE_URL` を参照してください。未設定の DB テストはスキップされます。
+DB の結合テストには、テストごとに空の PostgreSQL データベースを用意します。`TEST_VASP_DATABASE_URL`、`TEST_VASP_TRANSFERS_DATABASE_URL`、`TEST_INDEXER_DATABASE_URL`、`TEST_AUDITOR_DATABASE_URL` にそれぞれ別の接続先を指定してください。未設定の DB テストはスキップされます。
 
-起動済みのデモ環境に合わせて、次のいずれかを実行します。E2E は新しいデモ回を作り、API 経由で各場面と個人情報の保存先を確認します。
-
-| 環境 | コマンド |
+| コマンド | 対象と影響 |
 | --- | --- |
-| Anvil | `APP_MODE=anvil mise run e2e` |
-| Sepolia DevNet | `APP_MODE=devnet mise run e2e` |
-| HA | `APP_MODE=devnet-ha mise run e2e` |
+| `mise run test-raft` | 一時環境で代理送信・監査・履歴照会・FIFO・除外・復元・一時的な L1（Anvil）への公開と再構築を確認します。 |
+| `mise run bench-rpc` / `mise run bench-raft` | 一時環境で [100 TPS の性能試験](docs/architecture.md#100-tps-の性能試験)を行います。順に実行してください。 |
+| `mise run e2e-raft` | 専用の Compose プロジェクトで両 VASP への発行、顧客への入金、送金承認、着金、監査、開示、デモ無効時のアクセス制限を検査します。終了時に試験用のコンテナ、ボリューム、鍵を削除します。 |
+
+E2E は Web と RPC にループバックの空きポートを使います。試験用ネットワークが重複する場合は `E2E_CONSENSUS_SUBNET`、`E2E_RPC_SUBNET`、`E2E_APP_SUBNET` を指定してください。
+
+ホストで Rust をビルドする `raft-build`、`test-raft`、Raft の性能試験には C コンパイラ、リンカ、libclang が必要です。mise のタスクでは Rust 1.98.1、etcd 3.6.15 を使います。

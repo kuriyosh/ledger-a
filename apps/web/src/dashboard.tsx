@@ -5,19 +5,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { ChainPanel } from "./chain-panel";
-import { DemoControl } from "./demo-control";
 import { visibleRoles } from "./roles";
 
 export function Dashboard({
   children,
-  mode,
   demo,
-  batcher,
 }: {
   children: ReactNode;
-  mode: string;
   demo: boolean;
-  batcher?: string;
 }) {
   const [query] = useState(
     () =>
@@ -31,7 +26,7 @@ export function Dashboard({
   const selected = roles.find((role) => role.path === pathname);
   const screenLabel = explorer
     ? "チェーンの検証画面"
-    : pathname.startsWith("/user/") || pathname === "/attacker"
+    : pathname.startsWith("/user/")
       ? "利用者向け画面"
       : pathname.startsWith("/vasp/")
         ? "VASP 管理画面"
@@ -65,9 +60,7 @@ export function Dashboard({
         >
           <div className="demo-panel-heading">
             <h2>デモ・検証用</h2>
-            <span className="environment">
-              {mode === "anvil" ? "Anvil" : "DevNet"}
-            </span>
+            <span className="environment">Raft</span>
           </div>
           <p className="demo-caption">利用者には表示しない操作とチェーン情報</p>
           <nav className="role-nav" aria-label="表示する画面">
@@ -90,30 +83,7 @@ export function Dashboard({
               </Link>
             </div>
           </nav>
-          {demo && <DemoControl />}
-          {demo && (
-            <section
-              className="demo-wallet-actions"
-              aria-label="デモ用の送金・交換検証"
-            >
-              <h3>デモ用の送金・交換検証</h3>
-              <p className="demo-caption">
-                左側のフォームに入力した内容で検証します。
-              </p>
-              <div id="demo-transfer-actions" />
-              <div id="demo-swap-actions" />
-            </section>
-          )}
-          {demo && (
-            <section
-              className="demo-wallet-actions"
-              aria-label="外部ユーザーの検証"
-            >
-              <h3>外部ユーザーの検証</h3>
-              <div id="demo-external-actions" />
-            </section>
-          )}
-          <ChainPanel demo={demo} batcher={batcher} />
+          <ChainPanel />
         </aside>
       </div>
     </QueryClientProvider>

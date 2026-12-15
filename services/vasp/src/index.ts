@@ -4,7 +4,7 @@ import { openDatabase } from "@ledgera/shared/db";
 import { startService } from "@ledgera/shared/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { alertService } from "./alerts.ts";
-import { registryChain, registryGateway } from "./chain.ts";
+import { registryChain, registrySequencer } from "./chain.ts";
 import { customerService } from "./customers.ts";
 import { AlertStore } from "./db/alerts.ts";
 import { VaspStore } from "./db/store.ts";
@@ -15,10 +15,10 @@ import { disclosureRoutes, disclosureStore } from "./disclosures.ts";
 import { vaspEnv } from "./env.ts";
 import { vaspApp } from "./http.ts";
 import { quoteService } from "./quotes.ts";
+import { sequencerRelay } from "./sequencer-relay.ts";
 import { swapChain } from "./swap-chain.ts";
 import { swapService } from "./swaps.ts";
 import { transferChain } from "./transfer-chain.ts";
-import { transferGateway } from "./transfer-gateway.ts";
 import { transferService } from "./transfers.ts";
 import { travelRuleService } from "./travel-rules.ts";
 import { createWalletVault } from "./wallet-vault.ts";
@@ -27,7 +27,7 @@ const env = vaspEnv.parse(process.env);
 const deployments = await readDeployment(env.DEPLOYMENTS_FILE);
 const admin = privateKeyToAccount(env.VASP_ADMIN_PRIVATE_KEY);
 const signer = privateKeyToAccount(env.VASP_SIGNER_PRIVATE_KEY);
-const chain = registryChain(deployments, env.L2_RPC_URL, admin);
+const chain = registryChain(deployments, env.SEQUENCER_URL, admin);
 if ((await chain.client.getChainId()) !== deployments.chainId) {
   throw new Error("VASP RPC chain ID does not match the deployment");
 }
@@ -47,7 +47,7 @@ await store.verifyWalletKey();
 const customers = customerService(
   store,
   chain,
-  registryGateway(env.GATEWAY_URL),
+  registrySequencer(env.SEQUENCER_URL),
   env.KYC_VALIDITY_DAYS,
 );
 const transferReader = transferChain(chain.client, deployments);
@@ -64,10 +64,11 @@ const travelRule = travelRuleService(
 );
 const transferStore = new TransferStore(database.db, vault);
 const swapStore = new SwapStore(database.db);
-const gateway = transferGateway(
-  env.GATEWAY_URL,
-  env.GATEWAY_API_KEY,
+const sequencer = sequencerRelay(
+  env.SEQUENCER_URL,
+  deployments.chainId,
   deployments.contracts.ledgerForwarder,
+  privateKeyToAccount(env.RELAYER_PRIVATE_KEY),
 );
 const maker =
   env.MARKET_MAKER_ENABLED && env.TREASURY_PRIVATE_KEY
@@ -88,14 +89,12 @@ const swaps = swapService(
   swapStore,
   transferStore,
   swapChain(chain.client, deployments, transferReader),
-  gateway,
-  env.DEMO_MODE,
+  sequencer,
 );
 const transfers = transferService(
   transferStore,
   transferReader,
-  gateway,
-  chain,
+  sequencer,
   travelRule,
   database.exclusive,
   swaps,
@@ -137,7 +136,6 @@ const app = vaspApp(
   quotes,
   swaps,
   alerts,
-  env.DEMO_MODE,
 );
 disclosureRoutes(app, disclosureStore(database.db), env.AUDITOR_API_KEY);
 startService(app, env, {

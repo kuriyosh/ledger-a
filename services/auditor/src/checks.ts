@@ -33,14 +33,14 @@ export type AuditBlock = {
   hash: Hex;
   parentHash: Hex;
   timestampMs: bigint;
-  transactions: Array<{ hash: Hex; deposit: boolean }>;
+  transactions: Array<{ hash: Hex }>;
   commitments: Array<{ fromSeq: bigint; toSeq: bigint; headHash: Hex }>;
 };
 
 type AuditPolicy = {
   chainId: number;
   verifyingContract: Address;
-  gatewaySigner: Address;
+  receiptSigner: Address;
   genesisHash: Hex;
   inclusionDeadlineMs: bigint;
   timeToleranceMs: bigint;
@@ -139,16 +139,16 @@ export async function checkReceipt(
     hash: digest,
     signature: receipt.signature,
   }).catch(() => null);
-  if (recovered?.toLowerCase() !== policy.gatewaySigner.toLowerCase()) {
+  if (recovered?.toLowerCase() !== policy.receiptSigner.toLowerCase()) {
     violations.push({
       check: "C1",
       type: "BAD_SIGNATURE",
       seqA: receipt.seq,
-      detail: "Receipt signature does not match the Gateway signer",
+      detail: "Receipt signature does not match the Sequencer signer",
       evidence: {
         receipt: receiptEvidence(receipt),
         recovered,
-        gatewaySigner: policy.gatewaySigner,
+        receiptSigner: policy.receiptSigner,
       },
     });
   }
@@ -337,7 +337,6 @@ export async function audit(
   for (const block of blocks) {
     if (block.number < auditStartBlock) continue;
     for (const [index, transaction] of block.transactions.entries()) {
-      if (transaction.deposit) continue;
       const position = {
         block: block.number,
         blockHash: block.hash,

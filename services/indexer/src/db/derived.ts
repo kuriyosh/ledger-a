@@ -8,7 +8,6 @@ import {
   blocks,
   chainStatus,
   logs,
-  receiptCommitments,
   registryAccountEvents,
   registryCheckpoints,
   registryVaspEvents,
@@ -321,8 +320,6 @@ export async function indexDerived(
           ...record,
           safeTxHash: bytes(args.approvedHash ?? args.txHash),
         });
-      } else if (contract === "receiptLog" && name === "Committed") {
-        await tx.insert(receiptCommitments).values(record);
       }
     }
     for (let from = 0; from < transfers.length; from += 500)

@@ -36,8 +36,8 @@ test("attaches the configured admin token and drops response credentials", async
 test("blocks direct chain routes and cross-origin admin writes", async () => {
   const send = vi.fn<typeof fetch>();
   const hidden = await proxyApi(
-    request("/api/gateway/rpc", { method: "POST" }),
-    "gateway",
+    request("/api/sequencer/rpc", { method: "POST" }),
+    "sequencer",
     ["rpc"],
     {},
     send,
@@ -60,7 +60,7 @@ test("blocks direct chain routes and cross-origin admin writes", async () => {
 test("exposes issuer balances and history only through the demo admin proxy", async () => {
   const path = ["v1", "issuer", "overview"];
   const from = request(`/api/demo/${path.join("/")}`);
-  const env = { GATEWAY_ADMIN_TOKEN: "demo-fixture" };
+  const env = { DEMO_ADMIN_TOKEN: "demo-fixture" };
   const send = vi.fn<typeof fetch>(async () =>
     Response.json({ totalSupply: "1" }),
   );
@@ -78,6 +78,29 @@ test("exposes issuer balances and history only through the demo admin proxy", as
   expect(new Headers(send.mock.calls[0][1]?.headers).get("Authorization")).toBe(
     "Bearer demo-fixture",
   );
+});
+
+test.each([
+  ["GET", "issuer/overview", 200],
+  ["POST", "treasury/a/issue", 200],
+  ["POST", "treasury/b/deposit", 200],
+  ["POST", "demo/reorder-next", 404],
+  ["POST", "attacker/l1-deposit", 404],
+] as const)("Raft demo: %s %s returns %i", async (method, path, status) => {
+  const env = {
+    DEMO_MODE: "true",
+    DEMO_ADMIN_TOKEN: "demo-fixture",
+  };
+  const send = vi.fn<typeof fetch>(async () => Response.json({}));
+  const response = await proxyApi(
+    request(`/api/demo/v1/${path}`, { method }),
+    "demo",
+    ["v1", ...path.split("/")],
+    env,
+    send,
+  );
+  expect(response.status).toBe(status);
+  expect(send).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
 });
 
 test.each(["a", "b"])("routes transfer history to VASP %s", async (bank) => {

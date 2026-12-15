@@ -1,12 +1,11 @@
 import type { openDatabase } from "@ledgera/shared/db";
-import { desc, eq, gt, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { bytesToHex, type Hex } from "viem";
-import type { ChainBlock, Finality } from "../rpc.ts";
+import type { ChainBlock } from "../rpc.ts";
 import {
   type Derived,
   indexDerived,
   prepareDerived,
-  registryAtTip,
   storedEntries,
   verifyBalances,
 } from "./derived.ts";
@@ -67,43 +66,6 @@ export class IndexerStore {
 
   tip() {
     return tip(this.db);
-  }
-
-  async blockAt(number: bigint): Promise<Position | undefined> {
-    const [row] = await this.db
-      .select({ hash: blocks.hash })
-      .from(blocks)
-      .where(eq(blocks.number, number));
-    return row && { number, hash: bytesToHex(row.hash) };
-  }
-
-  async rewind(expected: Position, ancestor: bigint) {
-    return this.db.transaction(async (tx) => {
-      await tx.execute(chainLock);
-      if (!same(await tip(tx), expected)) return false;
-      const [status] = await tx
-        .select({ finalized: chainStatus.finalizedBlock })
-        .from(chainStatus)
-        .where(eq(chainStatus.id, 1));
-      if (
-        status?.finalized !== null &&
-        status?.finalized !== undefined &&
-        ancestor < status.finalized
-      )
-        throw new Error("L2 would roll back an indexed finalized block");
-      await tx.delete(blocks).where(gt(blocks.number, ancestor));
-      await tx
-        .update(chainStatus)
-        .set({
-          indexedBlock: ancestor,
-          derivedBlock: sql`case when ${chainStatus.derivedBlock} > ${ancestor} then ${ancestor} else ${chainStatus.derivedBlock} end`,
-          ...(this.derived && (await registryAtTip(tx, ancestor))),
-          unsafeBlock: null,
-          safeBlock: null,
-        })
-        .where(eq(chainStatus.id, 1));
-      return true;
-    });
   }
 
   async backfill() {
@@ -214,18 +176,12 @@ export class IndexerStore {
         fromAddress: bytes(item.from),
         toAddress: option(item.to),
         value: item.value,
-        nonce: item.nonce ?? 0n,
+        nonce: item.nonce,
         gasLimit: item.gas,
         gasUsed: item.receipt.gasUsed,
         status: item.receipt.status,
-        kind:
-          item.type === 126
-            ? "DEPOSIT"
-            : item.to === null
-              ? "CONTRACT_DEPLOY"
-              : "OTHER",
+        kind: item.to === null ? "CONTRACT_DEPLOY" : "OTHER",
         input: bytes(item.input),
-        mint: item.type === 126 ? (item.mint ?? 0n) : null,
       }));
       const events = block.transactions.flatMap((item) =>
         item.receipt.logs.map((log) => ({
@@ -250,7 +206,7 @@ export class IndexerStore {
 
       await tx
         .update(chainStatus)
-        .set({ indexedBlock: block.number })
+        .set({ indexedBlock: block.number, finalizedBlock: block.number })
         .where(eq(chainStatus.id, 1));
       return true;
     });
@@ -261,49 +217,5 @@ export class IndexerStore {
   private async verify(block: { number: bigint; hash: Hex; parentHash: Hex }) {
     if (this.derived && block.number % 100n === 0n)
       await verifyBalances(this.db, block, this.derived.state);
-  }
-
-  async updateFinality(finality: Finality, expected: Position | undefined) {
-    return this.db.transaction(async (tx) => {
-      await tx.execute(chainLock);
-      if (!same(await tip(tx), expected)) return false;
-      const [status] = await tx
-        .select()
-        .from(chainStatus)
-        .where(eq(chainStatus.id, 1));
-      if (
-        !status ||
-        status.indexedBlock !== (expected?.number ?? this.start - 1n)
-      )
-        return false;
-      for (const ref of [finality.safe, finality.finalized]) {
-        if (ref === null) continue;
-        if (!expected || ref.number > expected.number)
-          throw new Error("Finality exceeds the indexed range");
-        const [block] = await tx
-          .select({ hash: blocks.hash })
-          .from(blocks)
-          .where(eq(blocks.number, ref.number));
-        if (!block || bytesToHex(block.hash) !== ref.hash)
-          throw new Error("L2 finality does not match the indexed block");
-      }
-      if (
-        status.finalizedBlock !== null &&
-        (finality.finalized === null ||
-          finality.finalized.number < status.finalizedBlock)
-      )
-        throw new Error(
-          "Observed finality moved below the indexed finalized block",
-        );
-      await tx
-        .update(chainStatus)
-        .set({
-          unsafeBlock: finality.unsafe,
-          safeBlock: finality.safe?.number ?? null,
-          finalizedBlock: finality.finalized?.number ?? null,
-        })
-        .where(eq(chainStatus.id, 1));
-      return true;
-    });
   }
 }

@@ -150,41 +150,13 @@ a {
 
 .demo-panel-heading,
 .demo-caption,
-.role-nav,
-.demo-wallet-actions {
+.role-nav {
   flex-shrink: 0;
 }
 
 .demo-caption {
   color: #4b6179;
   font-size: var(--text-small);
-}
-
-.demo-wallet-actions {
-  display: none;
-  gap: 0.55rem;
-  padding: 0.8rem;
-  border: 1px solid #cbd8e5;
-  border-radius: 0.5rem;
-  background: #fff;
-}
-
-.demo-wallet-actions:has(button) {
-  display: grid;
-}
-
-.external-demo-tools {
-  display: grid;
-  min-width: 0;
-  gap: 0.75rem;
-}
-
-:where(.external-demo-tools) summary {
-  cursor: pointer;
-}
-
-:where(.external-demo-tools details[open]) > summary {
-  margin-bottom: 0.6rem;
 }
 
 .brand {
@@ -552,53 +524,6 @@ button.secondary:hover,
 
 .transfer-actions {
   position: relative;
-}
-
-.skip-checks-action,
-.skip-checks-info {
-  display: inline-flex;
-  align-items: center;
-}
-
-.skip-checks-action {
-  align-items: stretch;
-  gap: 0.35rem;
-}
-
-.skip-checks-info-button {
-  width: 1.6rem;
-  min-height: 1.6rem;
-  padding: 0;
-  border-color: #718ba3;
-  border-radius: 50%;
-  color: #355975;
-  background: #f5f8fc;
-  font-family: Georgia, serif;
-}
-
-.skip-checks-info-button:hover {
-  background: #e7f0f9;
-}
-
-.skip-checks-help {
-  display: none;
-  position: absolute;
-  bottom: 100%;
-  inset-inline-start: 0;
-  z-index: 10;
-  width: min(24rem, 100%);
-  padding: 0.75rem 0.9rem;
-  border: 1px solid #c4d5e4;
-  border-radius: 0.45rem;
-  color: #173756;
-  background: #fff;
-  box-shadow: 0 5px 18px #17375626;
-  font-size: var(--text-small);
-}
-
-.skip-checks-info:hover .skip-checks-help:not([hidden]),
-.skip-checks-info:focus-within .skip-checks-help:not([hidden]) {
-  display: block;
 }
 
 .form-grid,
@@ -1015,41 +940,4 @@ th {
 
 .audit-address {
   overflow-wrap: anywhere;
-}
-
-.demo-control {
-  flex-shrink: 0;
-  margin: 0;
-  border: 1px solid #cbd8e5;
-  border-radius: 0.5rem;
-  background: #fff;
-}
-
-.demo-control summary {
-  padding: 0.65rem 0.8rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.demo-popover {
-  display: grid;
-  gap: 0.6rem;
-  max-height: min(18rem, 40dvh);
-  padding: 0.85rem;
-  overflow: auto;
-  border-top: 1px solid #dbe6f1;
-  background: #fff;
-  color: #183552;
-}
-
-.enforcement-address,
-.enforcement-output {
-  overflow-wrap: anywhere;
-}
-
-.enforcement-output {
-  padding: 0.75rem;
-  border-radius: 0.4rem;
-  color: #e1edf8;
-  background: #162b42;
 }

@@ -11,10 +11,9 @@ const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
 const sender: Address = "0x2222222222222222222222222222222222222222";
 const token: Address = "0x1111111111111111111111111111111111111111";
 const firstHash: Hex = `0x${"a".repeat(64)}`;
-const replacement: Hex = `0x${"b".repeat(64)}`;
 
 test.skipIf(!url)(
-  "reserves one outgoing operation and rebuilds canonical incoming and outgoing records",
+  "keeps finalized transfers, alerts and wallet registrations on conflicts",
   async () => {
     if (!url)
       throw new Error("Set a disposable TEST_VASP_TRANSFERS_DATABASE_URL");
@@ -51,8 +50,6 @@ test.skipIf(!url)(
         to: sender,
         token,
         amount: 12n,
-        skipChecks: false,
-        submitOnRevert: true,
       };
       const results = await Promise.allSettled([
         store.create(owner.id, command),
@@ -65,7 +62,7 @@ test.skipIf(!url)(
       const submitted = await store.update(accepted.value, {
         status: "submitted",
         txHash: transferBytes(zeroHash),
-        gatewaySeq: 3n,
+        receiptSeq: 3n,
       });
       if (!submitted)
         throw new Error("Expected the first update to be applied");
@@ -122,73 +119,23 @@ test.skipIf(!url)(
       expect(await alerts.list(10)).toHaveLength(1);
       await alerts.prepare(alert.id, 1_800_000_000);
       await alerts.attach(alert.id, "p_fixture");
-
-      await store.rewind(9n);
-      expect(await store.get(owner.id, accepted.value.id)).toMatchObject({
-        status: "submitted",
-        blockNumber: null,
-        blockHash: null,
-        gatewaySeq: 3n,
-      });
-      expect(
-        (await store.list(owner.id, 10)).find((item) => item.id === prior?.id)
-          ?.status,
-      ).toBe("reorged");
-      await store.saveBlock(
-        { number: 10n, hash: replacement, parentHash: zeroHash },
-        [event],
-      );
-      expect(await alerts.alert(alert.id)).toMatchObject({
-        status: "invalidated",
-        proposalId: "p_fixture",
-      });
-      const [other] = await alerts.candidates(undefined, 10);
-      if (!other)
-        throw new Error("Expected the replacement deposit to be evaluated");
-      expect(other.id).not.toBe(candidate.id);
-      await alerts.evaluated(other, "tUSD", ["LARGE_AMOUNT"]);
-      const inbound = (await store.list(owner.id, 10)).filter(
-        (item) => item.direction === "in",
-      );
-      expect(inbound).toHaveLength(2);
-      expect(
-        inbound.find((item) => item.status === "confirmed")?.blockHash,
-      ).toEqual(transferBytes(replacement));
-      expect(
-        inbound.find((item) => item.status === "reorged")?.blockHash,
-      ).toEqual(transferBytes(firstHash));
-      await store.rewind(9n);
-      await store.saveBlock(
-        { number: 10n, hash: firstHash, parentHash: zeroHash },
-        [event],
-      );
-      expect(await store.get(owner.id, prior?.id ?? "")).toMatchObject({
-        status: "confirmed",
-        blockHash: transferBytes(firstHash),
-      });
-      await alerts.evaluated(candidate, "tUSD", ["LARGE_AMOUNT"]);
-      expect(await alerts.list(10)).toHaveLength(2);
-      const [reappeared] = await alerts.candidates(undefined, 10);
-      if (!reappeared)
-        throw new Error("Expected canonical evidence to be checked again");
-      expect(reappeared.id).toBe(candidate.id);
-      expect(reappeared.revision).toBeGreaterThan(candidate.revision);
-      await alerts.evaluated(reappeared, "tUSD", ["LARGE_AMOUNT"]);
-      expect((await alerts.list(10)).map((row) => row.status).sort()).toEqual([
-        "invalidated",
-        "invalidated",
-        "open",
-      ]);
-      await store.saveBlock(
-        { number: 4n, hash: firstHash, parentHash: zeroHash },
-        [],
-      );
+      await expect(
+        store.saveBlock(
+          { number: 4n, hash: firstHash, parentHash: zeroHash },
+          [],
+        ),
+      ).rejects.toThrow("conflicts with finalized wallet registration");
       expect(await customers.customer(owner.id)).toMatchObject({
-        kycStatus: "error",
+        kycStatus: "approved",
       });
-      expect(await store.orphanedWallets()).toContainEqual({
-        id: owner.id,
-        hash: approval.txHash,
+      expect(await store.trackedBlock(4n)).toBeUndefined();
+      expect(await store.get(owner.id, accepted.value.id)).toMatchObject({
+        status: "confirmed",
+        receiptSeq: 3n,
+      });
+      expect(await alerts.alert(alert.id)).toMatchObject({
+        status: "freeze_requested",
+        proposalId: "p_fixture",
       });
     } finally {
       await database.close();
