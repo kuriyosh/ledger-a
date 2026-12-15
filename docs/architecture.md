@@ -1,106 +1,160 @@
 # アーキテクチャ
 
-## はじめに
-
-この文書では、取引の送信・読み取り経路を図で示す。各サービスとコントラクトの役割、検査する条件、データの保管先を説明する。受付順を監査できる範囲と、Sequencer の障害に対応する構成も扱う。
+ledgerA の取引は、Sequencer が受付を記録し、EVM で実行し、ブロックの確定記録を Raft で複製する。Ethereum は監査用データの公開先で、ledgerA のブロックを決める合意には参加しない。以下は [Raft 開発ネットワーク](../README.md#raft-開発ネットワーク)の構成である。
 
 ## 全体構成
 
-ledgerA の台帳は、Ethereum Sepolia を L1 とする OP Stack の L2 である。VASP が顧客から依頼を受け、Gateway が取引を Sequencer へ送る。L2 が実行結果を記録し、Indexer がその履歴を取り込む。
-
 ### 取引の送信
 
-![VASP とコンソーシアムから Gateway、L2 へ取引を送る経路。デモでは L2 への直接送信と L1 Deposit も試す](figures/architecture-writes.drawio.svg)
+![送金に必要な当事者情報は両 VASP が直接交換する。各サービスは署名済み取引を共通の RPC に送る](figures/architecture-writes.drawio.svg)
 
-- 顧客は Web 画面で VASP に送金や交換を依頼する。VASP は預かっている顧客鍵でメタトランザクションに署名し、Gateway に渡す。
-- Gateway は VASP ごとの代理送信アカウントで L2 取引を作る。ガス代はこのアカウントが払う。VASP の管理者操作やコンソーシアムの承認など、運営側が署名した L2 取引も同じ受付を通る。
-- Gateway は受付通番を振り、署名付き受付証（Receipt）を保存する。受付済みの L2 取引を通番順に Sequencer へ転送する。
-- 発行体によるデモ用の発行は `demo-tools` が署名する。VASP の自己勘定から顧客への振替も `demo-tools` が組み立て、Gateway を通す。
-- 検証用の `demo-tools` には、L2 へ直接送信する経路もある。L1 の `OptimismPortal` に送った Deposit は、L1 から L2 ブロックへ取り込まれる。
+Web は操作ごとに許可した API だけを中継する。VASP は顧客の送金依頼を DB に保存し、必要な場合は受取側の VASP に承認を求める。氏名や住所を含む電文は両社の間で交換する。
+
+顧客の送金には二つの署名がある。VASP は預かっている顧客鍵で送金依頼に署名し、さらに自社の代理送信鍵で `LedgerForwarder` を呼ぶ EIP-1559 取引に署名する。ガス代を支払うのは代理送信口座である。別の VASP の顧客に送る場合は、受取側の署名付き承認も添える。
+
+VASP 管理者による登録、発行体による発行、コンソーシアムの操作は、それぞれの鍵で取引に署名する。どの経路も HAProxy を通してリーダーの RPC に送る。独立した Gateway や転送待ちの DB は使わない。
 
 ### ブロックの生成と読み取り
 
-![op-node が Engine API で op-reth を制御し、op-batcher が Sepolia にバッチを投稿する。Indexer と監査ツールは読み取り用 RPC を使う](figures/architecture-reads.drawio.svg)
+![Sequencer の確定記録と各ノードの状態、Indexer・監査サービス・公開処理への読み取り経路](figures/architecture-reads.drawio.svg)
 
-| 構成要素 | 役割 |
-|---|---|
-| `op-node` | L1 のデータから L2 を導出する。Sequencer として動くときは、Engine API で `op-reth` を制御して L2 ブロックを作る |
-| 改造版 `op-reth` | L2 の実行クライアント。取引プールと状態遷移に、登録状態に応じた送信者の検査を加える |
-| `op-batcher` | L2 の取引データをまとめ、Sepolia にバッチとして投稿する |
-| `rpc-proxy` | L2 の実行 RPC とロールアップ RPC を読み取り専用で中継する |
-| Indexer | L2 のブロックとイベントを取り込み、取引・登録状態の履歴やブロック時点の残高を検索できるようにする |
-| 監査ツール（`auditor`） | Gateway の受付ログを L2 の取引・状態と照合する。アドレス追跡には Indexer の API を使う |
-
-VASP、コンソーシアム、Indexer などは `rpc-proxy` から L2 を読む。アプリ側で `op-reth` に取引を直接送れるのは、Gateway と検証用の `demo-tools` に絞る。
+| 構成要素 | 読み書きするもの |
+| --- | --- |
+| Sequencer（TypeScript） | 受付証を作り、受付記録とブロックの確定記録を etcd に書く。実行プロセスとは標準入出力で JSON を 1 行ずつ交換する。 |
+| 実行プロセス（Rust） | Reth の `EthEvmConfig` と REVM で取引を直列に実行する。ブロック、実行計画、実行レシートと状態スナップショットを各ノードの MDBX に保存する。 |
+| etcd | Raft で 3 メンバーにログを複製する。各ノードが持つ EVM の状態全体や、業務 DB を複製するわけではない。 |
+| Indexer | ブロックとイベントを PostgreSQL に取り込み、取引や登録状態、過去の残高を検索できるようにする。DB の同期は確定より遅れることがある。 |
+| 監査サービス（Auditor） | Sequencer の受付ログとブロックを独立に読む。アドレスの履歴は Indexer を、氏名の開示は所属 VASP を参照する。 |
+| 公開・再構築ツール | 確定済みデータを RPC から取得して Ethereum に投稿する。検証側は公開データと Genesis から再実行する。常設の投稿プロセスは起動しない。 |
 
 ## 業務サービスとコントラクト
 
 | 構成要素 | 役割 |
-|---|---|
-| VASP A・B | 顧客の本人確認、鍵の保管、送金・交換の受付、トラベルルール電文の交換、AML アラートの検知を担当する。VASP B は交換レートも提示する |
-| コンソーシアム | 遮断などの申請を受け付け、構成員の承認と実行を仲介する。`ConsortiumSafe` は 3 者のうち 2 者の承認を求める |
-| Web・`demo-tools` | 顧客、VASP、発行体、運営、監査者の操作画面を提供する。デモ用の発行・振替や検証操作は `demo-tools` が担う |
-| `KycRegistry` | アドレスの所属 VASP、種別、状態、有効期限を管理する。実行層とコントラクトが同じ登録状態を参照する |
-| `LedgerToken`・`TravelRuleCompliance` | L2 で発行する tJPY・tUSD と、移転時の規則を実装する。VASP をまたぐ顧客間送金では、受取 VASP が署名した承認を検証する |
-| `LedgerForwarder` | メタトランザクションの署名者を検査し、呼び出し先に顧客のアドレスを渡す |
-| `AtomicSwap` | 署名付き見積もりを検証し、tJPY と tUSD を同じ取引で交換する |
-| `ReceiptLog` | Gateway が投稿する受付ログのハッシュと通番の範囲を L2 に記録する |
+| --- | --- |
+| VASP A・B | 顧客の本人確認、鍵の保管、送金・交換の受付、トラベルルール電文の交換、AML アラートの検知。見積もりの提示には別途マーケットメイカーが必要。 |
+| `demo-tools` | 発行体の鍵で tJPY を発行する。各 VASP の自己勘定から自社顧客への振替を組み立てる。初回発行時に未登録の自己勘定を登録する。 |
+| コンソーシアム・`ConsortiumSafe` | 口座遮断などの申請を処理する。構成員 3 人中 2 人の承認を求める。これは業務上の承認であり、etcd の過半数とは別である。 |
+| `KycRegistry` | 口座の所属 VASP・種別・状態・有効期限と VASP の状態を管理する。 |
+| `LedgerForwarder` | 依頼の署名と署名者の資格を検証し、呼び出し先に依頼者のアドレスを渡す。 |
+| `LedgerToken`・`TravelRuleCompliance` | tJPY・tUSD の発行と移転を処理する。異なる VASP の顧客間では、送金内容と受取側の承認が一致するかを確かめる。 |
+| `AtomicSwap` | 見積もりの署名、期限、再利用を検査し、両通貨を 1 件の取引で移転する。 |
 
 ## 取引を検査する箇所
 
-![Gateway と取引プールでの早期拒否、状態遷移での取引送信者の検査、代理署名者と資産移転の検査](figures/validation-layers.drawio.svg)
+![外側の取引は受付時と実行直前に検査し、内側の依頼と資産移転はコントラクトで検査する](figures/validation-layers.drawio.svg)
 
-Gateway と取引プールは、不適格な取引を取り込み前に拒否する。改造版の実行層は、L2 ブロックを実行するときにも取引の送信者を検査する。この規則は L1 から取り込む Deposit にも適用する。同じ実行規則を持つ検証ノードは、L1 のバッチからブロックを導出して検査を再現できる。
+| 検査する時点 | 対象と条件 | 通らない場合 |
+| --- | --- | --- |
+| VASP への依頼後 | 宛先の保有資格、トラベルルールの要否、受取人の照合、代理送信の事前実行 | 送信前に失敗するか承認を待つ。受付通番はない。 |
+| Sequencer の受付 | 外側の署名、チェーン ID、重複、Genesis の許可リスト、nonce、ガス、未処理分を含む必要資金、確定状態での KYC | RPC が拒否を返す。受付証は発行しない。 |
+| 各取引の実行直前 | ブロック内の先行取引を反映した状態で送信口座と所属 VASP の有効性、期限、nonce、資金などを再確認 | 無効な取引は理由付きで除外する。受付記録は残るが実行レシートはなく、除外自体は nonce を消費しない。 |
+| EVM 実行中 | 代理依頼の署名者、送り手と受け手の保有資格、凍結、承認の内容・期限・未使用性 | Revert は失敗した取引としてブロックに残る。資産移転は取り消されるが、外側の nonce とガスは消費する。 |
 
-代理送信では、実行層が見る送信者は代理送信アカウントになる。`LedgerForwarder` が元の署名者の発信資格を検査する。資産の移転時は `LedgerToken` が送り手と受け手の保有資格、凍結、トラベルルールの承認を検査する。
+実行プロセスは KYC 強制が有効なとき、[RegistryLayout](../contracts/src/libraries/RegistryLayout.sol) のストレージを直接読む。レイアウトやビット位置を変更する場合は [Rust の判定](../chain/execution/src/main.rs#L118)と一致させる必要がある。AML は入金後に VASP が行う監視であり、この実行時の検査とは異なる。
+
+## 受付順と確定
+
+![署名付き受付証の発行とブロック確定は別の Raft 書き込み。Ethereum への公開は確定後](figures/block-finality.drawio.svg)
+
+1. **受付**。リーダーは検査を通った取引に通番を付ける。署名済みの生取引と受付証をまとめ、etcd の過半数が書き込みに合意してから応答する。FIFO の基準はこの通番で、ブラウザや HTTP の到着時刻ではない。
+2. **候補の選択**。毎秒、未処理の先頭から最大 200 件を選ぶ。宣言ガスの合計が 6,000 万を超える手前で区切る。残り枠に小さい取引が入っても先に処理しない。
+3. **仮実行**。確定状態を複製して直列に実行し、取引ルート・レシートルート・状態ルートを計算する。ブロックヘッダーの `extraData` には、除外も含めて処理した最後の受付ハッシュを入れる。処理がなければ直前の値を引き継ぐ。
+4. **確定**。リーダーはブロックハッシュ、結果全体の SHA-256、時刻、処理済み通番を Raft に記録する。その後、実行プロセスが対応する仮状態を MDBX に保存して反映し、RPC が確定結果を返す。各待機ノードは同じ記録を再生し、結果が一致するかを確かめる。
+
+たとえば通番 41、42、43 のうち 42 が無効になった場合、ブロック内の取引は 41、43 の順に並ぶ。42 が Revert した場合は 3 件とも並び、42 の実行レシートだけが失敗になる。いずれも処理済み通番は 43 である。
 
 ## データの保管先と閲覧権限
 
-![アドレスと残高を L2 に記録し、個人情報と秘密鍵を VASP が保管する。受付ログは Gateway、検索用データは Indexer が持つ](figures/data-boundaries.drawio.svg)
+![個人情報と鍵は VASP、受付と確定のログは etcd、実行状態は MDBX、検索用履歴は Indexer に置く](figures/data-boundaries.drawio.svg)
 
-- L2 には、アドレスと所属 VASP、登録状態、残高、移転、承認に対応する参照 ID が残る。受付ログの範囲と末尾のハッシュも L2 に残る。
-- 氏名・住所などの顧客情報と暗号化した顧客鍵は、VASP が保管する。トラベルルール電文は送付・受取 VASP が保管する。監査者が顧客情報を確認するには、VASP に開示を請求し、承認を受ける。
-- Gateway は受付通番・時刻・取引ハッシュ・署名を含む受付ログを API で公開する。Indexer の DB は L2 の履歴を検索するための写しとして使う。
+VASP は氏名・住所・暗号化した顧客鍵を保管し、トラベルルール電文は送付・受取の両社が保管する。台帳にはアドレス、所属、状態、残高、移転、承認の参照 ID が残る。監査者はアドレスを検索できるが、氏名の開示には所属 VASP の承認が必要である。
 
-## 受付順と監査
+受付ログには署名済みの生取引が含まれる。Ethereum に公開すると取引の入力も第三者が読める。自動で個人情報を検出したり匿名化したりする機能はない。公開するデータに個人情報や秘密情報を入れてはならない。
 
-![各受付証を直前のハッシュとつなぎ、一定範囲の末尾を ReceiptLog に記録する](figures/receipt-hash-chain.drawio.svg)
+## 受付順の監査
 
-- 受付順の基準は Gateway が付けた通番。Gateway が順に 1 件ずつ転送し、優先手数料を既定で 1 wei に揃える。nonce・手数料・残高も事前に確認し、プールに入った取引をすぐ実行できる条件を揃える。
-- 取り込み順は実行層の取引プールとブロック構築に依存する。ブロックのガス上限で先の取引が飛ばされると、通番と取り込み位置が逆転する場合がある。
-- 監査ツールは、受付証の署名、ハッシュ連鎖、L2 のコミットを照合する。通番をブロック番号とブロック内の位置に照らし、順序の逆転、理由を確認できない未取り込み、受付証がない取り込みを報告する。L1 Deposit は受付順の検査対象外。
-- Gateway が受付証を発行せずに破棄し、L2 に記録も残らない取引は検出できない。受付証を受け取った後の取り扱いを監査する仕組みである。
+![通番ごとに直前のハッシュを含め、最後に処理した受付ハッシュをヘッダーに格納する例](figures/receipt-hash-chain.drawio.svg)
+
+受付証は `seq`、`txHash`、`sender`、`receivedAtMs`、`prevHash` を含む。検証側は [共通の署名定義](../packages/shared/src/receipt.ts)から `entryHash` を再計算する。EIP-712 の名前は `ledgerA Gateway`、バージョンは `1`、`verifyingContract` は Genesis の `receiptSigner` である。署名名はサービスの接続先を意味しない。
+
+Auditor は `ledgerAReceiptRange` が示す通番範囲とヘッダーの `extraData` を読み、受付証の署名とハッシュ連鎖を照合する。通番と実際のブロック番号・ブロック内位置を比べ、逆転、理由を確認できない未取り込み、受付証がない取引などを報告する。Raft では `ReceiptLog` コントラクトを使わず、配備情報の `receiptLog` はゼロアドレスである。
+
+受付証を発行せずブロックにも残らなかった依頼は、この照合からは検出できない。署名付き受付証は処理順を検証する証拠であり、送金成功の証明ではない。
 
 ## Sequencer の冗長化
 
-![HA 構成では 3 組の op-conductor が Raft でリーダーを選び、Gateway と op-batcher が追従する](figures/ha-topology.drawio.svg)
+![HAProxy が書き込み権を持つノードを選び、残るノードは各自の MDBX にログを反映する](figures/ha-topology.drawio.svg)
 
-HA 構成では、同じ運営者が 3 組の Sequencer を動かす。`op-conductor` が Raft でリーダーを 1 組選び、その `op-node` がブロックを作る。切替時、Gateway は新しいリーダーを確認し、受付済みで未取り込みの取引を通番順に再送する。Gateway 自体は単一のため、停止中は新規取引を受け付けられない。
+etcd 内部の Raft リーダーと、ブロックを作る Sequencer のリーダーは別の役割である。Sequencer は etcd の `/writer` に 4 秒のリースを取り、約 1 秒ごとに更新する。ローカルで書き込めるのは更新開始から 3 秒間で、書き込みごとに所有者と次のログ番号が未使用であることを同時に確かめる。
+
+- **リーダー停止**。待機中は近くの etcd メンバーから読み、昇格時は最新の合意済み状態まで同期する。HAProxy は `/leader` が HTTP 200 を返すノードに接続する。未処理分は通番を変えずに引き継ぐ。切替中は確定に 2 秒以上かかる場合がある。
+- **過半数喪失**。3 メンバーのうち 2 メンバー以上で合意できないと新しい受付や確定はできない。書き込みの成否が不明なら、その場で書き直さず停止し、再起動後にログから判定する。
+- **再起動と履歴照会**。MDBX は 100 ブロックごとに状態のスナップショットを保存する。指定高まで後続ブロックを再実行し、起動時は保存したブロックと Raft の確定記録も照合する。ローカルのスナップショットは[バックアップ](../README.md#監視とバックアップ)の代わりにはならない。
+
+## RPC と受付ログ
+
+ホストからの接続先は `http://127.0.0.1:18545`。JSON-RPC は `POST /` と `POST /rpc` で受け付ける。`latest`、`safe`、`finalized` は同じ確定高を指す。`pending` の nonce は受付済みの取引を含むが、未確定の EVM 状態は公開しない。
+
+| 用途 | メソッドと読み方 |
+| --- | --- |
+| 署名済み取引の送信 | `eth_sendRawTransaction` は取引ハッシュ、`ledgera_sendRawTransaction` は取引ハッシュと受付証を返す。EIP-1559 型のみ。 |
+| 受付・確定待ち | `ledgera_getReceipt(txHash)` は受付証。`ledgera_waitForFinality(txHash, timeoutMs)` は実行レシート、除外なら `excluded` を含むオブジェクト、時間切れなら `null`。既定 10 秒、上限 30 秒。 |
+| ブロック・取引 | `eth_getBlockByNumber`、`eth_getBlockByHash`、`eth_getTransactionByHash`、`eth_getTransactionReceipt`、`eth_getBlockReceipts`、`eth_getLogs`。 |
+| 状態・試行 | `eth_getBalance`、`eth_getCode`、`eth_getStorageAt`、`eth_getTransactionCount`、`eth_call`、`eth_estimateGas`。過去の状態も照会できる。WebSocket と実行トレースは未対応。 |
+| 監査・再構築 | `ledgera_getReceiptCommitments(blockTag, limit)` は通番範囲と末尾ハッシュ、`ledgera_getBatch(hexHeight)` は確定した高さの再実行用データを返す。 |
+| HTTP での確認 | `GET /leader`、`GET /health`、`GET /v1/status`、`GET /v1/log/head`、`GET /v1/log?fromSeq=1&limit=1000`、`GET /v1/receipts/{hash}`、`POST /v1/receipts/lookup`。 |
+
+## Ethereum への公開と再構築
+
+[公開ツール](../chain/execution/publication.ts)は、確定高ごとにヘッダー、署名済みの生取引を含む受付記録、確定記録を JSON にまとめる。DEFLATE 圧縮後のデータを分割し、専用 EOA から自分宛てに送る取引の calldata に載せる。
+
+| フレームの順序 | 内容 |
+| --- | --- |
+| 先頭 16 バイト | `LGA1`（4 バイト）、高さ（8 バイト）、分割番号・分割数（各 2 バイト）。整数はビッグエンディアン。 |
+| 次の 32 バイト | 圧縮データ全体の Keccak-256。 |
+| 残り | 最大 96,000 バイトの本文。 |
+
+**検証**。`mise run raft-build` の後、`L1_URL`、`L1_START_BLOCK`、`PUBLISHER_ADDRESS`、信頼できる `GENESIS_FILE` を環境変数に設定し、`node chain/execution/publication.ts verify` を実行する。投稿者の鍵や etcd を使わず、受付署名、実行結果、ヘッダーと状態ルートを照合する。分割途中のデータが残っていると検証は完了しない。完成したデータだけが並んでいても、その先の未投稿分は別経路で得た最新の確定高・ハッシュと比較しなければ分からない。
+
+**投稿**。同じ設定に `L1_CHAIN_ID`、`PUBLISHER_KEY_FILE`、`L2_URL`、`ALLOW_PUBLIC_CALLDATA=yes` を加えたときだけ `node chain/execution/publication.ts publish` を実行できる。公開先のガス代が発生する。1 回の上限は `MAX_FRAMES`（既定 1）。同じ投稿鍵を複数プロセスで共用しない。毎回指定高から再走査し、再編成で消えた部分を次の実行で再投稿する。
+
+## 100 TPS の性能試験
+
+[セットアップ](../README.md#セットアップ)後、リポジトリのルートで各コマンドを個別に実行する。試験ごとに一時鍵、空きポート、独立したデータディレクトリを使う。常設環境や Ethereum には送信しない。
+
+| タスク | 測定する経路 | 障害試験 |
+| --- | --- | --- |
+| `mise run bench-rpc` | 同一ホストの実行ノード 3 台、各 MDBX、etcd 3 メンバー。JSON-RPC 経由で送信し `eth_getBlockReceipts` で照合する。 | 未処理分を残し、リーダーと対応する etcd を停止する。新リーダーの確定、重複拒否、元の MDBX での再起動後のハッシュ一致を確認する。 |
+| `mise run bench-raft` | 実行プロセス 1 個と etcd 3 メンバー。Sequencer を直接呼び、5 件ずつ受け付けて毎秒 100 件を処理する。外部 RPC、MDBX、実行層の KYC は測定しない。 | ログ再生後の残高、未処理取引の Revert と受付連鎖、過半数喪失時の確定停止を確認する。 |
+| `mise run bench-100` | 比較用の Anvil。顧客と代理送信口座は各 1 つ。25 ms 間隔でブロック高を監視し、取り込みまでを測る。 | Raft の確定や複数口座間の順序は検査しない。 |
+
+[試験用コントラクト](../contracts/bench/TransferBenchmark.sol)で 2 社の VASP と顧客を登録する。1 件は受取側の承認を伴う 1 tJPY の送金で、`LedgerForwarder.execute` から `LedgerToken.transferWithTravelRule` を呼ぶ。署名は事前に作る。Raft の試験では 2 つの代理送信口座を交互に使う。
+
+JSON-RPC 試験では 1 本の HTTP 接続に 5 件ずつ 50 ms 間隔で投入する。各取引の遅延は 10 ms 刻みの予定時刻から測り、バッチをためる時間と HTTP 待ちを含める。署名生成、障害復旧、L1 投稿は含めない。欠落、順序違反、実行失敗、残高不一致、P99 の 2 秒超過、負荷生成の 100 ms 超の遅れは試験失敗とする。
+
+| 同一ホストでの JSON-RPC 測定例 | 結果 |
+| --- | ---: |
+| 設定レート `targetTps` / 成功件数 `finalized` | 100 TPS / 3,000 件 |
+| 全件確認まで `elapsedMs` / 実効 `finalizedTps` | 30,470 ms / 98.46 TPS |
+| `p99Ms` / `maxMs` / `over2s` | 1,125 ms / 1,173 ms / 0 件 |
+| 最大投入遅延 `maxSendLagMs` / 平均 `meanGasUsed` | 3 ms / 142,937 gas |
+
+Anvil は `included` と `includedTps` を出力する。実効レートは最終ブロックの確認までの時間で件数を割った値である。30 秒間の投入試験は 100 TPS の持続処理能力を保証しない。
+
+100 件分の公開データの測定例は 42,480 バイト、calldata のガス下限は 1,716,510 gas。同じ規模のブロックを毎秒公開すると約 3.67 GB/日、約 1,483 億 gas/日になる。Ethereum 実網での費用と投稿が追いつくかは未検証である。
 
 ## 実行環境と検証範囲
 
-| 実行環境 | 構成 | 確認できること |
-|---|---|---|
-| Anvil（`anvil`） | ローカルの Anvil 1 台 | 業務サービス、Gateway、コントラクト。実行層の改造、L1 Deposit、L1 に基づく確定段階は対象外 |
-| Sepolia DevNet（`devnet`） | Sepolia 上の OP Stack。Sequencer 1 組 | 改造版の実行層、L1 Deposit、バッチの投稿と再導出 |
-| HA（`devnet-ha`） | Sepolia 上の OP Stack。Sequencer 3 組 | DevNet の確認項目に加え、リーダーの切替と Gateway の再送 |
+| 環境 | 用途 |
+| --- | --- |
+| Raft（`raft`） | 受付から確定までと監査を検証する。実行ノードは 3 台だが、Compose ではホスト、HAProxy、業務 DB を共有する。 |
+| Anvil（`anvil`） | Gateway 経由の業務デモ、交換、コントラクトの検査。Raft 合意や実行層の KYC は使わない。 |
+| Sepolia DevNet（`devnet` / `devnet-ha`） | OP Stack の L1 Deposit、バッチ投稿、再導出、HA での `op-conductor` による切替を検査する。Raft 版のデータ公開とは異なる。 |
 
-DevNet では、L1 からの Deposit の取り込み、L1 へのバッチ投稿、そのデータからの L2 ブロックの再導出を検証する。L1 への出金や Fault Proof は扱わない。
+開発環境では内部ネットワークとローカルファイルの鍵を信頼する。別ホスト間での障害、相互 TLS、鍵管理、長時間運転、災害復旧は未検証である。etcd の受付記録は別々のキーに残り、リビジョンの圧縮だけでは削除されない。メモリ上の実行状態・索引も増えるため、容量監視と履歴の退避・復元が必要になる。
 
-## 技術スタック
+## 技術スタックと関連資料
 
-| 領域 | 採用技術 |
-|---|---|
-| チェーン | OP Stack、改造版 op-reth（Rust） |
-| コントラクト | Solidity、Foundry、OpenZeppelin、Safe |
-| バックエンドと画面 | TypeScript、Node.js、Hono、viem、Next.js、React |
-| データベース | PostgreSQL、Drizzle ORM |
-| 起動とツール管理 | Docker Compose、mise |
+実行は Rust、Reth 2.7、REVM、保存は MDBX、合意は etcd。コントラクトは Solidity、Foundry、OpenZeppelin、Safe を使う。業務サービスは TypeScript、Node.js、Hono、viem、PostgreSQL、Drizzle ORM、画面は Next.js と React で構成する。バージョンは [mise.toml](../mise.toml) と [Cargo.lock](../chain/execution/Cargo.lock) を参照。
 
-ツールとイメージのバージョンは mise の設定に、各サービスの依存関係はそのパッケージの設定に定義する。 [mise.toml](../mise.toml)
-
-## 関連資料
-
-- プロジェクトの目的と業務要件は [概要](overview.md) を参照。
-- 関数の呼び出し順とテストは [コード案内](code-deep-dive.md) を参照。
-- 環境の起動と各画面の操作は [README](../README.md) と [デモ手順](demo.md) を参照。
+[業務要件](overview.md) · [関数とテスト](code-deep-dive.md) · [デモの操作](demo.md)
