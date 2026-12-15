@@ -19,7 +19,9 @@ if (deployment.environment === "devnet" && !env.ROLLUP_RPC_URL)
   throw new Error("DevNet Indexer requires ROLLUP_RPC_URL");
 const rpc = indexerRpc(
   env.L2_RPC_URL,
-  deployment.environment === "anvil" ? "" : env.ROLLUP_RPC_URL,
+  deployment.environment === "devnet" ? env.ROLLUP_RPC_URL : "",
+  fetch,
+  deployment.environment === "raft",
 );
 if ((await rpc.chainId()) !== deployment.chainId)
   throw new Error("Indexer L2 chain ID does not match the deployment");
@@ -59,7 +61,11 @@ const failures = failureWorker(database.db, deployment, env.L2_RPC_URL, rpc);
 const app = serviceApp("indexer");
 indexerRoutes(
   app,
-  chainQuery(database.db, decode),
+  chainQuery(
+    database.db,
+    decode,
+    deployment.environment === "raft" ? rpc.headerCommitments : undefined,
+  ),
   registryQuery(database.db, deployment, env.L2_RPC_URL, state),
   deployment.contracts,
 );

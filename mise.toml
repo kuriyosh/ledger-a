@@ -221,6 +221,61 @@ run = [
   "node chain/scripts/bench-100.ts",
 ]
 
+[tasks.raft-build]
+tools = { rust = "1.98.1" }
+run = "cargo build --locked --manifest-path chain/execution/Cargo.toml --target-dir chain/execution/target"
+
+[tasks.raft-init]
+description = "Create an isolated Raft development network and keys"
+run = 'node chain/scripts/raft-bootstrap.ts init'
+
+[tasks.raft-up]
+run = '''
+set -eu
+docker compose --env-file chain/runtime/raft/roles.env -f docker-compose.raft.yml up --build -d
+curl --retry 45 --retry-all-errors --max-time 3 --retry-delay 1 -fsS http://127.0.0.1:18545/leader
+'''
+
+[tasks.raft-deploy]
+run = [
+  "forge build --root contracts script/Bootstrap.s.sol",
+  "node chain/scripts/raft-bootstrap.ts deploy",
+]
+
+[tasks.raft-apps]
+run = '''
+set -eu
+test -s chain/runtime/raft/deployments.json
+docker compose --env-file chain/runtime/raft/roles.env -f docker-compose.raft.yml --profile apps up -d --build postgres indexer auditor vasp-a vasp-b consortium web
+'''
+
+[tasks.e2e-raft]
+description = "Register test customers and transfer tJPY through the Raft Web app"
+run = 'LEDGERA_WEB_URL=http://127.0.0.1:13000 node chain/scripts/e2e-raft.ts'
+
+[tasks.raft-backup]
+description = "Save and check an etcd snapshot and Raft network configuration"
+run = 'bash chain/scripts/raft-backup.sh'
+
+[tasks.raft-down]
+run = 'docker compose --env-file chain/runtime/raft/roles.env -f docker-compose.raft.yml --profile apps down'
+
+[tasks.test-raft]
+depends = ["raft-build"]
+tools = { etcd = "3.6.15" }
+run = [
+  "forge build --root contracts script/Bootstrap.s.sol",
+  "node chain/scripts/test-raft.ts",
+]
+
+[tasks.bench-rpc]
+depends = ["raft-build"]
+tools = { etcd = "3.6.15" }
+run = [
+  "forge build --root contracts bench/TransferBenchmark.sol",
+  "node chain/scripts/bench-rpc.ts",
+]
+
 [tasks.bench-raft]
 description = "Measure Reth execution and three-member Raft finality at 100 transfers/s"
 tools = { etcd = "3.6.15", rust = "1.98.1" }

@@ -26,7 +26,9 @@ const database = await openDatabase(env.DATABASE_URL, "consortium", migrations);
 const service = consortiumService(
   new ConsortiumStore(database.db),
   chain,
-  rawGateway(env.GATEWAY_URL),
+  rawGateway(
+    deployment.environment === "raft" ? env.L2_RPC_URL : env.GATEWAY_URL,
+  ),
   deployment.contracts.kycRegistry,
   members,
 );

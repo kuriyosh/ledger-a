@@ -259,11 +259,8 @@ export function TransactionDetail({
           <ErrorNotice error={receipt.error} />
           {receipt.data && (
             <details>
-              <summary>Gateway 受付証 · 通番 {receipt.data.seq}</summary>
-              <p>
-                Gateway
-                が取引を受け付けた順番と時刻を示す、署名付きのデータです。
-              </p>
+              <summary>受付証 · 通番 {receipt.data.seq}</summary>
+              <p>取引の受付順と受付時刻を示す署名付きのデータです。</p>
               <pre>{JSON.stringify(receipt.data, null, 2)}</pre>
             </details>
           )}

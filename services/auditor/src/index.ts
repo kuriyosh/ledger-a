@@ -21,7 +21,9 @@ const store = new AuditStore(database.db);
 const controller = new AbortController();
 const runner = createAuditRunner({
   source,
-  gateway: gatewaySource(env.GATEWAY_URL),
+  gateway: gatewaySource(
+    deployment.environment === "raft" ? env.AUDIT_RPC_URL : env.GATEWAY_URL,
+  ),
   store,
   startBlock: BigInt(deployment.auditStartBlock),
   intervalMs: env.AUDIT_INTERVAL_SEC * 1000,

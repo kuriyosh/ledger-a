@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { Agent, request } from "node:http";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -70,6 +71,7 @@ export async function prepare(
   const deadline = Math.floor(Date.now() / 1000) + 600;
   const transactions = [];
   for (let i = 0; i < count; i++) {
+    if (i % 25 === 0) await sleep(0);
     const index = i % users.length;
     const { sender, relayer } = users[index];
     const nonce = Math.floor(i / users.length);
@@ -125,7 +127,7 @@ export async function prepare(
   return transactions;
 }
 
-async function benchmark(url: string) {
+export async function benchmark(url: string, raft = false) {
   const options = { chain: foundry, transport: http(url, { retryCount: 0 }) };
   const client = createPublicClient(options);
   const node = createTestClient({
@@ -133,17 +135,25 @@ async function benchmark(url: string) {
     mode: "anvil",
     account: relayer,
   }).extend(walletActions);
-  await node.setBalance({
-    address: relayer.address,
-    value: parseEther("1000"),
-  });
-  const contract = await fixture();
+  if (!raft)
+    await node.setBalance({
+      address: relayer.address,
+      value: parseEther("1000"),
+    });
+  const users = raft ? accounts : single;
+  const contract = await fixture(users);
   const deployment = await node.deployContract({
     ...contract,
+    maxFeePerGas: 100_000_000_000n,
+    maxPriorityFeePerGas: 1n,
     gas: 12_000_000n,
   });
   const { contractAddress, blockNumber, status } =
-    await client.waitForTransactionReceipt({ hash: deployment });
+    await client.waitForTransactionReceipt({
+      hash: deployment,
+      pollingInterval: 100,
+      timeout: 15000,
+    });
   assert(
     status === "success" && contractAddress,
     "Benchmark deployment failed",
@@ -159,8 +169,9 @@ async function benchmark(url: string) {
     token,
     await addressOf("compliance"),
     await addressOf("forwarder"),
+    users,
   );
-  await node.setIntervalMining({ interval: 1 });
+  if (!raft) await node.setIntervalMining({ interval: 1 });
 
   const latencies: number[] = [];
   let gasUsed = 0n;
@@ -170,6 +181,71 @@ async function benchmark(url: string) {
   const stop = new AbortController();
   // 応答待ちで負荷が下がると、遅いノードほど待ち時間を過小評価してしまう。
   async function send() {
+    if (raft) {
+      // Multiple HTTP connections can reorder writes before admission. Queue on one connection without pacing the producer on replies.
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+      const replies: Promise<void>[] = [];
+      try {
+        for (let i = 0; i < count; i += 5) {
+          const batch = transactions.slice(i, i + 5);
+          const deadline = due(i + batch.length - 1);
+          const delay = deadline - performance.now();
+          if (delay > 0) await sleep(delay, undefined, { signal: stop.signal });
+          stop.signal.throwIfAborted();
+          maxSendLag = Math.max(maxSendLag, performance.now() - deadline);
+          const reply = new Promise<void>((resolve, reject) => {
+            const req = request(
+              url,
+              {
+                agent,
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                signal: stop.signal,
+              },
+              (res) => {
+                let body = "";
+                res.on("data", (part) => {
+                  body += part;
+                });
+                res.on("error", reject);
+                res.on("end", () => {
+                  try {
+                    const items = JSON.parse(body);
+                    assert.equal(items.length, batch.length);
+                    for (const [id, tx] of batch.entries())
+                      assert.equal(
+                        items[id].result,
+                        tx.hash,
+                        JSON.stringify(items[id].error),
+                      );
+                    resolve();
+                  } catch (e) {
+                    reject(e);
+                  }
+                });
+              },
+            );
+            req.on("error", reject);
+            req.end(
+              JSON.stringify(
+                batch.map(({ raw }, id) => ({
+                  jsonrpc: "2.0",
+                  id,
+                  method: "eth_sendRawTransaction",
+                  params: [raw],
+                })),
+              ),
+            );
+          });
+          reply.catch((e) => stop.abort(e));
+          replies.push(reply);
+        }
+        await Promise.all(replies);
+      } finally {
+        agent.destroy();
+      }
+      return;
+    }
     await Promise.all(
       transactions.map(async ({ raw, hash }, i) => {
         const delay = due(i) - performance.now();
@@ -222,7 +298,7 @@ async function benchmark(url: string) {
     latencies.sort((a, b) => a - b);
     const p99 = latencies[Math.ceil(count * 0.99) - 1];
     console.log({
-      mode: "anvil-inclusion",
+      mode: raft ? "raft-rpc-finality" : "anvil-inclusion",
       targetTps: tps,
       included: latencies.length,
       elapsedMs: Math.round(elapsedMs),

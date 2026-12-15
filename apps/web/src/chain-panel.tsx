@@ -489,7 +489,7 @@ function Network({ status }: { status?: ChainStatus }) {
           <dd>{show(status?.registryVersion)}</dd>
         </div>
         <div>
-          <dt>Gateway の最新受付通番</dt>
+          <dt>最新の受付通番</dt>
           <dd>{show(gateway.data?.lastSeq)}</dd>
         </div>
         <div>
@@ -497,7 +497,7 @@ function Network({ status }: { status?: ChainStatus }) {
           <dd>{show(gateway.data?.lastCommittedSeq)}</dd>
         </div>
         <div>
-          <dt>転送待ち</dt>
+          <dt>処理待ち</dt>
           <dd>{gateway.data?.queueLength ?? "—"}</dd>
         </div>
       </dl>

@@ -16,14 +16,24 @@ async function reserve() {
 }
 
 async function rpc(url: string, path: string, body: object, timeout = 3000) {
-  const response = await fetch(`${url}/v3/${path}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
-    signal: AbortSignal.timeout(timeout),
-  });
-  if (!response.ok) throw new Error(`etcd ${path}: ${await response.text()}`);
-  return response.json();
+  // A leader election can interrupt linearizable reads. Never retry an ambiguous log append.
+  const deadline = performance.now() + 6000;
+  for (;;) {
+    try {
+      const response = await fetch(`${url}/v3/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json" },
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (!response.ok)
+        throw new Error(`etcd ${path}: ${await response.text()}`);
+      return await response.json();
+    } catch (error) {
+      if (path !== "kv/range" || performance.now() >= deadline) throw error;
+      await sleep(100);
+    }
+  }
 }
 
 const encode = (text: string) => Buffer.from(text).toString("base64");
@@ -33,9 +43,51 @@ const key = (index: number) =>
 export class Journal<T> {
   private url: string;
   private next = 1;
+  private writer?: string;
 
-  constructor(url: string) {
+  constructor(url: string, writer?: string) {
     this.url = url;
+    this.writer = writer;
+  }
+
+  async elect() {
+    assert(this.writer);
+    const key = encode("/writer");
+    const value = encode(this.writer);
+    // A stale owner can only delay election: the transaction below rechecks ownership.
+    const current = await rpc(this.url, "kv/range", {
+      key,
+      serializable: true,
+    });
+    const owner = current.kvs?.[0]?.value;
+    if (owner && owner !== value) return false;
+    const { ID } = await rpc(this.url, "lease/grant", { TTL: "4" });
+    assert(ID && ID !== "0");
+    const result = await rpc(this.url, "kv/txn", {
+      compare: [
+        owner
+          ? { key, target: "VALUE", result: "EQUAL", value }
+          : { key, target: "VERSION", result: "EQUAL", version: "0" },
+      ],
+      success: [{ request_put: { key, value, lease: ID } }],
+    });
+    return result.succeeded === true;
+  }
+
+  async bind(identity: string) {
+    const key = encode("/genesis");
+    const value = encode(identity);
+    const response = await rpc(this.url, "kv/txn", {
+      compare: [{ key, target: "VERSION", result: "EQUAL", version: "0" }],
+      success: [{ request_put: { key, value } }],
+      failure: [{ request_range: { key } }],
+    });
+    if (!response.succeeded)
+      assert.equal(
+        response.responses[0].response_range.kvs[0].value,
+        value,
+        "Cluster genesis mismatch",
+      );
   }
 
   async append(record: T) {
@@ -45,6 +97,16 @@ export class Journal<T> {
     const result = await rpc(this.url, "kv/txn", {
       compare: [
         { key: slot, target: "VERSION", result: "EQUAL", version: "0" },
+        ...(this.writer
+          ? [
+              {
+                key: encode("/writer"),
+                target: "VALUE",
+                result: "EQUAL",
+                value: encode(this.writer),
+              },
+            ]
+          : []),
       ],
       success: [{ request_put: { key: slot, value } }],
     });
@@ -52,12 +114,12 @@ export class Journal<T> {
     this.next++;
   }
 
-  async *replay(): AsyncGenerator<T> {
-    assert.equal(this.next, 1);
+  async *replay(serializable = false): AsyncGenerator<T> {
     for (;;) {
       const page = await rpc(this.url, "kv/range", {
         key: key(this.next),
         range_end: encode("/log0"),
+        serializable,
         limit: "32",
       });
       for (const entry of page.kvs ?? []) {
@@ -80,6 +142,7 @@ async function stop(process: ChildProcess) {
 
 export async function withCluster(
   run: (cluster: {
+    members: () => string[];
     leader: () => Promise<string>;
     stop: (url: string) => Promise<void>;
     follower: (leader: string) => string;
@@ -123,6 +186,7 @@ export async function withCluster(
       nodes.set(client, child);
     }
     await run({
+      members: () => Array.from(nodes.keys()),
       async leader() {
         for (let attempt = 0; attempt < 80; attempt++) {
           const status = await Promise.all(

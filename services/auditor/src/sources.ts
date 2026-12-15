@@ -1,5 +1,6 @@
 import { kycRegistryAbi, receiptLogAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
+import { receiptGenesisHash } from "@ledgera/shared/receipt";
 import {
   type Address,
   createPublicClient,
@@ -66,6 +67,28 @@ export function gatewaySource(url: string) {
   };
 }
 
+function headerCommitment(block: { extraData: Hex; transactions: unknown[] }) {
+  const range = z
+    .object({
+      ledgerAReceiptRange: z
+        .object({ from: z.int().positive(), to: z.int().positive() })
+        .nullable(),
+    })
+    .parse(block).ledgerAReceiptRange;
+  if (!range) {
+    if (block.transactions.length)
+      throw new Error("Missing receipt commitment");
+    return [];
+  }
+  return [
+    {
+      fromSeq: BigInt(range.from),
+      toSeq: BigInt(range.to),
+      headHash: hash.parse(block.extraData),
+    },
+  ];
+}
+
 export function auditSource(deployment: Deployment, url: string) {
   const chain = defineLedgerChain(deployment.environment, {
     rpcUrl: url,
@@ -84,6 +107,17 @@ export function auditSource(deployment: Deployment, url: string) {
       return (await client.getBlock({ blockNumber: number })).hash;
     },
     async policy() {
+      if (deployment.environment === "raft") {
+        const domain = {
+          chainId: deployment.chainId,
+          verifyingContract: deployment.receiptSigner,
+        };
+        return {
+          ...domain,
+          genesisHash: receiptGenesisHash(domain),
+          gatewaySigner: deployment.receiptSigner,
+        };
+      }
       const block = await client.getBlock({ blockTag: "latest" });
       const common = {
         address: contracts.receiptLog,
@@ -145,11 +179,15 @@ export function auditSource(deployment: Deployment, url: string) {
                 hash: transaction.hash,
                 deposit: transaction.typeHex === "0x7e",
               })),
-              commitments: [],
+              commitments:
+                deployment.environment === "raft"
+                  ? headerCommitment(block)
+                  : [],
             }),
           ),
         );
       }
+      if (deployment.environment === "raft") return blocks;
       const byHash = new Map(blocks.map((block) => [block.hash, block]));
       const commitments = await client.getLogs({
         address: contracts.receiptLog,

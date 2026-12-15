@@ -124,7 +124,12 @@ function unavailable() {
   return new Error("Indexer RPC returned incomplete or inconsistent data");
 }
 
-export function indexerRpc(l2: string, rollup: string, requestHttp = fetch) {
+export function indexerRpc(
+  l2: string,
+  rollup: string,
+  requestHttp = fetch,
+  independentFinality = false,
+) {
   async function request<T>(
     url: string,
     method: string,
@@ -219,7 +224,30 @@ export function indexerRpc(l2: string, rollup: string, requestHttp = fetch) {
       });
       return { ...block, transactions };
     },
+    async headerCommitments(height: bigint, limit: number) {
+      if (height < 1n) return [];
+      const seq = z.string().regex(/^[1-9]\d*$/);
+      const row = z.object({
+        blockNumber: seq,
+        blockHash: hash,
+        args: z.object({ fromSeq: seq, toSeq: seq, headHash: hash }),
+      });
+      return request(
+        l2,
+        "ledgera_getReceiptCommitments",
+        [tag(height), limit],
+        z.array(row).max(limit),
+      );
+    },
     async finality(latest: bigint): Promise<Finality> {
+      if (independentFinality) {
+        const { number, hash } = await header(latest);
+        return {
+          unsafe: latest,
+          safe: { number, hash },
+          finalized: { number, hash },
+        };
+      }
       if (!rollup) return { unsafe: latest, safe: null, finalized: null };
       const status = await request(
         rollup,

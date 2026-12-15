@@ -14,7 +14,8 @@ anyhow = "1"
 reth-chainspec = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
 reth-evm = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
 reth-evm-ethereum = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
-revm = { version = "43.0.3", default-features = false, features = ["std", "secp256k1", "c-kzg", "blst"] }
+reth-libmdbx = { git = "https://github.com/paradigmxyz/reth", rev = "3d592ece6de8c4559987416a544fc215fd6d6921" }
+revm = { version = "43.0.3", default-features = false, features = ["std", "secp256k1", "c-kzg", "blst", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

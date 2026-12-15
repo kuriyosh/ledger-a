@@ -151,7 +151,8 @@ function Fifo({ demo }: { demo: boolean }) {
       api<{
         commitments: {
           args: { fromSeq: string; toSeq: string; headHash: string };
-          txHash: string;
+          txHash?: string;
+          blockHash: string;
         }[];
       }>("indexer", "/v1/receipt-commitments?limit=20"),
     refetchInterval: 2_000,
@@ -312,7 +313,7 @@ function Fifo({ demo }: { demo: boolean }) {
           {commitments.data?.commitments
             .filter((row) => BigInt(row.args.toSeq) >= BigInt(fromSeq))
             .map((row) => (
-              <li key={row.txHash}>
+              <li key={row.txHash ?? row.blockHash}>
                 <strong>
                   通番 {row.args.fromSeq}〜{row.args.toSeq}
                 </strong>
@@ -322,8 +323,10 @@ function Fifo({ demo }: { demo: boolean }) {
                   </code>
                 </p>
                 <p>
-                  取引{" "}
-                  <code title={row.txHash}>{shortAddress(row.txHash)}</code>
+                  {row.txHash ? "取引" : "ブロック"}{" "}
+                  <code title={row.txHash ?? row.blockHash}>
+                    {shortAddress(row.txHash ?? row.blockHash)}
+                  </code>
                 </p>
               </li>
             ))}

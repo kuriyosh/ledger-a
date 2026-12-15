@@ -2,10 +2,16 @@ import { ledgerForwarderAbi } from "@ledgera/abis";
 import { ServiceError } from "@ledgera/shared/errors";
 import {
   type Address,
+  BaseError,
+  createPublicClient,
   decodeFunctionData,
+  encodeFunctionData,
   type Hex,
+  http,
   keccak256,
+  type LocalAccount,
   parseTransaction,
+  RpcRequestError,
   type TransactionSerialized,
 } from "viem";
 import { z } from "zod";
@@ -119,6 +125,105 @@ function matches(
     if (error instanceof ServiceError) throw error;
     return false;
   }
+}
+
+export function sequencerRelay(
+  url: string,
+  chainId: number,
+  forwarder: Address,
+  relayer: LocalAccount,
+): ReturnType<typeof transferGateway> {
+  const client = createPublicClient({
+    transport: http(url, { retryCount: 0 }),
+    cacheTime: 0,
+  });
+  const { head, find } = transferGateway(url, "", forwarder);
+  let tail = Promise.resolve();
+  async function send(
+    payload: ForwardCommands,
+    submitOnRevert: boolean,
+  ): Promise<RelayResult> {
+    const requests = (Array.isArray(payload) ? payload : [payload]).map(
+      (p) => ({ ...p, gas: BigInt(p.gas), value: BigInt(p.value) }),
+    );
+    const data = Array.isArray(payload)
+      ? encodeFunctionData({
+          abi: ledgerForwarderAbi,
+          functionName: "executeAll",
+          args: [requests],
+        })
+      : encodeFunctionData({
+          abi: ledgerForwarderAbi,
+          functionName: "execute",
+          args: [requests[0]],
+        });
+    const requested = requests.reduce((sum, p) => sum + p.gas, 0n);
+    const gas =
+      (64n * requested + 62n) / 63n +
+      21000n +
+      100000n * BigInt(requests.length) +
+      40n * BigInt((data.length - 2) / 2);
+    if (gas > 60000000n)
+      return { status: "rejected", code: "GAS_LIMIT_TOO_HIGH" };
+    let simulationError: string | undefined;
+    try {
+      await client.call({ account: relayer.address, to: forwarder, gas, data });
+    } catch (error) {
+      const cause =
+        error instanceof BaseError
+          ? error.walk((e) => e instanceof RpcRequestError)
+          : undefined;
+      if (!(cause instanceof RpcRequestError) || cause.code !== 3) throw error;
+      if (!submitOnRevert) return { status: "rejected", code: "REVERTED" };
+      simulationError = "REVERTED";
+    }
+    const nonce = await client.getTransactionCount({
+      address: relayer.address,
+      blockTag: "pending",
+    });
+    const raw = await relayer.signTransaction({
+      type: "eip1559",
+      to: forwarder,
+      data,
+      gas,
+      nonce,
+      chainId,
+      maxPriorityFeePerGas: 1n,
+      maxFeePerGas: 100_000_000_000n,
+    });
+    const response = await fetch(new URL("/rpc", url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: AbortSignal.timeout(18000),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ledgera_sendRawTransaction",
+        params: [raw],
+      }),
+    });
+    const reply = z
+      .object({ result: z.object({ receipt }) })
+      .safeParse(await response.json());
+    if (!reply.success || reply.data.result.receipt.txHash !== keccak256(raw))
+      return { status: "unavailable" };
+    return {
+      status: "accepted",
+      ...reply.data.result.receipt,
+      simulationError,
+    };
+  }
+  return {
+    head,
+    find,
+    forward(payload, submitOnRevert) {
+      const result = tail
+        .then(() => send(payload, submitOnRevert))
+        .catch(() => ({ status: "unavailable" }) as const);
+      tail = result.then(() => {});
+      return result;
+    },
+  };
 }
 
 export function transferGateway(
@@ -237,7 +342,7 @@ export function transferGateway(
           cursor = entry.seq + 1n;
           if (entry.seq > through) return best;
           if (
-            entry.source !== "relay" ||
+            !["relay", "sequencer"].includes(entry.source) ||
             !matches(entry.rawTx, entry.txHash, forwarder, payload)
           )
             continue;

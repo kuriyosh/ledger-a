@@ -1,0 +1,222 @@
+name: ledgera-raft
+
+x-peer: &peer
+  image: gcr.io/etcd-development/etcd:v3.6.15
+  entrypoint: [/usr/local/bin/etcd]
+  restart: unless-stopped
+  networks: [consensus]
+
+x-etcd: &etcd
+  ETCD_INITIAL_CLUSTER: etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+  ETCD_INITIAL_CLUSTER_TOKEN: ledgera-raft
+  ETCD_DATA_DIR: /data
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_AUTO_COMPACTION_MODE: periodic
+  ETCD_AUTO_COMPACTION_RETENTION: 1h
+
+x-node: &node
+  build:
+    context: .
+    dockerfile: chain/execution/Dockerfile
+  restart: unless-stopped
+  init: true
+  networks: [consensus, rpc]
+  depends_on: [etcd1, etcd2, etcd3]
+  secrets: [receipt]
+  configs: [genesis]
+
+x-build-args: &args
+  NODE_IMAGE: ${NODE_IMAGE:?Run via mise}
+  PNPM_VERSION: ${PNPM_VERSION:?Run via mise}
+
+x-service: &service
+  profiles: [apps]
+  networks: [default]
+  restart: on-failure
+  depends_on:
+    postgres: { condition: service_healthy }
+  volumes:
+    - ${RAFT_DIR:-./chain/runtime/raft}/deployments.json:/deployments.json:ro
+
+x-common: &common
+  DATABASE_URL: postgres://ledgera:${POSTGRES_PASSWORD:?Run raft-init}@postgres:5432/ledgera
+  DEPLOYMENTS_FILE: /deployments.json
+  L2_RPC_URL: http://rpc:8545
+  GATEWAY_URL: http://rpc:8545
+
+x-vasp: &vasp
+  <<: *service
+  build:
+    context: .
+    dockerfile: services/Dockerfile
+    args: { <<: *args, SERVICE: vasp }
+
+services:
+  etcd1:
+    <<: *peer
+    volumes: [raft1:/data]
+    environment:
+      <<: *etcd
+      ETCD_NAME: etcd1
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+  etcd2:
+    <<: *peer
+    volumes: [raft2:/data]
+    environment:
+      <<: *etcd
+      ETCD_NAME: etcd2
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+  etcd3:
+    <<: *peer
+    volumes: [raft3:/data]
+    environment:
+      <<: *etcd
+      ETCD_NAME: etcd3
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+  node1:
+    <<: *node
+    environment: { ETCD_URL: "http://etcd1:2379" }
+    volumes: [db1:/data]
+  node2:
+    <<: *node
+    environment: { ETCD_URL: "http://etcd2:2379" }
+    volumes: [db2:/data]
+  node3:
+    <<: *node
+    environment: { ETCD_URL: "http://etcd3:2379" }
+    volumes: [db3:/data]
+  rpc:
+    image: haproxy:3.2-alpine
+    depends_on: [node1, node2, node3]
+    networks: [rpc, default]
+    restart: unless-stopped
+    ports: [127.0.0.1:18545:8545]
+    volumes:
+      [./chain/compose/raft-haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+  postgres:
+    profiles: [apps]
+    image: ${POSTGRES_IMAGE:?Run via mise}
+    environment:
+      POSTGRES_USER: ledgera
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ledgera
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, ledgera]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  vasp-a:
+    <<: *vasp
+    environment:
+      <<: *common
+      VASP_ID: 1
+      VASP_NAME: VASP A
+      CUSTOMER_ID_PREFIX: A
+      VASP_ADMIN_PRIVATE_KEY: ${VASP_A_ADMIN_PRIVATE_KEY}
+      VASP_SIGNER_PRIVATE_KEY: ${VASP_A_SIGNER_PRIVATE_KEY}
+      RELAYER_PRIVATE_KEY: ${RELAYER_A_PRIVATE_KEY}
+      VASP_KEY_ENCRYPTION_KEY: ${VASP_A_KEY_ENCRYPTION_KEY}
+      ADMIN_TOKEN: ${VASP_A_ADMIN_TOKEN}
+      AUDITOR_API_KEY: ${VASP_A_AUDITOR_KEY}
+      CONSORTIUM_URL: http://consortium:8630
+  vasp-b:
+    <<: *vasp
+    environment:
+      <<: *common
+      VASP_ID: 2
+      VASP_NAME: VASP B
+      CUSTOMER_ID_PREFIX: B
+      VASP_ADMIN_PRIVATE_KEY: ${VASP_B_ADMIN_PRIVATE_KEY}
+      VASP_SIGNER_PRIVATE_KEY: ${VASP_B_SIGNER_PRIVATE_KEY}
+      RELAYER_PRIVATE_KEY: ${RELAYER_B_PRIVATE_KEY}
+      VASP_KEY_ENCRYPTION_KEY: ${VASP_B_KEY_ENCRYPTION_KEY}
+      ADMIN_TOKEN: ${VASP_B_ADMIN_TOKEN}
+      AUDITOR_API_KEY: ${VASP_B_AUDITOR_KEY}
+      CONSORTIUM_URL: http://consortium:8630
+  consortium:
+    <<: *service
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { <<: *args, SERVICE: consortium }
+    environment:
+      <<: *common
+      CONSORTIUM_MEMBER_KEYS: '["${CONSORTIUM_1_PRIVATE_KEY}","${CONSORTIUM_2_PRIVATE_KEY}","${CONSORTIUM_3_PRIVATE_KEY}"]'
+      ADMIN_TOKEN: ${CONSORTIUM_ADMIN_TOKEN}
+  indexer:
+    <<: *service
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { <<: *args, SERVICE: indexer }
+    environment: *common
+  auditor:
+    <<: *service
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args: { <<: *args, SERVICE: auditor }
+    environment:
+      <<: *common
+      AUDIT_RPC_URL: http://rpc:8545
+      INDEXER_URL: http://indexer:8640
+      AUDITOR_ADMIN_TOKEN: ${AUDITOR_ADMIN_TOKEN}
+      VASP_A_URL: http://vasp-a:8621
+      VASP_B_URL: http://vasp-b:8622
+      VASP_A_AUDITOR_KEY: ${VASP_A_AUDITOR_KEY}
+      VASP_B_AUDITOR_KEY: ${VASP_B_AUDITOR_KEY}
+  web:
+    profiles: [apps]
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: *args
+    ports: [127.0.0.1:13000:3000]
+    environment:
+      LEDGERA_APP_MODE: raft
+      DEMO_MODE: "false"
+      VASP_A_URL: http://vasp-a:8621
+      VASP_B_URL: http://vasp-b:8622
+      VASP_A_ADMIN_TOKEN: ${VASP_A_ADMIN_TOKEN}
+      VASP_B_ADMIN_TOKEN: ${VASP_B_ADMIN_TOKEN}
+      CONSORTIUM_URL: http://consortium:8630
+      CONSORTIUM_ADMIN_TOKEN: ${CONSORTIUM_ADMIN_TOKEN}
+      INDEXER_URL: http://indexer:8640
+      AUDITOR_URL: http://auditor:8650
+      AUDITOR_ADMIN_TOKEN: ${AUDITOR_ADMIN_TOKEN}
+      GATEWAY_URL: http://rpc:8545
+
+networks:
+  consensus:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${RAFT_CONSENSUS_SUBNET:-10.239.41.0/24}
+  rpc:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${RAFT_RPC_SUBNET:-10.239.42.0/24}
+  default:
+    ipam:
+      config:
+        - subnet: ${RAFT_APP_SUBNET:-10.239.43.0/24}
+volumes:
+  raft1:
+  raft2:
+  raft3:
+  db1:
+  db2:
+  db3:
+  pg:
+secrets:
+  receipt:
+    file: ${RAFT_DIR:-./chain/runtime/raft}/receipt.key
+configs:
+  genesis:
+    file: ${RAFT_DIR:-./chain/runtime/raft}/genesis.json

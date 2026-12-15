@@ -27,6 +27,7 @@ import {
 } from "./db/schema.ts";
 import type { IndexerDatabase } from "./db/store.ts";
 import type { decoder } from "./decode.ts";
+import type { indexerRpc } from "./rpc.ts";
 
 export const bytes = (value: Hex) => Buffer.from(value.slice(2), "hex");
 
@@ -169,6 +170,7 @@ function knownEvent(
 export function chainQuery(
   db: IndexerDatabase,
   decode: ReturnType<typeof decoder>,
+  headerCommitments?: ReturnType<typeof indexerRpc>["headerCommitments"],
 ) {
   function snapshot<T>(
     act: (reader: Reader, state: ChainStatus) => Promise<T>,
@@ -426,6 +428,13 @@ export function chainQuery(
       return { safeTxHash: hash, events: rows.map(knownEvent) };
     },
     async receiptCommitments(limit: number) {
+      if (headerCommitments)
+        return {
+          commitments: await headerCommitments(
+            (await readStatus(db)).indexedBlock,
+            limit,
+          ),
+        };
       const rows = await db
         .select()
         .from(receiptCommitments)

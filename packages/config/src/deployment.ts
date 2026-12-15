@@ -38,6 +38,14 @@ export const deploymentSchema = z
     }),
     z.object({
       ...deploymentFields,
+      environment: z.literal("raft"),
+      chainId: devnetChainIdSchema,
+      receiptSigner: address,
+      auditStartBlock: z.literal(1),
+      l1: z.never().optional(),
+    }),
+    z.object({
+      ...deploymentFields,
       environment: z.literal("devnet"),
       chainId: devnetChainIdSchema,
       l1: z.object({
@@ -47,10 +55,15 @@ export const deploymentSchema = z
       }),
     }),
   ])
-  .refine((value) => value.auditStartBlock > value.enforcementBlock, {
-    message: "The audit start block must follow the enforcement block",
-    path: ["auditStartBlock"],
-  });
+  .refine(
+    (value) =>
+      value.environment === "raft" ||
+      value.auditStartBlock > value.enforcementBlock,
+    {
+      message: "The audit start block must follow the enforcement block",
+      path: ["auditStartBlock"],
+    },
+  );
 
 export type Deployment = z.infer<typeof deploymentSchema>;
 

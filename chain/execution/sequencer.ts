@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
@@ -10,6 +12,7 @@ import {
   parseTransaction,
   recoverAddress,
   recoverTransactionAddress,
+  serializeTransaction,
 } from "viem";
 import {
   hashReceiptDigest,
@@ -20,7 +23,7 @@ import {
 import { Journal } from "./raft.ts";
 
 export type Submission = { raw: Hex; receivedAtMs: number };
-type Admission = Submission & {
+export type Admission = Submission & {
   seq: number;
   txHash: Hex;
   sender: Address;
@@ -28,7 +31,14 @@ type Admission = Submission & {
   entryHash: Hex;
   signature: Hex;
 };
-type Block = {
+export type Result = {
+  gasUsed: number;
+  cumulativeGasUsed: number;
+  contractAddress: Address | null;
+  logsBloom: Hex;
+  logs: { address: Address; topics: Hex[]; data: Hex }[];
+};
+export type Block = {
   hash: Hex;
   header: {
     parentHash: Hex;
@@ -36,28 +46,57 @@ type Block = {
     number: Hex;
     timestamp: Hex;
     gasUsed: Hex;
+    stateRoot: Hex;
   };
   transactions: Hex[];
   success: boolean[];
+  results: Result[];
+  excluded: { hash: Hex; reason: string }[];
 };
-type Record = { admissions: Admission[] } | { block: Block };
+export type Decision = {
+  hash: Hex;
+  digest: string;
+  timestamp: number;
+  through: number;
+};
+export type RecordEntry = { admissions: Admission[] } | Decision;
+export type Options = {
+  chainId?: number;
+  gasLimit?: number;
+  dataDir?: string;
+  writer?: string;
+  registry?: Address;
+};
+export type Account = {
+  nonce: number;
+  balance: Hex;
+  code: Hex;
+  eligible: boolean;
+};
+export type Simulation = { success: boolean; data: Hex; gas: number };
+export type Outcome = Admission | { error: string };
 
-async function execution(relayers: Address[]) {
-  const binary = fileURLToPath(
-    new URL("./target/debug/ledgera-execution", import.meta.url),
-  );
+async function execution(relayers: Address[], options: Options) {
+  const binary =
+    process.env.LEDGERA_EXECUTION_BIN ??
+    fileURLToPath(new URL("./target/debug/ledgera-execution", import.meta.url));
   const child = spawn(binary, relayers, {
     stdio: ["pipe", "pipe", "inherit"],
+    env: {
+      EXEC_CHAIN_ID: options.chainId?.toString(),
+      EXEC_GAS_LIMIT: options.gasLimit?.toString(),
+      EXEC_DATA_DIR: options.dataDir,
+    },
   });
   const lines = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
   ]();
-  await new Promise<void>((resolve, reject) => {
-    child.once("spawn", resolve);
-    child.once("error", reject);
-  });
+  await once(child, "spawn");
+  child.stdin.on("error", () => child.kill());
   return {
     async request<T>(message: object): Promise<T> {
+      if (!child.stdin.writable || child.killed)
+        throw new Error("Execution stopped");
       child.stdin.write(`${JSON.stringify(message)}\n`);
       const reply = await lines.next();
       if (reply.done) throw new Error("Reth execution process exited");
@@ -67,128 +106,396 @@ async function execution(relayers: Address[]) {
   };
 }
 
-export async function openSequencer(
-  endpoint: string,
-  relayers: Address[],
-  signer: LocalAccount,
-) {
-  const journal = new Journal<Record>(endpoint);
-  const engine = await execution(relayers);
-  let nonces = new Map(relayers.map((address) => [address, 0]));
-  const domain = { chainId: 31337, verifyingContract: signer.address };
-  let head = receiptGenesisHash(domain);
-  let seq = 0;
-  let receivedAtMs = 0;
-  let finalized: Block | undefined;
-  const pending: Admission[] = [];
+export class InvalidRequest extends Error {}
 
-  async function admit(inputs: Submission[], replay?: Admission[]) {
-    assert(inputs.length > 0);
-    const admissions: Admission[] = [];
-    const next = new Map(nonces);
-    let prevHash = head;
-    let time = receivedAtMs;
-    for (const [index, input] of inputs.entries()) {
-      const raw = input.raw;
-      const tx = parseTransaction(raw);
-      assert(tx.type === "eip1559" && tx.chainId === domain.chainId);
-      const sender = await recoverTransactionAddress({
+export async function openSequencer(
+  endpoint: string | AsyncIterable<RecordEntry>,
+  relayers: Address[],
+  signer: LocalAccount | Address,
+  options: Options = {},
+) {
+  const journal =
+    typeof endpoint === "string"
+      ? new Journal<RecordEntry>(endpoint, options.writer)
+      : undefined;
+  function writer() {
+    assert(journal, "Read-only reconstruction");
+    return journal;
+  }
+  const engine = await execution(relayers, options);
+  const chainId = options.chainId ?? 31337;
+  const gasLimit = options.gasLimit ?? 60_000_000;
+  const domain = {
+    chainId,
+    verifyingContract: typeof signer === "string" ? signer : signer.address,
+  };
+  const decisions: Decision[] = [];
+  const genesisHash = receiptGenesisHash(domain);
+  const entries: Admission[] = [];
+  const lookup = new Map<Hex, Admission>();
+  const blocks: Block[] = [];
+  const byHash = new Map<Hex, Block>();
+  const positions = new Map<Hex, { height: number; index: number }>();
+  const exclusions = new Map<Hex, string>();
+  const ranges = new Map<number, { from: number; to: number }>();
+  const nonces = new Map<Address, number>();
+  const reserved = new Map<Address, bigint>();
+  const confirmed = new Map<Address, number>();
+  const lastAdmission = new Map<Address, number>();
+  let through = 0;
+  let restored = 0;
+  let checkpoint: Hex;
+  const head = () => entries.at(-1)?.entryHash ?? genesisHash;
+  const finalized = () => blocks.at(-1);
+  const pending = () => entries.length - through;
+  const read = async <T>(query: object): Promise<T> => {
+    const result = await engine.request<T & { error?: string }>({
+      method: "read",
+      ...query,
+    });
+    if (result.error) throw new InvalidRequest(result.error);
+    return result;
+  };
+  const account = (address: Address, number?: number, raw?: Hex) =>
+    read<Account>({
+      kind: "account",
+      raw,
+      address,
+      number,
+      registry: options.registry,
+    });
+
+  async function validate(
+    input: Submission,
+    expected: Map<Address, number>,
+    funds: Map<Address, bigint>,
+    replay?: Admission,
+  ) {
+    const raw = input.raw;
+    if (!/^0x02(?:[\da-f]{2})+$/i.test(raw) || raw.length > 250_000)
+      throw new InvalidRequest("INVALID_TX");
+    const txHash = keccak256(raw);
+    if (lookup.has(txHash)) throw new InvalidRequest("DUPLICATE_TX");
+    let tx: ReturnType<typeof parseTransaction>;
+    let sender: Address;
+    try {
+      tx = parseTransaction(raw);
+      if (
+        tx.type !== "eip1559" ||
+        !tx.r ||
+        !tx.s ||
+        tx.yParity === undefined ||
+        BigInt(tx.s) >
+          0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n ||
+        serializeTransaction(tx, { r: tx.r, s: tx.s, yParity: tx.yParity }) !==
+          raw.toLowerCase()
+      )
+        throw new Error();
+      sender = await recoverTransactionAddress({
         serializedTransaction: raw as `0x02${string}`,
       });
-      const nonce = next.get(sender);
-      assert(nonce !== undefined, "Unregistered relayer");
-      assert.equal(tx.nonce, nonce, "Unexpected relayer nonce");
-      next.set(sender, nonce + 1);
+    } catch {
+      throw new InvalidRequest("INVALID_TX");
+    }
+    if (tx.chainId !== chainId) throw new InvalidRequest("WRONG_CHAIN_ID");
+    if (
+      tx.gas === undefined ||
+      tx.gas < 21000n ||
+      !Number.isSafeInteger(tx.nonce) ||
+      tx.nonce === undefined
+    )
+      throw new InvalidRequest("INVALID_TX");
+    if (tx.gas > BigInt(gasLimit))
+      throw new InvalidRequest("GAS_LIMIT_TOO_HIGH");
+    if (
+      (tx.maxFeePerGas ?? 0n) >= 1n << 128n ||
+      (tx.maxPriorityFeePerGas ?? 0n) > (tx.maxFeePerGas ?? 0n)
+    )
+      throw new InvalidRequest("MAX_FEE_TOO_LOW");
+    const nonce = expected.get(sender) ?? 0;
+    if (journal && tx.nonce !== nonce)
+      throw new InvalidRequest(
+        tx.nonce < nonce ? "NONCE_TOO_LOW" : "NONCE_GAP",
+      );
+    if (!relayers.includes(sender))
+      throw new InvalidRequest("SENDER_NOT_ALLOWED");
+    const total =
+      (funds.get(sender) ?? 0n) +
+      tx.gas * (tx.maxFeePerGas ?? 0n) +
+      (tx.value ?? 0n);
+    if (!replay) {
+      const state = await account(sender, undefined, raw).catch((error) => {
+        if (error instanceof InvalidRequest)
+          throw new InvalidRequest("INVALID_TX");
+        throw error;
+      });
+      if (!state.eligible) throw new InvalidRequest("SENDER_NOT_ALLOWED");
+      if (BigInt(state.balance) < total)
+        throw new InvalidRequest("INSUFFICIENT_FUNDS");
+    }
+    funds.set(sender, total);
+    expected.set(sender, nonce + 1);
+    return { sender, txHash };
+  }
+
+  function cost(entry: Admission) {
+    const tx = parseTransaction(entry.raw);
+    return (tx.gas ?? 0n) * (tx.maxFeePerGas ?? 0n) + (tx.value ?? 0n);
+  }
+  async function admit(inputs: Submission[], replay?: Admission[]) {
+    const admissions: Admission[] = [];
+    const outcomes: Outcome[] = [];
+    const next = new Map(nonces);
+    const funds = new Map(reserved);
+    let prevHash = head();
+    let time = entries.at(-1)?.receivedAtMs ?? 0;
+    for (const [index, input] of inputs.entries()) {
+      let tx: Awaited<ReturnType<typeof validate>>;
+      try {
+        tx = await validate(input, next, funds, replay?.[index]);
+      } catch (error) {
+        if (replay || !(error instanceof InvalidRequest)) throw error;
+        outcomes.push({ error: error.message });
+        continue;
+      }
       time = Math.max(time, input.receivedAtMs);
+      const seq = entries.length + admissions.length + 1;
       const receipt = {
-        seq: BigInt(seq + index + 1),
-        txHash: keccak256(raw),
-        sender,
+        ...tx,
+        seq: BigInt(seq),
         receivedAtMs: BigInt(time),
         prevHash,
       };
       const signature = replay
         ? replay[index].signature
-        : await signReceipt(signer, domain, receipt);
-      if (replay) {
-        const address = await recoverAddress({
-          hash: hashReceiptDigest(domain, receipt),
-          signature,
-        });
-        assert.equal(address, signer.address, "Invalid receipt signature");
-      }
+        : typeof signer !== "string"
+          ? await signReceipt(signer, domain, receipt)
+          : undefined;
+      assert(signature, "Missing receipt signature");
+      if (replay)
+        assert.equal(
+          await recoverAddress({
+            hash: hashReceiptDigest(domain, receipt),
+            signature,
+          }),
+          domain.verifyingContract,
+          "Invalid receipt signature",
+        );
       const entryHash = hashReceiptEntry(receipt);
-      admissions.push({
-        ...receipt,
-        raw,
-        seq: Number(receipt.seq),
+      const entry = {
+        ...tx,
+        seq,
         receivedAtMs: time,
+        prevHash,
+        raw: input.raw,
         entryHash,
         signature,
-      });
+      };
+      admissions.push(entry);
+      outcomes.push(entry);
       prevHash = entryHash;
     }
     if (replay) assert.deepEqual(admissions, replay);
-    else await journal.append({ admissions });
-    nonces = next;
-    pending.push(...admissions);
-    seq += admissions.length;
-    head = prevHash;
-    receivedAtMs = time;
-    return admissions;
+    else if (admissions.length) await writer().append({ admissions });
+    for (const entry of admissions) {
+      entries.push(entry);
+      lookup.set(entry.txHash, entry);
+      lastAdmission.set(entry.sender, entry.seq);
+      nonces.set(entry.sender, next.get(entry.sender) as number);
+      reserved.set(entry.sender, funds.get(entry.sender) ?? 0n);
+    }
+    return outcomes;
   }
 
-  async function seal(timestamp: number, replay?: Block) {
-    assert(pending.length > 0);
-    const block = await engine.request<Block>({
-      method: "propose",
-      timestamp,
-      head,
-      transactions: pending.map(({ raw }) => raw),
-    });
-    assert.equal(block.header.extraData, head);
+  async function seal(timestamp: number, replay?: Decision) {
+    const batch: Admission[] = [];
+    let gas = 0;
+    for (let i = through; i < entries.length && batch.length < 200; i++) {
+      const entry = entries[i];
+      const next = gas + Number(parseTransaction(entry.raw).gas);
+      if (next > gasLimit) break;
+      batch.push(entry);
+      gas = next;
+    }
+    const end = through + batch.length;
+    const last = batch.at(-1)?.entryHash ?? head();
+    const fromArchive = blocks.length <= restored;
+    const block =
+      fromArchive && replay
+        ? await engine.request<Block>({
+            method: "block",
+            number: blocks.length,
+          })
+        : await engine.request<Block>({
+            method: "propose",
+            timestamp,
+            head: last,
+            registry: options.registry,
+            transactions: batch.map(({ raw }) => raw),
+          });
+    assert.equal(block.header.extraData, last);
+    assert.equal(Number(block.header.number), blocks.length);
+    assert.equal(block.header.parentHash, finalized()?.hash);
+    const skipped = new Set(block.excluded.map(({ hash }) => hash));
     assert.deepEqual(
       block.transactions,
-      pending.map(({ txHash }) => txHash),
+      batch.map((e) => e.txHash).filter((hash) => !skipped.has(hash)),
     );
-    assert.equal(block.success.length, pending.length);
-    if (finalized) assert.equal(block.header.parentHash, finalized.hash);
-    if (replay) assert.deepEqual(block, replay, "Reth replay mismatch");
-    else await journal.append({ block });
-    assert.equal(
-      await engine.request({ method: "commit", hash: block.hash }),
-      block.hash,
-    );
-    finalized = block;
-    pending.length = 0;
+    assert.equal(block.transactions.length + skipped.size, batch.length);
+    assert.equal(block.success.length, block.transactions.length);
+    assert.equal(block.results.length, block.transactions.length);
+    const decision = {
+      hash: block.hash,
+      digest: createHash("sha256").update(JSON.stringify(block)).digest("hex"),
+      timestamp,
+      through: end,
+    };
+    if (replay) assert.deepEqual(decision, replay, "Reth replay mismatch");
+    else await writer().append(decision);
+    if (!fromArchive)
+      assert.equal(
+        await engine.request({ method: "commit", hash: block.hash }),
+        block.hash,
+      );
+    if (blocks.length === restored)
+      assert.equal(block.hash, checkpoint, "MDBX checkpoint mismatch");
+    if (batch.length) ranges.set(blocks.length, { from: through + 1, to: end });
+    for (const entry of batch)
+      reserved.set(
+        entry.sender,
+        (reserved.get(entry.sender) ?? 0n) - cost(entry),
+      );
+    for (const [index, hash] of block.transactions.entries()) {
+      positions.set(hash, { height: blocks.length, index });
+      const entry = lookup.get(hash);
+      assert(entry);
+      confirmed.set(
+        entry.sender,
+        Number(parseTransaction(entry.raw).nonce) + 1,
+      );
+    }
+    for (const { hash, reason } of block.excluded) {
+      const entry = lookup.get(hash);
+      assert(entry);
+      exclusions.set(hash, reason);
+    }
+    for (const entry of batch) {
+      if (lastAdmission.get(entry.sender) === entry.seq)
+        nonces.set(entry.sender, confirmed.get(entry.sender) ?? 0);
+    }
+    decisions.push(decision);
+    through = end;
+    blocks.push(block);
+    byHash.set(block.hash, block);
     return block;
   }
 
-  try {
-    for await (const record of journal.replay()) {
+  async function sync(local = false) {
+    for await (const record of typeof endpoint === "string"
+      ? writer().replay(local)
+      : endpoint) {
       if ("admissions" in record)
         await admit(record.admissions, record.admissions);
-      else await seal(Number(record.block.header.timestamp), record.block);
+      else await seal(record.timestamp, record);
     }
+    assert(blocks.length > restored, "Raft log behind local checkpoint");
+  }
+  try {
+    const info = await engine.request<{
+      genesis: Block;
+      height: number;
+      hash: Hex;
+    }>({ method: "info" });
+    restored = info.height;
+    checkpoint = info.hash;
+    const genesis = {
+      ...info.genesis,
+      transactions: [],
+      success: [],
+      excluded: [],
+      results: [],
+    };
+    blocks.push(genesis);
+    byHash.set(genesis.hash, genesis);
+    await journal?.bind(
+      JSON.stringify([
+        genesis.hash,
+        genesisHash,
+        options.registry ?? null,
+        "v1",
+      ]),
+    );
+    await sync();
   } catch (error) {
     engine.close();
     throw error;
   }
 
-  // A failed write may have reached the quorum. Do not reuse its slot or speculative state.
+  // After an uncertain commit only replay can distinguish a lost reply from a lost write.
   let tail = Promise.resolve();
+  let stopped = false;
+  const close = () => {
+    stopped = true;
+    engine.close();
+  };
   function ordered<T>(operation: () => Promise<T>) {
-    const result = tail.then(operation);
-    tail = result.then(() => {});
-    tail.catch(() => engine.close());
+    const result = tail.then(async () => {
+      assert(!stopped, "Sequencer stopped");
+      return operation();
+    });
+    tail = result.then(
+      () => {},
+      (error) => {
+        if (!stopped && !(error instanceof InvalidRequest)) {
+          console.error("Execution halted:", error);
+          close();
+        }
+      },
+    );
     return result;
   }
   return {
-    admit: (batch: Submission[]) => ordered(() => admit(batch)),
+    chainId,
+    gasLimit,
+    entries,
+    lookup,
+    blocks,
+    byHash,
+    positions,
+    exclusions,
+    ranges,
+    nonces,
+    head,
+    pending,
+    finalized,
+    close,
+    publication(height: number) {
+      const decision = decisions[height - 1];
+      if (!decision) return null;
+      return {
+        decision,
+        header: blocks[height].header,
+        admissions: entries.slice(
+          decisions[height - 2]?.through ?? 0,
+          decision.through,
+        ),
+      };
+    },
+    stopped: () => stopped,
+    elect: () => writer().elect(),
+    sync: (local = false) => ordered(() => sync(local)),
+    batch: (inputs: Submission[]) => ordered(() => admit(inputs)),
+    admit: async (inputs: Submission[]) =>
+      (await ordered(() => admit(inputs))).map((item) => {
+        if ("error" in item) throw new InvalidRequest(item.error);
+        return item;
+      }),
     seal: (timestamp: number) => ordered(() => seal(timestamp)),
-    call: (to: Address, data: Hex) =>
-      ordered(() => engine.request<Hex>({ method: "call", to, data })),
-    finalized: () => finalized,
-    close: engine.close,
+    account: (address: Address, number?: number) =>
+      ordered(() => account(address, number)),
+    read: <T>(query: object) => ordered(() => read<T>(query)),
+    call: async (to: Address, data: Hex) =>
+      (await ordered(() => read<Simulation>({ kind: "call", to, data }))).data,
   };
 }
+export type Sequencer = Awaited<ReturnType<typeof openSequencer>>;

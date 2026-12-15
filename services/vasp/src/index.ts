@@ -18,7 +18,7 @@ import { quoteService } from "./quotes.ts";
 import { swapChain } from "./swap-chain.ts";
 import { swapService } from "./swaps.ts";
 import { transferChain } from "./transfer-chain.ts";
-import { transferGateway } from "./transfer-gateway.ts";
+import { sequencerRelay, transferGateway } from "./transfer-gateway.ts";
 import { transferService } from "./transfers.ts";
 import { travelRuleService } from "./travel-rules.ts";
 import { createWalletVault } from "./wallet-vault.ts";
@@ -47,7 +47,9 @@ await store.verifyWalletKey();
 const customers = customerService(
   store,
   chain,
-  registryGateway(env.GATEWAY_URL),
+  registryGateway(
+    deployments.environment === "raft" ? env.L2_RPC_URL : env.GATEWAY_URL,
+  ),
   env.KYC_VALIDITY_DAYS,
 );
 const transferReader = transferChain(chain.client, deployments);
@@ -64,11 +66,21 @@ const travelRule = travelRuleService(
 );
 const transferStore = new TransferStore(database.db, vault);
 const swapStore = new SwapStore(database.db);
-const gateway = transferGateway(
-  env.GATEWAY_URL,
-  env.GATEWAY_API_KEY,
-  deployments.contracts.ledgerForwarder,
-);
+function relay() {
+  const forwarder = deployments.contracts.ledgerForwarder;
+  if (deployments.environment === "raft") {
+    if (!env.RELAYER_PRIVATE_KEY) throw new Error("Missing VASP relayer key");
+    return sequencerRelay(
+      env.L2_RPC_URL,
+      deployments.chainId,
+      forwarder,
+      privateKeyToAccount(env.RELAYER_PRIVATE_KEY),
+    );
+  }
+  if (!env.GATEWAY_API_KEY) throw new Error("Missing Gateway API key");
+  return transferGateway(env.GATEWAY_URL, env.GATEWAY_API_KEY, forwarder);
+}
+const gateway = relay();
 const maker =
   env.MARKET_MAKER_ENABLED && env.TREASURY_PRIVATE_KEY
     ? {

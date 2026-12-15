@@ -5,10 +5,11 @@ import {
   devnetChainIdSchema,
 } from "./env.ts";
 
-export type ChainMode = "anvil" | "devnet" | "devnet-ha";
+export type ChainMode = "anvil" | "devnet" | "devnet-ha" | "raft";
 
 const chainNames: Record<ChainMode, string> = {
   anvil: "ledgerA Anvil",
+  raft: "ledgerA Raft",
   devnet: "ledgerA DevNet",
   "devnet-ha": "ledgerA DevNet HA",
 };

@@ -1,5 +1,9 @@
 **
 !package.json
+!chain/execution/Cargo.toml
+!chain/execution/Cargo.lock
+!chain/execution/src/*.rs
+!chain/execution/*.ts
 !pnpm-workspace.yaml
 !pnpm-lock.yaml
 !services/rpc-proxy/package.json
