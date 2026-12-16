@@ -9,8 +9,21 @@ contract LedgerForwarder is ERC2771Forwarder {
 
     error SignerNotAllowed(address signer);
 
-    constructor(address registry_) ERC2771Forwarder("ledgerA Forwarder") {
+    error UnauthorizedGateway();
+    error UnsupportedBatch();
+    address public immutable gateway;
+
+    constructor(address registry_, address gateway_) ERC2771Forwarder("ledgerA Forwarder") {
         registry = IKycRegistry(registry_);
+        gateway = gateway_;
+    }
+
+    function _requireGateway() internal view virtual {
+        if (msg.sender != gateway) revert UnauthorizedGateway();
+    }
+
+    function executeBatch(ForwardRequestData[] calldata, address payable) public payable override {
+        revert UnsupportedBatch();
     }
 
     function verify(ForwardRequestData calldata request) public view override returns (bool) {
@@ -18,11 +31,13 @@ contract LedgerForwarder is ERC2771Forwarder {
     }
 
     function execute(ForwardRequestData calldata request) public payable override {
+        _requireGateway();
         if (msg.value != 0) revert ERC2771ForwarderMismatchedValue(0, msg.value);
         if (!_execute(request, true)) _revertWithReturnData();
     }
 
     function executeAll(ForwardRequestData[] calldata requests) external payable {
+        _requireGateway();
         if (msg.value != 0) revert ERC2771ForwarderMismatchedValue(0, msg.value);
         for (uint256 i; i < requests.length; ++i) {
             if (!_execute(requests[i], true)) _revertWithReturnData();

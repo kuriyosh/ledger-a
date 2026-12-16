@@ -30,6 +30,12 @@ const labels: Record<string, string> = {
 };
 
 const reasons: Record<string, string> = {
+  INSUFFICIENT_BALANCE: "残高が不足しています。",
+  INSUFFICIENT_AVAILABLE_BALANCE: "利用可能な残高が不足しています。",
+  ACCOUNT_FROZEN: "口座が凍結されています。",
+  ACCOUNT_NOT_ELIGIBLE: "口座が有効ではありません。",
+  EXCLUDED: "取引は実行前に除外されました。",
+  EXECUTION_REVERTED: "事前実行で取引が拒否されました。",
   SignerNotAllowed: "あなたのアドレスは現在取引できません。",
   AccountNotEligible: "相手、またはあなたのアドレスは取引できません。",
   TravelRuleRequired: "相手の事業者の確認が必要な送金です。",

@@ -16,6 +16,10 @@
 !services/auditor/src/**/*.ts
 !services/auditor/src/db/migrations/**/*.sql
 !services/auditor/src/db/migrations/meta/_journal.json
+!services/gateway/package.json
+!services/gateway/src/**/*.ts
+!services/gateway/src/migrations/**/*.sql
+!services/gateway/src/migrations/meta/_journal.json
 !services/vasp/package.json
 !services/vasp/src/**/*.ts
 !services/vasp/src/db/migrations/**/*.sql

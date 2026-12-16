@@ -1,5 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import type { Address, Hash } from "viem";
+import { requestId } from "../packages/shared/src/intent.ts";
 
 const origin = process.env.LEDGERA_WEB_URL ?? "http://127.0.0.1:3000";
 
@@ -11,20 +12,24 @@ export async function api<T>(
     token?: string;
     method?: "POST";
     status?: number;
-    idempotencyKey?: string;
   } = {},
 ): Promise<T> {
+  const needsId =
+    /\/(?:kyc\/approve|suspend|reinstate|me\/transfers|me\/swaps|issuer\/mint|issue|deposit)$/.test(
+      path,
+    ) &&
+    (options.method === "POST" || !!options.body);
+  const body = needsId
+    ? { requestId: requestId(), ...options.body }
+    : options.body;
   const response = await fetch(new URL(`/api/${service}${path}`, origin), {
     method: options.method ?? (options.body === undefined ? "GET" : "POST"),
     headers: {
       Accept: "application/json",
-      ...(options.body && { "Content-Type": "application/json" }),
+      ...(body && { "Content-Type": "application/json" }),
       ...(options.token && { Authorization: `Bearer ${options.token}` }),
-      ...(options.idempotencyKey && {
-        "Idempotency-Key": options.idempotencyKey,
-      }),
     },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(45_000),
   });
   const data = await response.json();
@@ -46,25 +51,19 @@ export const treasuryStatus = (bank: "a" | "b") =>
     `/v1/treasury/${bank}`,
   );
 
-export const issueTjpy = (
-  bank: "a" | "b",
-  amount: string,
-  idempotencyKey?: string,
-) =>
+export const issueTjpy = (bank: "a" | "b", amount: string, id = requestId()) =>
   api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/issue`, {
-    body: { amount },
-    idempotencyKey,
+    body: { amount, requestId: id },
   });
 
 export const depositTjpy = (
   bank: "a" | "b",
   to: string,
   amount: string,
-  idempotencyKey?: string,
+  id = requestId(),
 ) =>
   api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/deposit`, {
-    body: { to, amount },
-    idempotencyKey,
+    body: { to, amount, requestId: id },
   });
 
 export async function waitFor<T>(

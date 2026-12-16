@@ -1,133 +1,97 @@
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { ServiceError } from "@ledgera/shared/errors";
 import { logService } from "@ledgera/shared/server";
-import type { registryChain, registrySequencer } from "./chain.ts";
-import type {
-  RegistryAction,
-  RegistryRequest,
-  RegistryResult,
-  VaspStore,
-} from "./db/store.ts";
+import { zeroHash } from "viem";
+import type { registryChain } from "./chain.ts";
+import type { RegistryAction, RegistryRequest, VaspStore } from "./db/store.ts";
+import type { IntentStore } from "./intents.ts";
 
 export function customerService(
-  store: Pick<
-    VaspStore,
-    "customer" | "prepareRegistry" | "settleRegistry" | "nextRegistryRequest"
-  >,
-  chain: Pick<
-    ReturnType<typeof registryChain>,
-    "build" | "receipt" | "replaced" | "wait"
-  >,
-  sequencer: ReturnType<typeof registrySequencer>,
+  store: VaspStore,
+  chain: Pick<ReturnType<typeof registryChain>, "build">,
+  intents: Pick<IntentStore, "forward" | "finality" | "status">,
   validityDays: number,
 ) {
   let tail = Promise.resolve();
-
   function serialize<T>(action: () => Promise<T>) {
-    const next = tail.then(action);
-    tail = next.then(
+    const result = tail.then(action);
+    tail = result.then(
       () => {},
       () => {},
     );
-    return next;
+    return result;
   }
-
   async function processRequest(pending: RegistryRequest) {
+    const decision = await intents.forward(
+      pending.payload,
+      pending.requestId,
+      pending.nonce,
+    );
     const uncertain = () =>
-      new ServiceError(
-        "REGISTRY_PENDING",
-        "Registry transaction is pending",
-        503,
-        {
-          txHash: pending.txHash,
-          pendingSince: pending.createdAt.toISOString(),
-          pendingSeconds: Math.max(
-            0,
-            Math.floor((Date.now() - pending.createdAt.getTime()) / 1000),
-          ),
-        },
-      );
-    let outcome: RegistryResult | undefined;
-    try {
-      outcome = await chain.receipt(pending.txHash);
-      if (!outcome) {
-        const decision = await sequencer.submit(pending);
-        if (decision === "accepted") {
-          try {
-            outcome = await chain.wait(pending.txHash);
-          } catch {
-            outcome = await chain.receipt(pending.txHash);
-            if (!outcome && !(await chain.replaced(pending))) throw uncertain();
-          }
-        } else {
-          outcome = await chain.receipt(pending.txHash);
-          if (
-            decision === "nonce_used" &&
-            !outcome &&
-            !(await chain.replaced(pending))
-          )
-            throw uncertain();
-        }
-      }
-    } catch (error) {
-      if (error instanceof ServiceError) throw error;
-      throw uncertain();
-    }
-
-    const customer = await store.settleRegistry(pending, outcome);
-    if (!outcome?.success) {
-      throw new ServiceError(
-        "REGISTRY_REJECTED",
-        "Registry transaction failed",
-        422,
-        { txHash: pending.txHash, kycStatus: customer.kycStatus },
-      );
-    }
-    return { customer, txHash: pending.txHash };
+      new ServiceError("REGISTRY_PENDING", "Registry operation pending", 503, {
+        requestId: pending.requestId,
+      });
+    if (decision.status === "unavailable") throw uncertain();
+    const txHash = decision.status === "accepted" ? decision.txHash : undefined;
+    const result = txHash ? await intents.finality(txHash, 6000) : null;
+    if (txHash && !result) throw uncertain();
+    const success = result?.status === "0x1";
+    const errorCode =
+      decision.status === "rejected"
+        ? decision.code
+        : result?.excluded
+          ? "EXCLUDED"
+          : "REVERTED";
+    const customer = await store.settleRegistry(pending, {
+      success,
+      txHash,
+      errorCode,
+      blockNumber: BigInt(result?.blockNumber ?? 0),
+      blockHash: result?.blockHash ?? zeroHash,
+    });
+    if (!success)
+      throw new ServiceError(errorCode, "Registry operation failed", 422, {
+        requestId: pending.requestId,
+        txHash,
+      });
+    return { customer, txHash: txHash ?? null };
   }
-
-  function mutate(id: string, action: RegistryAction) {
+  function mutate(id: string, action: RegistryAction, requestId: string) {
     return serialize(async () => {
       const pending = await store.prepareRegistry(
         id,
         action,
         validityDays,
-        (address, validUntil) => chain.build(action, address, validUntil),
+        (address, until) => chain.build(action, address, until),
+        requestId,
       );
-      return pending
-        ? processRequest(pending)
-        : { customer: await store.customer(id), txHash: null };
+      if (pending) return processRequest(pending);
+      const { outcome } = await intents.status("admin", requestId);
+      if (outcome?.errorCode)
+        throw new ServiceError(
+          outcome.errorCode,
+          "Registry operation failed",
+          422,
+          { requestId },
+        );
+      return {
+        customer: await store.customer(id),
+        txHash: outcome?.txHash ?? null,
+      };
     });
   }
-
-  function recover() {
-    return serialize(async () => {
-      const pending = await store.nextRegistryRequest();
-      if (pending) await processRequest(pending);
-    });
-  }
-
   async function poll(signal: AbortSignal) {
     while (!signal.aborted) {
       try {
-        await recover();
-      } catch (error) {
-        if (!signal.aborted)
-          logService(
-            "vasp",
-            "error",
-            "Registry request did not advance",
-            null,
-            {
-              ...(error instanceof ServiceError ? error.details : {}),
-              code:
-                error instanceof ServiceError ? error.code : "INTERNAL_ERROR",
-            },
-          );
+        await serialize(async () => {
+          const pending = await store.nextRegistryRequest();
+          if (pending) await processRequest(pending);
+        });
+      } catch {
+        logService("vasp", "error", "Registry request pending", null);
       }
-      await setTimeout(2_000, undefined, { signal }).catch(() => {});
+      await sleep(500);
     }
   }
-
-  return { mutate, recover, poll };
+  return { mutate, poll };
 }

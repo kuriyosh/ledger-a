@@ -58,14 +58,14 @@ contract LedgerForwarderTest is Test {
     function setUp() public {
         vm.warp(1000);
         signer = vm.addr(SIGNER_KEY);
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0));
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
         registry.registerVasp(1, VASP_ADMIN, VASP_ADMIN, "VASP A", "");
         vm.prank(VASP_ADMIN);
         registry.registerAccount(signer, AccountKind.CUSTOMER, 0);
-        forwarder = new LedgerForwarder(address(registry));
+        forwarder = new LedgerForwarder(address(registry), address(this));
         token = new ForwardedToken(address(forwarder));
     }
 
@@ -157,7 +157,7 @@ contract LedgerForwarderTest is Test {
         forwarder.execute(request);
         vm.expectRevert(expected);
         forwarder.executeAll(requests);
-        vm.expectRevert(expected);
+        vm.expectRevert(LedgerForwarder.UnsupportedBatch.selector);
         forwarder.executeBatch(requests, payable(address(0)));
         assertEq(forwarder.nonces(request.from), 0);
         assertEq(token.allowance(request.from, SPENDER), 0);
@@ -187,8 +187,17 @@ contract LedgerForwarderTest is Test {
 
         ERC2771Forwarder.ForwardRequestData[] memory requests = new ERC2771Forwarder.ForwardRequestData[](1);
         requests[0] = request;
-        vm.expectRevert(expected);
+        vm.expectRevert(LedgerForwarder.UnsupportedBatch.selector);
         forwarder.executeBatch(requests, payable(address(0)));
+    }
+
+    function testOnlyGatewayCanSubmit() public {
+        ERC2771Forwarder.ForwardRequestData memory request =
+            _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, uint48(block.timestamp));
+        vm.prank(SPENDER);
+        vm.expectRevert(LedgerForwarder.UnauthorizedGateway.selector);
+        forwarder.execute(request);
+        assertEq(forwarder.nonces(signer), 0);
     }
 
     function testAcceptsTypeScriptVector() public {

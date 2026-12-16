@@ -36,12 +36,24 @@ wait_for() {
 wait_for "$RAFT_RPC_URL/leader"
 node --input-type=module -e 'import {deploy} from "./chain/scripts/raft-bootstrap.ts"; await deploy(process.env.RAFT_DIR, process.env.RAFT_RPC_URL)'
 export DEMO_MODE=true
-compose --profile apps --profile demo up --build -d postgres indexer auditor vasp-a vasp-b consortium demo-tools web
+compose --profile apps --profile demo up --build -d postgres gateway indexer auditor vasp-a vasp-b consortium demo-tools web
 LEDGERA_WEB_URL="http://$(compose port web 3000)"
 export LEDGERA_WEB_URL
 wait_for "$LEDGERA_WEB_URL/api/indexer/v1/status"
 wait_for "$LEDGERA_WEB_URL/api/demo/v1/issuer/overview"
 wait_for "$LEDGERA_WEB_URL/issuer"
+compose --profile apps exec -T auditor node --input-type=module -e '
+  for (const url of ["http://vasp-a:8621", "http://vasp-b:8622", "http://gateway:8610", "http://auditor:8650"]) {
+    for(let i=0;;i++) {
+      if ((await fetch(`${url}/healthz`,{signal:AbortSignal.timeout(1500)}).catch(()=>null))?.ok) break;
+      if(i>=60) throw Error(`Service not ready: ${url}`);
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }
+  for(const path of ["/head","?fromSeq=1&throughSeq=1"]) {
+    const reply=await fetch(`http://vasp-a:8621/vasp/v1/audit/intents${path}`);
+    if(reply.status!==401)throw Error("Audit route must require a dedicated credential");
+  }'
 node chain/scripts/e2e-raft.ts
 compose --profile apps exec -T postgres psql -v ON_ERROR_STOP=1 -U ledgera -d ledgera < e2e/check-privacy.sql
 export DEMO_MODE=false

@@ -6,6 +6,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   type Address,
+  decodeFunctionResult,
+  encodeFunctionData,
   type Hex,
   keccak256,
   type LocalAccount,
@@ -14,6 +16,25 @@ import {
   recoverTransactionAddress,
   serializeTransaction,
 } from "viem";
+import {
+  kycRegistryAbi,
+  ledgerForwarderAbi,
+} from "../../packages/abis/src/index.ts";
+import {
+  type AuditEntry,
+  ack,
+  type Checkpoint,
+  cancellation,
+  digest,
+  type Event,
+  type RelayConfig,
+  recordHash,
+  rejection,
+  sign,
+  submission,
+  verify,
+} from "../../packages/shared/src/intent.ts";
+import { IntentBook } from "../../packages/shared/src/intent-book.ts";
 import {
   hashReceiptDigest,
   hashReceiptEntry,
@@ -58,14 +79,19 @@ export type Decision = {
   digest: string;
   timestamp: number;
   through: number;
+  admitted: number;
+  checkpoint?: Checkpoint;
 };
-export type RecordEntry = { admissions: Admission[] } | Decision;
+export type RecordEntry =
+  | { admissions: Admission[]; audit?: AuditEntry }
+  | Decision;
 export type Options = {
   chainId?: number;
   gasLimit?: number;
   dataDir?: string;
   writer?: string;
   registry?: Address;
+  relay?: RelayConfig;
 };
 export type Account = {
   nonce: number;
@@ -129,6 +155,9 @@ export async function openSequencer(
     chainId,
     verifyingContract: typeof signer === "string" ? signer : signer.address,
   };
+  const book = options.relay
+    ? new IntentBook({ chainId, relay: options.relay })
+    : undefined;
   const decisions: Decision[] = [];
   const genesisHash = receiptGenesisHash(domain);
   const entries: Admission[] = [];
@@ -170,6 +199,7 @@ export async function openSequencer(
     expected: Map<Address, number>,
     funds: Map<Address, bigint>,
     replay?: Admission,
+    intent = false,
   ) {
     const raw = input.raw;
     if (!/^0x02(?:[\da-f]{2})+$/i.test(raw) || raw.length > 250_000)
@@ -217,6 +247,13 @@ export async function openSequencer(
       throw new InvalidRequest(
         tx.nonce < nonce ? "NONCE_TOO_LOW" : "NONCE_GAP",
       );
+    if (
+      options.relay &&
+      !intent &&
+      (sender === options.relay.gateway ||
+        tx.to?.toLowerCase() === options.relay.forwarder.toLowerCase())
+    )
+      throw new InvalidRequest("INTENT_REQUIRED");
     if (!relayers.includes(sender))
       throw new InvalidRequest("SENDER_NOT_ALLOWED");
     const total =
@@ -242,7 +279,11 @@ export async function openSequencer(
     const tx = parseTransaction(entry.raw);
     return (tx.gas ?? 0n) * (tx.maxFeePerGas ?? 0n) + (tx.value ?? 0n);
   }
-  async function admit(inputs: Submission[], replay?: Admission[]) {
+  async function admit(
+    inputs: Submission[],
+    replay?: Admission[],
+    audit?: AuditEntry,
+  ) {
     const admissions: Admission[] = [];
     const outcomes: Outcome[] = [];
     const next = new Map(nonces);
@@ -252,7 +293,13 @@ export async function openSequencer(
     for (const [index, input] of inputs.entries()) {
       let tx: Awaited<ReturnType<typeof validate>>;
       try {
-        tx = await validate(input, next, funds, replay?.[index]);
+        tx = await validate(
+          input,
+          next,
+          funds,
+          replay?.[index],
+          audit?.event.kind === "accepted",
+        );
       } catch (error) {
         if (replay || !(error instanceof InvalidRequest)) throw error;
         outcomes.push({ error: error.message });
@@ -296,7 +343,10 @@ export async function openSequencer(
       prevHash = entryHash;
     }
     if (replay) assert.deepEqual(admissions, replay);
-    else if (admissions.length) await writer().append({ admissions });
+    else if (admissions.length) {
+      await writer().append({ admissions, audit });
+      if (audit) book?.apply(audit);
+    }
     for (const entry of admissions) {
       entries.push(entry);
       lookup.set(entry.txHash, entry);
@@ -307,6 +357,163 @@ export async function openSequencer(
     return outcomes;
   }
 
+  async function signedRecord(event: Event): Promise<AuditEntry> {
+    assert(book && typeof signer !== "string");
+    const head = book.head();
+    const position = head.position + 1;
+    const entry = {
+      position,
+      prevHash: head.recordHash,
+      event,
+      recordHash: recordHash(position, head.recordHash, event),
+    };
+    return {
+      ...entry,
+      signature: await sign(
+        signer,
+        digest(book.network, "IntentRecord", entry),
+      ),
+    };
+  }
+  async function appendEvent(event: Event) {
+    assert(book);
+    const audit = await signedRecord(event);
+    await writer().append({ admissions: [], audit });
+    book.apply(audit);
+  }
+  function evidence(event: Event) {
+    if (event.kind === "rejected") assert(byHash.has(event.proof.blockHash));
+    if (event.kind === "expired") {
+      const block = blocks[event.proof.height];
+      const state = book?.states.get(event.proof.intentHash);
+      assert(
+        state &&
+          block.hash === event.proof.blockHash &&
+          Number(block.header.timestamp) > state.ack.intent.deadline,
+      );
+    }
+  }
+  async function changeIntent(method: string, input: unknown) {
+    if (!book) throw new InvalidRequest("INTENTS_DISABLED");
+    const n = book.network;
+    let event: Event, raw: Hex | undefined;
+    try {
+      if (method === "ledgera_ackIntent") {
+        const proof = ack.parse(input);
+        const existing = book.states.get(proof.intentHash);
+        if (existing) {
+          assert.deepEqual(existing.ack, proof);
+          return existing;
+        }
+        event = { kind: "ack", proof };
+      } else if (method === "ledgera_rejectIntent")
+        event = { kind: "rejected", proof: rejection.parse(input) };
+      else if (method === "ledgera_cancelIntent")
+        event = { kind: "cancelled", proof: cancellation.parse(input) };
+      else if (method === "ledgera_expireIntent")
+        event = {
+          kind: "expired",
+          proof: {
+            intentHash: (input as { intentHash: Hex }).intentHash,
+            height: blocks.length - 1,
+            blockHash: blocks[blocks.length - 1].hash,
+          },
+        };
+      else {
+        const { rawTx, ...fields } = submission.parse(input);
+        raw = rawTx;
+        const proof = { ...fields, txHash: keccak256(raw) };
+        await verify(
+          n.relay.gateway,
+          digest(n, "GatewaySubmission", proof),
+          proof.signature,
+        );
+        event = { kind: "accepted", proof, seq: entries.length + 1 };
+      }
+      const previous = book.states.get(event.proof.intentHash);
+      if (previous?.result) {
+        if (
+          event.kind === "accepted" &&
+          (previous.result.kind !== "accepted" ||
+            previous.result.proof.txHash !== event.proof.txHash ||
+            previous.result.proof.firstNonce !== event.proof.firstNonce)
+        )
+          throw new InvalidRequest("ALREADY_RESOLVED");
+        return previous;
+      }
+      if (event.kind !== "accepted") {
+        evidence(event);
+        await book.check(event);
+      }
+    } catch {
+      throw new InvalidRequest("INVALID_INTENT");
+    }
+    const state = book.states.get(event.proof.intentHash);
+    if (event.kind === "accepted" && raw) {
+      if (!state) throw new InvalidRequest("UNKNOWN_INTENT");
+      const { intent } = state.ack;
+      const expectedVaspSeq = book.cursor(intent.vaspId).nextVaspSeq;
+      const proof = event.proof;
+      async function deny(errorCode: string) {
+        await appendEvent({
+          kind: "denied",
+          proof,
+          expectedVaspSeq,
+          errorCode,
+        });
+        throw new InvalidRequest(errorCode);
+      }
+      if (intent.vaspSeq !== expectedVaspSeq) return deny("OUT_OF_ORDER");
+      if (intent.deadline < Number(finalized()?.header.timestamp))
+        return deny("EXPIRED");
+      const policy = await book.check(event, raw).catch(() => undefined);
+      if (!policy) return deny("PAYLOAD_MISMATCH");
+      async function membership(address: Address) {
+        const fn = { abi: kycRegistryAbi, functionName: "getAccount" } as const;
+        const call = await read<Simulation>({
+          kind: "call",
+          to: n.relay.registry,
+          data: encodeFunctionData({ ...fn, args: [address] }),
+        });
+        return decodeFunctionResult({ ...fn, data: call.data });
+      }
+      const nonceFn = {
+        abi: ledgerForwarderAbi,
+        functionName: "nonces",
+      } as const;
+      const response = await read<Simulation>({
+        kind: "call",
+        to: n.relay.forwarder,
+        data: encodeFunctionData({ ...nonceFn, args: [intent.sender] }),
+      });
+      if (
+        !response.success ||
+        decodeFunctionResult({ ...nonceFn, data: response.data }) !==
+          BigInt(proof.firstNonce)
+      )
+        return deny("INVALID_NONCE");
+      const owner = await membership(intent.sender);
+      if (owner.vaspId !== intent.vaspId || owner.status !== 1)
+        return deny("SENDER_NOT_ALLOWED");
+      if (owner.kind === 2 && policy.role === "transfer") {
+        const recipient = await membership(policy.recipient);
+        if (
+          recipient.kind !== 1 ||
+          recipient.status !== 1 ||
+          recipient.vaspId !== intent.vaspId
+        )
+          return deny("SENDER_NOT_ALLOWED");
+      } else if (owner.kind !== (policy.role === "admin" ? 4 : 1))
+        return deny("SENDER_NOT_ALLOWED");
+      const [result] = await admit(
+        [{ raw, receivedAtMs: Date.now() }],
+        undefined,
+        await signedRecord(event),
+      );
+      if ("error" in result) return deny(result.error);
+    } else await appendEvent(event);
+    return book.states.get(event.proof.intentHash);
+  }
   async function seal(timestamp: number, replay?: Decision) {
     const batch: Admission[] = [];
     let gas = 0;
@@ -344,12 +551,33 @@ export async function openSequencer(
     assert.equal(block.transactions.length + skipped.size, batch.length);
     assert.equal(block.success.length, block.transactions.length);
     assert.equal(block.results.length, block.transactions.length);
-    const decision = {
+    const decision: Decision = {
       hash: block.hash,
       digest: createHash("sha256").update(JSON.stringify(block)).digest("hex"),
       timestamp,
       through: end,
+      // A checkpoint covers accepted intents even when their transactions spill into later blocks.
+      admitted: entries.length,
     };
+    if (book) {
+      const point = { ...book.head(), blockHash: block.hash };
+      const hash = digest(book.network, "IntentCheckpoint", point);
+      if (replay) {
+        assert(replay.checkpoint);
+        await verify(
+          domain.verifyingContract,
+          hash,
+          replay.checkpoint.signature,
+        );
+        decision.checkpoint = {
+          ...point,
+          signature: replay.checkpoint.signature,
+        };
+      } else {
+        assert(typeof signer !== "string");
+        decision.checkpoint = { ...point, signature: await sign(signer, hash) };
+      }
+    }
     if (replay) assert.deepEqual(decision, replay, "Reth replay mismatch");
     else await writer().append(decision);
     if (!fromArchive)
@@ -394,9 +622,25 @@ export async function openSequencer(
     for await (const record of typeof endpoint === "string"
       ? writer().replay(local)
       : endpoint) {
-      if ("admissions" in record)
-        await admit(record.admissions, record.admissions);
-      else await seal(record.timestamp, record);
+      if ("admissions" in record) {
+        if (record.audit) {
+          assert(book);
+          const event = record.audit.event;
+          evidence(event);
+          assert.equal(
+            record.admissions.length,
+            event.kind === "accepted" ? 1 : 0,
+          );
+          if (event.kind === "accepted")
+            assert.equal(event.seq, entries.length + 1);
+          await book.replay(
+            record.audit,
+            domain.verifyingContract,
+            record.admissions[0]?.raw,
+          );
+        }
+        await admit(record.admissions, record.admissions, record.audit);
+      } else await seal(record.timestamp, record);
     }
     assert(blocks.length > restored, "Raft log behind local checkpoint");
   }
@@ -422,7 +666,8 @@ export async function openSequencer(
         genesis.hash,
         genesisHash,
         options.registry ?? null,
-        "v1",
+        options.relay ?? null,
+        "v2",
       ]),
     );
     await sync();
@@ -469,15 +714,23 @@ export async function openSequencer(
     pending,
     finalized,
     close,
+    book,
+    changeIntent: (method: string, input: unknown) =>
+      ordered(() => changeIntent(method, input)),
+    checkpoint: () => decisions.at(-1)?.checkpoint,
     publication(height: number) {
       const decision = decisions[height - 1];
       if (!decision) return null;
       return {
         decision,
+        audit: book?.records.slice(
+          decisions[height - 2]?.checkpoint?.position ?? 0,
+          decision.checkpoint?.position,
+        ),
         header: blocks[height].header,
         admissions: entries.slice(
-          decisions[height - 2]?.through ?? 0,
-          decision.through,
+          decisions[height - 2]?.admitted ?? 0,
+          decision.admitted,
         ),
       };
     },

@@ -10,6 +10,7 @@ ledgerA は、金融事業者が共通の台帳でステーブルコインを発
 | --- | --- |
 | だれが台帳を運営し、どんな業務を検証するか | [概要と業務要件](docs/overview.md) |
 | どこで順序が決まり、何をもって確定するか | [アーキテクチャ・RPC・性能試験](docs/architecture.md) |
+| VASP のガス代をインフラが負担し、各社の送信順を検証するには | [Gateway の構成](docs/gateway.md)・[送信意図のハッシュチェーン](docs/vasp-intent.md) |
 | 画面操作やバックグラウンド処理からどの関数が動くか | [コードをたどる](docs/code-deep-dive.md) |
 | 発行から着金、監査までを自分で試すには | [デモ手順](docs/demo.md) |
 
@@ -29,7 +30,7 @@ mise run setup
 
 ### 初回起動
 
-新規環境でのみ、次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
+共通 Gateway 口座と各 VASP の順序署名鍵を含む新しい Genesis と空の DB が必要です。別の開発ネットワークの鍵、ボリューム、DB は流用せず、新規環境でのみ次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
 
 ![鍵と初期状態の生成、3台の起動、コントラクトの配備、アプリの起動](docs/figures/raft-startup.drawio.svg)
 
@@ -45,7 +46,7 @@ mise run raft-apps
 | `raft-init` | `chain/runtime/raft/` に `genesis.json`、受付署名鍵 `receipt.key`、開発用の鍵と認証情報 `roles.env` を生成します。既存の環境には実行しません。生成物を Git に追加しないでください。 |
 | `raft-up` | [Compose 構成](docker-compose.raft.yml)に従い、etcd 3 メンバー、実行ノード 3 台、HAProxy を起動します。初回は Rust のビルドに時間がかかります。 |
 | `raft-deploy` | 管理者の nonce から配備先を決めるため、ほかの取引を送る前に実行します。登録簿、代理送信、トラベルルール、tJPY・tUSD、交換、Safe を設定して `deployments.json` を保存します。 |
-| `raft-apps` | PostgreSQL、VASP A・B、コンソーシアム、Indexer、監査サービス、Web を起動します。`DEMO_MODE=true` のときだけ `demo-tools` も起動します。自動で通貨を発行することはありません。 |
+| `raft-apps` | PostgreSQL、Gateway、VASP A・B、コンソーシアム、Indexer、監査サービス、Web を起動します。`DEMO_MODE=true` のときだけ `demo-tools` も起動します。自動で通貨を発行することはありません。 |
 
 Docker のネットワークが重複する場合は `RAFT_CONSENSUS_SUBNET`、`RAFT_RPC_SUBNET`、`RAFT_APP_SUBNET` に空いている CIDR を指定します。起動時のシェルで設定し、各タスクで同じ値を使ってください。
 

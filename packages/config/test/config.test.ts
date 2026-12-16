@@ -6,6 +6,15 @@ const address = "0x1111111111111111111111111111111111111111";
 const deployment = {
   environment: "raft",
   chainId: 202611,
+  relay: {
+    gateway: address,
+    tokens: [address, address],
+    registry: address,
+    swap: address,
+    forwarder: address,
+    salt: `0x${"0".repeat(64)}`,
+    signers: { "1": address },
+  },
   receiptSigner: address,
   enforcementBlock: 3,
   auditStartBlock: 1,

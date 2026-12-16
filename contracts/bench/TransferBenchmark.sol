@@ -14,6 +14,14 @@ contract BenchmarkVasp {
     }
 }
 
+contract BenchmarkForwarder is LedgerForwarder {
+    constructor(address registry_) LedgerForwarder(registry_,address(0)) {}
+
+    function _requireGateway() internal view override {
+        if(registry.kindOf(msg.sender) != AccountKind.RELAYER) revert UnauthorizedGateway();
+    }
+}
+
 contract TransferBenchmark {
     LedgerForwarder public immutable forwarder;
     LedgerToken public immutable token;
@@ -29,7 +37,7 @@ contract TransferBenchmark {
         require(senders.length == relayers.length && amount % senders.length == 0);
         KycRegistry registry = KycRegistry(
             address(
-                new ERC1967Proxy(address(new KycRegistry()), abi.encodeCall(IKycRegistry.initialize, (address(this))))
+                new ERC1967Proxy(address(new KycRegistry(address(0))), abi.encodeCall(IKycRegistry.initialize, (address(this))))
             )
         );
         BenchmarkVasp receiver = new BenchmarkVasp();
@@ -42,7 +50,7 @@ contract TransferBenchmark {
         receiver.register(registry, recipient);
         registry.enableEnforcement();
 
-        forwarder = new LedgerForwarder(address(registry));
+        forwarder = new BenchmarkForwarder(address(registry));
         compliance = new TravelRuleCompliance(address(registry), address(this));
         token = new LedgerToken(
             "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)

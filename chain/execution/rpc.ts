@@ -241,6 +241,46 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
           ? item.txHash
           : { txHash: item.txHash, receipt: proof(node, item) };
       }
+      case "ledgera_ackIntent":
+      case "ledgera_rejectIntent":
+      case "ledgera_submitIntent":
+      case "ledgera_cancelIntent":
+      case "ledgera_expireIntent": {
+        if (!writable()) throw new Fault(-32002, "Not leader");
+        return node.changeIntent(method, object(a));
+      }
+      case "ledgera_getIntent": {
+        check(node.book);
+        const key = object(a);
+        const state = key.intentHash
+          ? node.book.states.get(hash(key.intentHash))
+          : node.book.get({
+              vaspId: Number(key.vaspId),
+              vaspSeq: Number(key.vaspSeq),
+              requestId:
+                typeof key.requestId === "string" ? key.requestId : undefined,
+            });
+        return {
+          ...node.book.cursor(state?.ack.intent.vaspId ?? Number(key.vaspId)),
+          state: state ?? null,
+        };
+      }
+      case "ledgera_getIntentLog": {
+        check(node.book);
+        const start = Number(a ?? 1),
+          limit = Number(b ?? 100);
+        check(
+          Number.isSafeInteger(start) &&
+            start >= 1 &&
+            Number.isInteger(limit) &&
+            limit > 0 &&
+            limit <= 1000,
+        );
+        return {
+          checkpoint: node.checkpoint() ?? null,
+          entries: node.book.records.slice(start - 1, start - 1 + limit),
+        };
+      }
       case "ledgera_getReceiptCommitments": {
         const height = numberAt(node, a);
         check(

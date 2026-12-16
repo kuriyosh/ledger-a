@@ -37,6 +37,7 @@ const recoverySpan = 1_000n;
 export function transferChain(
   client: ReturnType<typeof registryChain>["client"],
   deployment: Deployment,
+  signingDeadline?: import("./intents.ts").IntentStore["signingDeadline"],
 ) {
   const contracts = deployment.contracts;
   const tokens = { tJPY: contracts.tJPY, tUSD: contracts.tUSD };
@@ -57,6 +58,8 @@ export function transferChain(
   ) {
     const finalized = await client.getBlock({ blockTag: "finalized" });
     const firstNonce = await nonce(signer.address, finalized.hash);
+    if (signingDeadline)
+      deadline = await signingDeadline(signer.address, firstNonce, deadline);
     const domain = {
       chainId: deployment.chainId,
       verifyingContract: contracts.ledgerForwarder,

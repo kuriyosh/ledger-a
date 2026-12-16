@@ -4,7 +4,7 @@ import { openDatabase } from "@ledgera/shared/db";
 import { startService } from "@ledgera/shared/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { alertService } from "./alerts.ts";
-import { registryChain, registrySequencer } from "./chain.ts";
+import { registryChain } from "./chain.ts";
 import { customerService } from "./customers.ts";
 import { AlertStore } from "./db/alerts.ts";
 import { VaspStore } from "./db/store.ts";
@@ -14,20 +14,37 @@ import { TravelRuleStore } from "./db/travel-rules.ts";
 import { disclosureRoutes, disclosureStore } from "./disclosures.ts";
 import { vaspEnv } from "./env.ts";
 import { vaspApp } from "./http.ts";
+import { intentStore } from "./intents.ts";
 import { quoteService } from "./quotes.ts";
 import { sequencerRelay } from "./sequencer-relay.ts";
 import { swapChain } from "./swap-chain.ts";
 import { swapService } from "./swaps.ts";
-import { transferChain } from "./transfer-chain.ts";
 import { transferService } from "./transfers.ts";
 import { travelRuleService } from "./travel-rules.ts";
+import { treasuryRoutes } from "./treasury.ts";
 import { createWalletVault } from "./wallet-vault.ts";
 
 const env = vaspEnv.parse(process.env);
 const deployments = await readDeployment(env.DEPLOYMENTS_FILE);
 const admin = privateKeyToAccount(env.VASP_ADMIN_PRIVATE_KEY);
 const signer = privateKeyToAccount(env.VASP_SIGNER_PRIVATE_KEY);
-const chain = registryChain(deployments, env.SEQUENCER_URL, admin);
+const migrations = fileURLToPath(new URL("./db/migrations/", import.meta.url));
+const database = await openDatabase(env.DATABASE_URL, env.schema, migrations);
+const intents = intentStore(
+  database.db,
+  deployments,
+  env.VASP_ID,
+  privateKeyToAccount(env.ORDER_PRIVATE_KEY),
+  env.GATEWAY_URL,
+  env.GATEWAY_KEY,
+  env.SEQUENCER_URL,
+);
+const chain = registryChain(
+  deployments,
+  env.SEQUENCER_URL,
+  admin,
+  intents.signingDeadline,
+);
 if ((await chain.client.getChainId()) !== deployments.chainId) {
   throw new Error("VASP RPC chain ID does not match the deployment");
 }
@@ -39,18 +56,11 @@ if (
   throw new Error("VASP keys do not match KycRegistry");
 }
 
-const migrations = fileURLToPath(new URL("./db/migrations/", import.meta.url));
-const database = await openDatabase(env.DATABASE_URL, env.schema, migrations);
 const vault = createWalletVault(env.VASP_KEY_ENCRYPTION_KEY);
 const store = new VaspStore(database.db, env.CUSTOMER_ID_PREFIX, vault);
 await store.verifyWalletKey();
-const customers = customerService(
-  store,
-  chain,
-  registrySequencer(env.SEQUENCER_URL),
-  env.KYC_VALIDITY_DAYS,
-);
-const transferReader = transferChain(chain.client, deployments);
+const customers = customerService(store, chain, intents, env.KYC_VALIDITY_DAYS);
+const transferReader = chain.reader;
 const travelRule = travelRuleService(
   new TravelRuleStore(database.db),
   store,
@@ -66,9 +76,8 @@ const transferStore = new TransferStore(database.db, vault);
 const swapStore = new SwapStore(database.db);
 const sequencer = sequencerRelay(
   env.SEQUENCER_URL,
-  deployments.chainId,
   deployments.contracts.ledgerForwarder,
-  privateKeyToAccount(env.RELAYER_PRIVATE_KEY),
+  intents,
 );
 const maker =
   env.MARKET_MAKER_ENABLED && env.TREASURY_PRIVATE_KEY
@@ -122,6 +131,7 @@ const alerts = alertService(
 );
 const shutdown = new AbortController();
 const polling = Promise.all([
+  intents.poll(shutdown.signal),
   customers.poll(shutdown.signal),
   transfers.poll(shutdown.signal),
   alerts.poll(shutdown.signal),
@@ -136,7 +146,21 @@ const app = vaspApp(
   quotes,
   swaps,
   alerts,
+  intents,
 );
+intents.routes(app, env.INTENT_AUDIT_KEY);
+if (env.DEMO_KEY && env.TREASURY_PRIVATE_KEY)
+  treasuryRoutes(
+    app,
+    database.db,
+    env.DEMO_KEY,
+    admin,
+    privateKeyToAccount(env.TREASURY_PRIVATE_KEY),
+    chain,
+    deployments,
+    env.VASP_ID,
+    intents,
+  );
 disclosureRoutes(app, disclosureStore(database.db), env.AUDITOR_API_KEY);
 startService(app, env, {
   onShutdown: () => shutdown.abort(),

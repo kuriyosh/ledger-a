@@ -37,11 +37,23 @@ test.skipIf(!url)(
         owner.id,
         "register",
         365,
-        async () => ({ rawTx: "0x02", firstBlock: 4n }),
+        async (address) => ({
+          payload: {
+            to: address,
+            from: address,
+            gas: "400000",
+            value: "0",
+            deadline: 1800000000,
+            signature: zeroHash,
+            data: zeroHash,
+          },
+          nonce: 0n,
+        }),
       );
       if (!approval) throw new Error("Expected a prepared approval");
       await customers.settleRegistry(approval, {
         success: true,
+        txHash: zeroHash,
         blockNumber: 4n,
         blockHash: zeroHash,
       });

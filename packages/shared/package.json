@@ -7,6 +7,8 @@
     "./forward-request": "./src/forward-request.ts",
     "./quote": "./src/quote.ts",
     "./http-signature": "./src/http-signature.ts",
+    "./intent-book": "./src/intent-book.ts",
+    "./intent": "./src/intent.ts",
     "./receipt": "./src/receipt.ts",
     "./db": "./src/db.ts",
     "./errors": "./src/errors.ts",

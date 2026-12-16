@@ -10,20 +10,32 @@ import {
   createPublicClient,
   createTestClient,
   encodeFunctionData,
-  erc20Abi,
+  getAddress,
   type Hex,
   http,
+  keccak256,
   parseEther,
+  zeroHash,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { kycRegistryAbi } from "../../packages/abis/src/index.ts";
 import { signForwardRequest } from "../../packages/shared/src/forward-request.ts";
+import {
+  calldata,
+  digest,
+  type IntentState,
+  intentRpc,
+  payloadHash,
+  requestId,
+  sign,
+  validateCalls,
+} from "../../packages/shared/src/intent.ts";
 import { audit } from "../../services/auditor/src/checks.ts";
 import {
   auditSource,
   sequencerSource,
 } from "../../services/auditor/src/sources.ts";
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
-import { sequencerRelay } from "../../services/vasp/src/sequencer-relay.ts";
 import { startNode } from "../execution/node.ts";
 import { publishOnce, reconstruct, scanL1 } from "../execution/publication.ts";
 import { withCluster } from "../execution/raft.ts";
@@ -50,25 +62,22 @@ await withCluster(async (cluster) => {
     const deployment = await deploy(dir, url);
     const env = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
     const admin = privateKeyToAccount(env.VASP_A_ADMIN_PRIVATE_KEY as Hex);
-    const relayer = privateKeyToAccount(env.RELAYER_A_PRIVATE_KEY as Hex);
-    const { ledgerForwarder, tJPY, atomicSwap } = deployment.contracts;
-    const relay = sequencerRelay(
-      url,
-      deployment.chainId,
-      ledgerForwarder,
-      relayer,
-    );
+    const gateway = privateKeyToAccount(env.GATEWAY_PRIVATE_KEY as Hex);
+    const order = privateKeyToAccount(env.VASP_A_ORDER_PRIVATE_KEY as Hex);
+    const { ledgerForwarder, kycRegistry } = deployment.contracts;
+    const treasury = getAddress(env.VASP_A_TREASURY_ADDRESS ?? "");
+    const call = intentRpc(url);
     const message = {
       from: admin.address,
-      to: tJPY,
+      to: kycRegistry,
       value: 0n,
       gas: 200000n,
       nonce: 0n,
       deadline: Math.floor(Date.now() / 1000) + 120,
       data: encodeFunctionData({
-        abi: erc20Abi,
-        functionName: "approve",
-        args: [atomicSwap, 123n],
+        abi: kycRegistryAbi,
+        functionName: "registerAccount",
+        args: [treasury, 2, 0n],
       }),
     };
     const signature = await signForwardRequest(
@@ -85,8 +94,83 @@ await withCluster(async (cluster) => {
       data: message.data,
       signature,
     };
-    const forwarded = await relay.forward(payload);
-    assert.equal(forwarded.status, "accepted");
+    const input = calldata(payload);
+    const firstNonce = "0";
+    const intent = {
+      vaspId: 1,
+      vaspSeq: 2,
+      requestId: requestId(),
+      prevHash: zeroHash as Hex,
+      sender: admin.address,
+      deadline: message.deadline,
+      payloadHash: payloadHash(firstNonce, input),
+    };
+    async function register(row: typeof intent) {
+      const intentHash = digest(deployment, "VaspIntent", row);
+      const proof = {
+        intent: row,
+        intentHash,
+        signature: await sign(order, intentHash),
+        ackSignature: await sign(
+          gateway,
+          digest(deployment, "GatewayAck", { intentHash }),
+        ),
+      };
+      await call("ledgera_ackIntent", proof);
+      await call("ledgera_ackIntent", proof);
+      return intentHash;
+    }
+    await assert.rejects(register(intent));
+    const first = await register({
+      ...intent,
+      requestId: requestId(),
+      vaspSeq: 1,
+      payloadHash: zeroHash,
+    });
+    intent.prevHash = first;
+    const intentHash = await register(intent);
+    const { gas } = await validateCalls(deployment, {
+      intent,
+      input,
+      firstNonce,
+    });
+    const rawTx = await gateway.signTransaction({
+      to: ledgerForwarder,
+      data: input,
+      chainId: deployment.chainId,
+      type: "eip1559",
+      gas: BigInt(gas),
+      nonce: 0,
+      maxFeePerGas: 1n,
+      maxPriorityFeePerGas: 1n,
+    });
+    await assert.rejects(
+      call("eth_sendRawTransaction", rawTx),
+      /INTENT_REQUIRED/,
+    );
+    const forwarded = { txHash: keccak256(rawTx) };
+    const submit = {
+      intentHash,
+      firstNonce,
+      rawTx,
+      signature: await sign(
+        gateway,
+        digest(deployment, "GatewaySubmission", { intentHash, ...forwarded }),
+      ),
+    };
+    await assert.rejects(call("ledgera_submitIntent", submit), /OUT_OF_ORDER/);
+    const cancel = { intentHash: first, errorCode: "VASP_CANCELLED" };
+    await call("ledgera_cancelIntent", {
+      ...cancel,
+      signature: await sign(order, digest(deployment, "CancelIntent", cancel)),
+    });
+    await assert.rejects(
+      call("ledgera_submitIntent", { ...submit, firstNonce: "1" }),
+      /PAYLOAD_MISMATCH/,
+    );
+    const accepted = await call<IntentState>("ledgera_submitIntent", submit);
+    assert.equal(accepted.result?.kind, "accepted");
+    assert.deepEqual(await call("ledgera_submitIntent", submit), accepted);
     const rpc = createPublicClient({ transport: http(url), cacheTime: 0 });
     assert.equal(
       (
@@ -99,20 +183,22 @@ await withCluster(async (cluster) => {
       "success",
     );
     assert.equal(
-      (await relay.find(payload, forwarded.seq))?.status,
-      "accepted",
-    );
-    assert.equal(
       await rpc.readContract({
-        address: tJPY,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [admin.address, atomicSwap],
+        address: kycRegistry,
+        abi: kycRegistryAbi,
+        functionName: "vaspOf",
+        args: [treasury],
       }),
-      123n,
+      1,
+    );
+    assert.equal(await rpc.getBalance({ address: admin.address }), 0n);
+    assert.equal(
+      instance.node.book?.records.filter((r) => r.event.kind === "denied")
+        .length,
+      2,
     );
     console.log(
-      "VASP relayer: signed approval, receipt lookup and allowance passed",
+      "Gateway ordering, cancellation, payload validation and admin forwarding passed",
     );
     const source = auditSource(deployment, url);
     const policy = await source.policy();

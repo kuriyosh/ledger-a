@@ -25,6 +25,7 @@ type Genesis = {
   relayers: Address[];
   receiptSigner: Address;
   registry: Address;
+  relay?: import("../../packages/shared/src/intent.ts").RelayConfig;
 };
 const magic = Buffer.from("LGA1");
 const chunk = 96000;
@@ -91,8 +92,19 @@ export function decodeBatches(inputs: Hex[]) {
 }
 export async function reconstruct(genesis: Genesis, batches: Batch[]) {
   async function* records(): AsyncGenerator<RecordEntry> {
-    for (const { admissions, decision } of batches) {
-      if (admissions.length) yield { admissions };
+    for (const { admissions, decision, audit } of batches) {
+      let index = 0;
+      for (const entry of audit ?? []) {
+        const event = entry.event;
+        if (event.kind === "accepted") {
+          while (admissions[index]?.seq < event.seq)
+            yield { admissions: [admissions[index++]] };
+          assert.equal(admissions[index]?.seq, event.seq);
+          yield { admissions: [admissions[index++]], audit: entry };
+        } else yield { admissions: [], audit: entry };
+      }
+      if (admissions.length > index)
+        yield { admissions: admissions.slice(index) };
       yield decision;
     }
   }
@@ -104,6 +116,7 @@ export async function reconstruct(genesis: Genesis, batches: Batch[]) {
       chainId: genesis.chainId,
       gasLimit: genesis.gasLimit,
       registry: genesis.registry,
+      relay: genesis.relay,
     },
   );
   try {

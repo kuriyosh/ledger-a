@@ -81,6 +81,7 @@ export function swapService(
       (await tracked(receipt))
     ) {
       await store.update(row, {
+        status: "failed",
         blockNumber: receipt.blockNumber,
         blockHash: transferBytes(receipt.blockHash),
         errorCode: row.simulationError ?? "REVERTED",
@@ -119,6 +120,10 @@ export function swapService(
     tracked: (position: Position) => Promise<boolean>,
   ) {
     if (row.txHash) {
+      if ((await sequencer.finality?.(bytesToHex(row.txHash)))?.excluded) {
+        await store.update(row, { status: "failed", errorCode: "EXCLUDED" });
+        return;
+      }
       await settle(row, tracked);
       return;
     }
@@ -155,13 +160,11 @@ export function swapService(
       ? undefined
       : await sequencer.find(requests, first);
     if (!result && !fresh && (await settle(row, tracked)) !== "open") return;
-    result ??= await sequencer.forward(requests);
-    if (result.status === "rejected" && !result.receipt)
-      result = (await sequencer.find(requests, first)) ?? result;
+    if (row.forwardNonce === null) throw Error("Missing nonce");
+    result ??= await sequencer.forward(requests, row.id, row.forwardNonce);
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
-      if (row.simulationError !== result.code)
-        await store.update(row, { simulationError: result.code });
+      await store.update(row, { status: "failed", errorCode: result.code });
       return;
     }
     const recorded = result.status === "accepted" ? result : result.receipt;
@@ -176,8 +179,11 @@ export function swapService(
 
   return {
     fills: chain.fills,
-    async submit(customerId: string, id: string) {
-      return view(await store.submit(customerId, id, now()));
+    async submit(customerId: string, id: string, requestId: string) {
+      const row = await store.submit(customerId, id, now(), requestId);
+      if (row.status === "submitted" && !row.txHash && !row.forwardRequests)
+        await process(row, async () => false).catch(() => {});
+      return view(await store.get(customerId, id));
     },
     async get(customerId: string, id: string) {
       return view(await store.get(customerId, id));
