@@ -9,15 +9,16 @@ import {
     VaspStatus,
     VaspView
 } from "./interfaces/IKycRegistry.sol";
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {RegistryLayout} from "./libraries/RegistryLayout.sol";
 
-contract KycRegistry is IKycRegistry {
+contract KycRegistry is IKycRegistry, ERC2771Context {
     modifier onlyConsortium() {
         if (msg.sender != consortium()) revert NotConsortium(msg.sender);
         _;
     }
 
-    constructor() {
+    constructor(address forwarder) ERC2771Context(forwarder) {
         RegistryLayout.get().initialized = true;
     }
 
@@ -269,8 +270,10 @@ contract KycRegistry is IKycRegistry {
     }
 
     function _adminVaspId() private view returns (uint32 vaspId) {
-        (bool found, uint32 id) = vaspIdOfAdmin(msg.sender);
-        if (!found || getAccount(msg.sender).status != AccountStatus.ACTIVE) revert NotVaspAdmin(msg.sender);
+        address operator = _msgSender();
+        (bool found, uint32 id) = vaspIdOfAdmin(operator);
+        if (!found || getAccount(operator).status != AccountStatus.ACTIVE) revert NotVaspAdmin(operator);
+        _requireVaspActive(RegistryLayout.get(), id);
         return id;
     }
 
@@ -341,6 +344,6 @@ contract KycRegistry is IKycRegistry {
                 vaspId: vaspId, kind: kind, status: status, validUntil: validUntil, updatedAt: uint64(block.timestamp)
             })
         );
-        emit AccountUpdated(account, vaspId, kind, status, validUntil, nextVersion, msg.sender, reason);
+        emit AccountUpdated(account, vaspId, kind, status, validUntil, nextVersion, _msgSender(), reason);
     }
 }

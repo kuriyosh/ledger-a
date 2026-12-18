@@ -114,7 +114,15 @@ function useAction(service: string) {
   const cache = useQueryClient();
   return useMutation({
     mutationFn: (input: { path: string; payload?: object }) =>
-      api(service, input.path, jsonPost(input.payload)),
+      api(
+        service,
+        input.path,
+        jsonPost(
+          /\/(kyc\/approve|suspend|reinstate)$/.test(input.path)
+            ? { requestId: browserKey(), ...input.payload }
+            : input.payload,
+        ),
+      ),
     onSuccess: () =>
       Promise.all([
         cache.invalidateQueries({ queryKey: [service] }),
@@ -154,14 +162,12 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
         input.token === "tJPY"
           ? `/v1/treasury/${bank}/deposit`
           : "/v1/issuer/mint",
-        jsonPost(
-          {
-            ...(input.token !== "tJPY" && { token: input.token }),
-            to: input.to,
-            amount: baseAmount(input.amount),
-          },
-          { "Idempotency-Key": input.key },
-        ),
+        jsonPost({
+          ...(input.token !== "tJPY" && { token: input.token }),
+          to: input.to,
+          amount: baseAmount(input.amount),
+          requestId: input.key,
+        }),
       ),
     onSuccess: () => {
       mintIntent.current = undefined;

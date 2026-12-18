@@ -67,15 +67,21 @@ export const sessions = pgTable(
 );
 
 export const registryRequests = pgTable("registry_requests", {
+  requestId: text("request_id").notNull(),
   customerId: text("customer_id")
     .primaryKey()
     .references(() => customers.id),
   action: text("action", {
     enum: ["register", "suspend", "reinstate"],
   }).notNull(),
-  txHash: bytes("tx_hash").notNull().unique(),
-  rawTx: bytes("raw_tx").notNull(),
-  firstBlock: bigint("first_block", { mode: "bigint" }),
+  payload: jsonb("payload")
+    .$type<import("@ledgera/shared/intent").ForwardPayload>()
+    .notNull(),
+  nonce: numeric("nonce", {
+    precision: 78,
+    scale: 0,
+    mode: "bigint",
+  }).notNull(),
   createdAt: instant("created_at").notNull().defaultNow(),
 });
 

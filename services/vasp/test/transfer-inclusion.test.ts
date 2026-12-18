@@ -137,7 +137,7 @@ test("requires a tracked block and a Transfer event before confirming an execute
   );
 });
 
-test("keeps a reverted request live until the finalized deadline, then records its receipt", async () => {
+test("fails immediately on a tracked revert without waiting for the deadline", async () => {
   const reverted = fixture();
   reverted.execution.mockResolvedValue({
     ...included,
@@ -145,13 +145,7 @@ test("keeps a reverted request live until the finalized deadline, then records i
     executed: false,
   });
   await reverted.sweep();
-  expect(reverted.update).toHaveBeenCalledWith(expect.anything(), {
-    blockNumber: 8n,
-    blockHash: transferBytes(blockHash),
-    errorCode: "REVERTED",
-  });
-  reverted.finalizedRequest.mockResolvedValue({ status: "expired" });
-  await reverted.sweep();
+  expect(reverted.finalizedRequest).not.toHaveBeenCalled();
   expect(reverted.update).toHaveBeenLastCalledWith(
     expect.anything(),
     expect.objectContaining({
@@ -166,7 +160,7 @@ test("takes the actual transaction from finalized nonce evidence", async () => {
   const consumed = fixture();
   consumed.execution.mockImplementation(async (hash) =>
     hash === zeroHash
-      ? { ...included, status: "reverted", executed: false }
+      ? { ...included, matches: false, executed: false }
       : { ...included, matches: false, transactionHash: alternative },
   );
   consumed.finalizedRequest.mockResolvedValue({

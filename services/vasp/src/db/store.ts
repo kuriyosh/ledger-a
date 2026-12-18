@@ -1,14 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
+import { requestId } from "@ledgera/shared/intent";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import {
-  type Address,
-  bytesToHex,
-  getAddress,
-  type Hex,
-  keccak256,
-} from "viem";
+import { type Address, bytesToHex, getAddress, type Hex } from "viem";
+import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
 import { customers, registryRequests, sessions, wallets } from "./schema.ts";
 
@@ -26,15 +22,10 @@ type CustomerInput = Pick<
   | "email"
 >;
 export type RegistryAction = (typeof registryRequests.$inferSelect)["action"];
-export type RegistryRequest = {
-  customerId: string;
-  action: RegistryAction;
-  txHash: Hex;
-  rawTx: Hex;
-  firstBlock: bigint | null;
-  createdAt: Date;
-};
+export type RegistryRequest = typeof registryRequests.$inferSelect;
 export type RegistryResult = {
+  txHash?: Hex;
+  errorCode?: string;
   success: boolean;
   blockNumber: bigint;
   blockHash: Hex;
@@ -80,17 +71,6 @@ async function loadCustomer(db: StoreDb, customerId: string) {
   if (!row)
     throw new ServiceError("CUSTOMER_NOT_FOUND", "Customer not found", 404);
   return view(row);
-}
-
-function request(row: typeof registryRequests.$inferSelect): RegistryRequest {
-  return {
-    customerId: row.customerId,
-    action: row.action,
-    txHash: bytesToHex(row.txHash),
-    rawTx: bytesToHex(row.rawTx),
-    firstBlock: row.firstBlock,
-    createdAt: row.createdAt,
-  };
 }
 
 export class VaspStore {
@@ -239,7 +219,7 @@ export class VaspStore {
       .from(registryRequests)
       .orderBy(asc(registryRequests.createdAt))
       .limit(1);
-    return row ? request(row) : undefined;
+    return row;
   }
 
   async prepareRegistry(
@@ -249,17 +229,30 @@ export class VaspStore {
     sign: (
       address: Address,
       validUntil: Date,
-    ) => Promise<{ rawTx: Hex; firstBlock: bigint } | undefined>,
+    ) => Promise<Pick<RegistryRequest, "payload" | "nonce"> | undefined>,
+    operation = requestId(),
   ): Promise<RegistryRequest | undefined> {
     return this.db.transaction(async (tx) => {
       await tx.execute(registryLock);
       const customer = await loadCustomer(tx, id);
+      const previous = await claim(tx, operation, "admin", action, id, [
+        id,
+        action,
+      ]);
+      if (previous?.outcome) return;
       const [same] = await tx
         .select()
         .from(registryRequests)
         .where(eq(registryRequests.customerId, id));
-      if (same?.action === action) return request(same);
-      if (action === "register" && customer.kycStatus === "approved") return;
+      if (same?.requestId === operation) return same;
+      async function unchanged() {
+        await tx.execute(
+          sql`update requests set outcome='{"txHash":null}' where id=${operation}`,
+        );
+        return undefined;
+      }
+      if (action === "register" && customer.kycStatus === "approved")
+        return unchanged();
       if (
         action === "register"
           ? customer.kycStatus === "rejected"
@@ -299,25 +292,18 @@ export class VaspStore {
         });
       }
       const signed = await sign(address, validUntil);
-      if (!signed) return;
-      const { rawTx, firstBlock } = signed;
-      const createdAt = new Date();
-      const txHash = keccak256(rawTx);
+      if (!signed) return unchanged();
       if (action === "register") {
         await tx
           .update(wallets)
           .set({ validUntil })
           .where(eq(wallets.customerId, id));
       }
-      await tx.insert(registryRequests).values({
-        customerId: id,
-        action,
-        createdAt,
-        firstBlock,
-        rawTx: toBuffer(rawTx),
-        txHash: toBuffer(txHash),
-      });
-      return { customerId: id, action, rawTx, txHash, createdAt, firstBlock };
+      const [pending] = await tx
+        .insert(registryRequests)
+        .values({ requestId: operation, customerId: id, action, ...signed })
+        .returning();
+      return pending;
     });
   }
 
@@ -329,10 +315,14 @@ export class VaspStore {
         .where(
           and(
             eq(registryRequests.customerId, pending.customerId),
-            eq(registryRequests.txHash, toBuffer(pending.txHash)),
+            eq(registryRequests.requestId, pending.requestId),
           ),
         )
         .returning({ customerId: registryRequests.customerId });
+      if (matched)
+        await tx.execute(
+          sql`update requests set outcome=${JSON.stringify({ txHash: result?.txHash ?? null, errorCode: result?.success ? undefined : (result?.errorCode ?? "REGISTRY_REJECTED") })} where id=${pending.requestId}`,
+        );
       if (matched && pending.action === "register") {
         await tx
           .update(customers)
@@ -342,10 +332,11 @@ export class VaspStore {
           })
           .where(eq(customers.id, pending.customerId));
         if (result?.success) {
+          if (!result.txHash) throw Error("Missing registration transaction");
           await tx
             .update(wallets)
             .set({
-              registeredTxHash: toBuffer(pending.txHash),
+              registeredTxHash: toBuffer(result.txHash),
               registeredBlockNumber: result.blockNumber,
               registeredBlockHash: toBuffer(result.blockHash),
             })

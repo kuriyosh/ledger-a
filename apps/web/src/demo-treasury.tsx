@@ -33,7 +33,7 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
       api<{ txHash: string }>(
         "demo",
         `${path}/issue`,
-        jsonPost({ amount: baseAmount(amount) }, { "Idempotency-Key": key }),
+        jsonPost({ amount: baseAmount(amount), requestId: key }),
       ),
     onSuccess: () => {
       intent.current = undefined;

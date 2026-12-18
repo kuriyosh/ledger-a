@@ -1,6 +1,6 @@
+import { rawSequencer as registrySequencer } from "@ledgera/shared/sequencer";
 import { zeroHash } from "viem";
 import { expect, test, vi } from "vitest";
-import { registrySequencer } from "../src/chain.ts";
 
 const intent = { txHash: zeroHash, rawTx: "0x02" } as const;
 const receipt = { seq: "5", txHash: intent.txHash, forwardStatus: "queued" };

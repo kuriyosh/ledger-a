@@ -2,16 +2,10 @@ import { ledgerForwarderAbi } from "@ledgera/abis";
 import { ServiceError } from "@ledgera/shared/errors";
 import {
   type Address,
-  BaseError,
-  createPublicClient,
   decodeFunctionData,
-  encodeFunctionData,
   type Hex,
-  http,
   keccak256,
-  type LocalAccount,
   parseTransaction,
-  RpcRequestError,
   type TransactionSerialized,
 } from "viem";
 import { z } from "zod";
@@ -119,94 +113,17 @@ function matches(
 
 export function sequencerRelay(
   url: string,
-  chainId: number,
   forwarder: Address,
-  relayer: LocalAccount,
+  intents: import("./intents.ts").IntentStore,
 ) {
-  const client = createPublicClient({
-    transport: http(url, { retryCount: 0 }),
-    cacheTime: 0,
-  });
-  const { head, find } = receiptHistory(url, forwarder);
-  let tail = Promise.resolve();
-  async function send(payload: ForwardCommands): Promise<RelayResult> {
-    const requests = (Array.isArray(payload) ? payload : [payload]).map(
-      (p) => ({ ...p, gas: BigInt(p.gas), value: BigInt(p.value) }),
-    );
-    const data = Array.isArray(payload)
-      ? encodeFunctionData({
-          abi: ledgerForwarderAbi,
-          functionName: "executeAll",
-          args: [requests],
-        })
-      : encodeFunctionData({
-          abi: ledgerForwarderAbi,
-          functionName: "execute",
-          args: [requests[0]],
-        });
-    const requested = requests.reduce((sum, p) => sum + p.gas, 0n);
-    const gas =
-      (64n * requested + 62n) / 63n +
-      21000n +
-      100000n * BigInt(requests.length) +
-      40n * BigInt((data.length - 2) / 2);
-    if (gas > 60000000n)
-      return { status: "rejected", code: "GAS_LIMIT_TOO_HIGH" };
-    try {
-      await client.call({ account: relayer.address, to: forwarder, gas, data });
-    } catch (error) {
-      const cause =
-        error instanceof BaseError
-          ? error.walk((e) => e instanceof RpcRequestError)
-          : undefined;
-      if (!(cause instanceof RpcRequestError) || cause.code !== 3) throw error;
-      return { status: "rejected", code: "REVERTED" };
-    }
-    const nonce = await client.getTransactionCount({
-      address: relayer.address,
-      blockTag: "pending",
-    });
-    const raw = await relayer.signTransaction({
-      type: "eip1559",
-      to: forwarder,
-      data,
-      gas,
-      nonce,
-      chainId,
-      maxPriorityFeePerGas: 1n,
-      maxFeePerGas: 100_000_000_000n,
-    });
-    const response = await fetch(new URL("/rpc", url), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(18000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "ledgera_sendRawTransaction",
-        params: [raw],
-      }),
-    });
-    const reply = z
-      .object({ result: z.object({ receipt }) })
-      .safeParse(await response.json());
-    if (!reply.success || reply.data.result.receipt.txHash !== keccak256(raw))
-      return { status: "unavailable" };
-    return {
-      status: "accepted",
-      ...reply.data.result.receipt,
-    };
-  }
   return {
-    head,
-    find,
-    forward(payload: ForwardCommands) {
-      const result = tail
-        .then(() => send(payload))
-        .catch(() => ({ status: "unavailable" }) as const);
-      tail = result.then(() => {});
-      return result;
-    },
+    ...receiptHistory(url, forwarder),
+    finality: intents.finality,
+    forward: (
+      payload: ForwardCommands,
+      resource: string,
+      nonce: bigint,
+    ): Promise<RelayResult> => intents.forward(payload, resource, nonce),
   };
 }
 

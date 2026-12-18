@@ -20,7 +20,7 @@ contract TravelRuleComplianceTest is Test {
     TravelRuleCompliance private compliance;
 
     function setUp() public {
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0));
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );

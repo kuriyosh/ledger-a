@@ -47,7 +47,7 @@ contract AtomicSwapTest is Test {
         maker = vm.addr(MAKER_KEY);
         taker = vm.addr(TAKER_KEY);
 
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0));
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
@@ -58,7 +58,7 @@ contract AtomicSwapTest is Test {
         vm.prank(VASP_B_ADMIN);
         registry.registerAccount(maker, AccountKind.VASP_TREASURY, 0);
 
-        forwarder = new LedgerForwarder(address(registry));
+        forwarder = new LedgerForwarder(address(registry), address(this));
         TravelRuleCompliance compliance = new TravelRuleCompliance(address(registry), address(this));
         yen = new LedgerToken(
             "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)

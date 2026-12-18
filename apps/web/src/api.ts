@@ -24,7 +24,7 @@ export async function api<T>(
     );
   if (!response.ok)
     throw new ApiError(
-      data.error?.code ?? "REQUEST_FAILED",
+      data.errorCode ?? data.error?.code ?? "REQUEST_FAILED",
       response.status,
       data.error?.message ?? "通信に失敗しました",
     );

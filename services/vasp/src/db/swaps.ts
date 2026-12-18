@@ -3,6 +3,7 @@ import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
 import { bytesToHex, type Hex } from "viem";
+import { claim } from "../intents.ts";
 import type { QuoteWire } from "../quote-model.ts";
 import { quotesIssued, swaps } from "./schema.ts";
 import { findWalletOperation, transferBytes, walletLock } from "./transfers.ts";
@@ -105,7 +106,7 @@ export class SwapStore {
     return row;
   }
 
-  async submit(customerId: string, id: string, now: number) {
+  async submit(customerId: string, id: string, now: number, requestId: string) {
     return this.db.transaction(async (tx) => {
       await tx.execute(walletLock(customerId));
       const [row] = await tx
@@ -113,6 +114,7 @@ export class SwapStore {
         .from(swaps)
         .where(and(eq(swaps.customerId, customerId), eq(swaps.id, id)));
       if (!row) throw missing();
+      await claim(tx, requestId, customerId, "swap", id, id);
       if (row.status === "expired")
         throw new ServiceError("QUOTE_EXPIRED", "Quote has expired", 409);
       if (row.status !== "quoted") return row;
