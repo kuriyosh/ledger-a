@@ -16,6 +16,15 @@ export const deploymentSchema = z.object({
   environment: z.literal("raft"),
   chainId: z.int().positive(),
   receiptSigner: address,
+  relay: z.object({
+    gateway: address,
+    tokens: z.array(address).length(2),
+    registry: address,
+    swap: address,
+    forwarder: address,
+    salt: z.templateLiteral(["0x", z.string().regex(/^[0-9a-f]{64}$/)]),
+    signers: z.record(z.string(), address),
+  }),
   enforcementBlock: z.int().nonnegative(),
   auditStartBlock: z.literal(1),
   contracts: z.object({

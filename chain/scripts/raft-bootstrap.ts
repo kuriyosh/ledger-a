@@ -29,8 +29,11 @@ export async function initialize(dir: string) {
     return address;
   }
   const admin = account("ADMIN");
+  const gateway = account("GATEWAY");
+  const signers: Record<string, Address> = {};
   const relayers = [
     admin,
+    gateway,
     account("ISSUER"),
     ...[1, 2, 3].map((id) => account(`CONSORTIUM_${id}`)),
   ];
@@ -40,13 +43,17 @@ export async function initialize(dir: string) {
     "DEMO_ADMIN_TOKEN",
     "CONSORTIUM_ADMIN_TOKEN",
   ];
-  for (const bank of ["A", "B"]) {
+  for (const [index, bank] of ["A", "B"].entries()) {
     const prefix = `VASP_${bank}`;
-    relayers.push(account(`${prefix}_ADMIN`), account(`RELAYER_${bank}`));
+    account(`${prefix}_ADMIN`);
+    signers[String(index + 1)] = account(`${prefix}_ORDER`);
     account(`${prefix}_SIGNER`);
     account(`${prefix}_TREASURY`);
     secrets.push(
       `${prefix}_ADMIN_TOKEN`,
+      `${prefix}_INTENT_AUDIT_KEY`,
+      `${prefix}_GATEWAY_KEY`,
+      `${prefix}_DEMO_KEY`,
       `${prefix}_AUDITOR_KEY`,
       `${prefix}_KEY_ENCRYPTION_KEY`,
     );
@@ -62,6 +69,17 @@ export async function initialize(dir: string) {
     chainId: 202611,
     gasLimit: 60000000,
     relayers,
+    relay: {
+      gateway,
+      signers,
+      registry: getContractAddress({ from: admin, nonce: 1n }),
+      tokens: [6n, 7n].map((nonce) =>
+        getContractAddress({ from: admin, nonce }),
+      ),
+      swap: getContractAddress({ from: admin, nonce: 8n }),
+      forwarder: getContractAddress({ from: admin, nonce: 4n }),
+      salt: `0x${randomBytes(32).toString("hex")}` as Hex,
+    },
     receiptSigner: privateKeyToAccount(key).address,
     registry: getContractAddress({ from: admin, nonce: 1n }),
   };
@@ -81,7 +99,7 @@ export async function deploy(dir: string, url: string) {
   const env = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
   const address = (name: string) => getAddress(env[`${name}_ADDRESS`] ?? "");
   const admin = privateKeyToAccount(env.ADMIN_PRIVATE_KEY as Hex);
-  const { chainId, receiptSigner, registry } = JSON.parse(
+  const { chainId, receiptSigner, registry, relay } = JSON.parse(
     await readFile(join(dir, "genesis.json"), "utf8"),
   );
   const client = createPublicClient({
@@ -129,7 +147,7 @@ export async function deploy(dir: string, url: string) {
   }
   const kycRegistry = create(
     proxy,
-    create(kyc),
+    create(kyc, relay.forwarder),
     encodeFunctionData({
       abi: kyc.abi,
       functionName: "initialize",
@@ -156,7 +174,8 @@ export async function deploy(dir: string, url: string) {
       ],
     }),
   );
-  const ledgerForwarder = create(forwarder, registry);
+  const ledgerForwarder = create(forwarder, registry, relay.gateway);
+  assert.equal(ledgerForwarder, relay.forwarder);
   const travelRuleCompliance = create(compliance, registry, admin.address);
   const tJPY = create(
     token,
@@ -210,15 +229,8 @@ export async function deploy(dir: string, url: string) {
       `VASP ${name}`,
       `http://vasp-${name.toLowerCase()}:${8621 + i}`,
     );
-    call(
-      registry,
-      kyc,
-      "registerOperatorAccount",
-      address(`RELAYER_${name}`),
-      i + 1,
-      3,
-    );
   }
+  call(registry, kyc, "registerOperatorAccount", relay.gateway, 0, 3);
   for (const account of [address("ISSUER"), ...owners])
     call(registry, kyc, "registerOperatorAccount", account, 0, 4);
   call(registry, kyc, "enableEnforcement");
@@ -272,6 +284,7 @@ export async function deploy(dir: string, url: string) {
   );
   const deployment = deploymentSchema.parse({
     environment: "raft",
+    relay,
     chainId,
     receiptSigner,
     enforcementBlock: Number(receipts.at(-2)?.blockNumber),

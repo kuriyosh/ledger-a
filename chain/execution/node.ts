@@ -71,9 +71,8 @@ if (import.meta.main) {
     env.GENESIS_FILE && env.DATA_DIR && env.ETCD_URL && env.RECEIPT_KEY_FILE,
     "Missing node configuration",
   );
-  const { chainId, gasLimit, relayers, registry, receiptSigner } = JSON.parse(
-    await readFile(env.GENESIS_FILE, "utf8"),
-  );
+  const { chainId, gasLimit, relayers, registry, receiptSigner, relay } =
+    JSON.parse(await readFile(env.GENESIS_FILE, "utf8"));
   assert(
     Number.isSafeInteger(chainId) &&
       chainId > 0 &&
@@ -97,6 +96,7 @@ if (import.meta.main) {
       dataDir: env.DATA_DIR,
       chainId,
       gasLimit,
+      relay,
       registry: registry ? getAddress(registry) : undefined,
       host: env.HOST,
       port: Number(env.PORT ?? 8545),

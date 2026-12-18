@@ -12,6 +12,8 @@ export const auditorEnv = serverEnv.extend({
   AUDITOR_ADMIN_TOKEN: z.string().min(32).regex(/^\S+$/).optional(),
   INDEXER_URL: httpUrl.default("http://127.0.0.1:8640"),
   VASP_A_URL: httpUrl.optional(),
+  VASP_A_INTENT_AUDIT_KEY: z.string().min(32).optional(),
+  VASP_B_INTENT_AUDIT_KEY: z.string().min(32).optional(),
   VASP_B_URL: httpUrl.optional(),
   VASP_A_AUDITOR_KEY: z.string().regex(/^\S+$/).optional(),
   VASP_B_AUDITOR_KEY: z.string().regex(/^\S+$/).optional(),

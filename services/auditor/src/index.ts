@@ -5,6 +5,7 @@ import { startService } from "@ledgera/shared/server";
 import { AuditStore } from "./db/store.ts";
 import { auditorEnv } from "./env.ts";
 import { auditorApp } from "./http.ts";
+import { auditIntents } from "./intents.ts";
 import { createAuditRunner } from "./run.ts";
 import { auditSource, sequencerSource } from "./sources.ts";
 import { traceRoutes } from "./trace.ts";
@@ -43,10 +44,17 @@ if (env.VASP_B_URL && env.VASP_B_AUDITOR_KEY)
   });
 const app = auditorApp(store, runner.run);
 traceRoutes(app, database.db, env.INDEXER_URL, peers, env.AUDITOR_ADMIN_TOKEN);
+const intentPolling = auditIntents(
+  app,
+  database.db,
+  deployment,
+  env,
+  controller.signal,
+);
 startService(app, env, {
   onShutdown: () => controller.abort(),
   onClose: async () => {
-    await polling;
+    await Promise.all([polling, intentPolling]);
     await database.close();
   },
 });

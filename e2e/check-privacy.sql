@@ -6,7 +6,7 @@ BEGIN
   FOR relation IN
     SELECT schemaname, tablename
     FROM pg_tables
-    WHERE schemaname IN ('indexer', 'auditor', 'consortium', 'demo')
+    WHERE schemaname IN ('indexer', 'auditor', 'consortium', 'demo','gateway')
   LOOP
     EXECUTE format(
       'SELECT EXISTS (SELECT 1 FROM %I.%I AS row WHERE to_jsonb(row)::text LIKE $1 OR to_jsonb(row)::text LIKE $2)',

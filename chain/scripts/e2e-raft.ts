@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { type Address, createPublicClient, type Hex, http } from "viem";
 import {
   api,
@@ -8,6 +11,7 @@ import {
   treasuryStatus,
   waitFor,
 } from "../../e2e/support.ts";
+import { requestId } from "../../packages/shared/src/intent.ts";
 
 for (const url of [process.env.LEDGERA_WEB_URL, process.env.RAFT_RPC_URL]) {
   assert.match(url ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -54,9 +58,55 @@ async function customer(bank: string) {
   return { token, address };
 }
 const [a, b] = await Promise.all([customer(bankA), customer(bankB)]);
+const recipient = await customer(bankA);
+const dir = process.env.RAFT_DIR;
+assert(dir);
+const roles = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
+const gateway = roles.GATEWAY_ADDRESS as Address;
+const balance = () => client.getBalance({ address: gateway });
+const before = await balance();
+const rejection = {
+  requestId: requestId(),
+  toAddress: recipient.address,
+  amount: "7",
+  token: "tJPY",
+};
+const start = performance.now();
+const reject = () =>
+  api<{
+    status: string;
+    errorCode: string;
+    receiptSeq: null;
+    txHash: null;
+    id: string;
+  }>(bankA, "/v1/me/transfers", {
+    body: rejection,
+    token: a.token,
+    status: 422,
+  });
+const refused = await reject();
+console.log(
+  "Preflight rejection (HTTP ms):",
+  Math.round(performance.now() - start),
+);
+assert.equal(refused.status, "rejected");
+assert.equal(refused.errorCode, "INSUFFICIENT_AVAILABLE_BALANCE");
+assert.equal(refused.receiptSeq, null);
+assert.equal(refused.txHash, null);
+assert.equal((await reject()).id, refused.id);
+assert.equal(await balance(), before);
+await api(bankA, "/v1/me/transfers", {
+  body: { ...rejection, amount: "8" },
+  token: a.token,
+  status: 409,
+});
+await api(bankA, `/v1/me/requests/${rejection.requestId}`, {
+  token: recipient.token,
+  status: 404,
+});
 const amount = "1000000";
 for (const bank of ["a", "b"] as const) {
-  const key = randomUUID();
+  const key = requestId();
   const issued = await issueTjpy(bank, amount, key);
   assert.equal((await issueTjpy(bank, amount, key)).txHash, issued.txHash);
   assert.equal((await treasuryStatus(bank)).balance, amount);
@@ -74,7 +124,11 @@ assert.equal(
     .tJPY,
   amount,
 );
-const { id } = await api<{ id: string }>(bankA, "/v1/me/transfers", {
+const { id, requestId: transferId } = await api<{
+  id: string;
+  requestId: string;
+}>(bankA, "/v1/me/transfers", {
+  status: 202,
   body: {
     toAddress: b.address,
     token: "tJPY",
@@ -121,6 +175,29 @@ assert.equal(
   "1000000",
 );
 const receipt = await client.getTransactionReceipt({ hash: tx.txHash });
+assert.equal(receipt.from.toLowerCase(), gateway.toLowerCase());
+assert((await balance()) < before);
+for (const address of [
+  a.address,
+  b.address,
+  roles.VASP_A_ADMIN_ADDRESS,
+  roles.VASP_B_ADMIN_ADDRESS,
+  roles.VASP_A_TREASURY_ADDRESS,
+  roles.VASP_B_TREASURY_ADDRESS,
+])
+  assert.equal(await client.getBalance({ address: address as Address }), 0n);
+const stream = await fetch(
+  `${process.env.LEDGERA_WEB_URL}/api/${bankA}/v1/me/requests/${transferId}`,
+  {
+    headers: {
+      Authorization: `Bearer ${a.token}`,
+      Accept: "text/event-stream",
+    },
+    signal: AbortSignal.timeout(5000),
+  },
+);
+assert.equal(stream.status, 200);
+assert.match(await stream.text(), /"status":"confirmed"/);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
   `/v1/receipts/${tx.txHash}`,
@@ -144,6 +221,18 @@ await waitFor(async () => {
   }
 }, "Indexer and auditor did not catch up");
 await api("auditor", "/v1/fifo/run", { method: "POST" });
+await waitFor(async () => {
+  const summary = await api<{
+    vasps?: { vaspId: number; vaspSeq: number; status: string }[];
+  }>("auditor", "/v1/intents/summary");
+  if (
+    summary.vasps?.length === 2 &&
+    summary.vasps.every(
+      (v) => v.status === "verified" && v.vaspSeq >= (v.vaspId === 1 ? 6 : 2),
+    )
+  )
+    return true;
+}, "Auditor did not verify both intent chains");
 const trace = await api<{ transfers: { txHash: Hex }[] }>(
   "auditor",
   `/v1/trace/${b.address}`,

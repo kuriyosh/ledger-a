@@ -79,10 +79,10 @@ DEMO_MODE=$(node --env-file-if-exists=.env -p 'process.env.DEMO_MODE === "true"'
 export DEMO_MODE
 set -- "$@" --profile apps --profile demo
 if test "$DEMO_MODE" = true; then
-  docker compose "$@" up -d --build postgres indexer auditor vasp-a vasp-b consortium demo-tools web
+  docker compose "$@" up -d --build postgres gateway indexer auditor vasp-a vasp-b consortium demo-tools web
 else
   docker compose "$@" stop demo-tools
-  docker compose "$@" up -d --build postgres indexer auditor vasp-a vasp-b consortium web
+  docker compose "$@" up -d --build postgres gateway indexer auditor vasp-a vasp-b consortium web
 fi
 '''
 

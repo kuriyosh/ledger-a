@@ -24,13 +24,32 @@ contract KycRegistryTest is Test {
 
     function setUp() public {
         vm.warp(1000);
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0x777));
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
         registry.registerVasp(0, address(this), address(this), "ledgerA Network", "");
         registry.registerVasp(1, VASP_A_ADMIN, address(0xA3), "VASP A", "https://a.example");
         registry.registerVasp(2, VASP_B_ADMIN, address(0xB3), "VASP B", "https://b.example");
+    }
+
+    function testForwardedAdminIsScopedToVaspAndCannotActAsConsortium() public {
+        bytes memory callData = abi.encodeCall(registry.registerAccount, (CUSTOMER, AccountKind.CUSTOMER, 0));
+        vm.prank(address(0x777));
+        (bool ok,) = address(registry).call(bytes.concat(callData, bytes20(VASP_A_ADMIN)));
+        assertTrue(ok);
+        assertEq(registry.vaspOf(CUSTOMER), 1);
+        bytes memory suspend = abi.encodeCall(registry.suspendAccount, (CUSTOMER, bytes32(0)));
+        vm.prank(address(0x777));
+        (ok,) = address(registry).call(bytes.concat(suspend, bytes20(VASP_B_ADMIN)));
+        assertFalse(ok);
+        vm.prank(OTHER);
+        (ok,) = address(registry).call(bytes.concat(suspend, bytes20(VASP_A_ADMIN)));
+        assertFalse(ok);
+        vm.prank(address(0x777));
+        (ok,) = address(registry)
+            .call(bytes.concat(abi.encodeCall(registry.enableEnforcement, ()), bytes20(address(this))));
+        assertFalse(ok);
     }
 
     function testStorageLayoutMatchesExecutionClientVectors() public {
@@ -318,7 +337,7 @@ contract KycRegistryTest is Test {
     }
 
     function testImplementationCannotBeInitialized() public {
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0));
         vm.expectRevert(IKycRegistry.AlreadyInitialized.selector);
         implementation.initialize(address(this));
     }

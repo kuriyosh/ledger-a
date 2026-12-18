@@ -113,8 +113,8 @@ export function transferService(
         }
       : undefined;
     if (failedPosition && row.blockNumber === null) {
-      await store.update(row, failedPosition);
-      return false;
+      await store.update(row, { ...failedPosition, status: "failed" });
+      return true;
     }
 
     const state = await chain.finalizedRequest(
@@ -160,10 +160,22 @@ export function transferService(
 
   async function route(row: Transfer) {
     if (row.status === "submitted") {
+      if (
+        row.txHash &&
+        (await sequencer.finality?.(bytesToHex(row.txHash)))?.excluded
+      ) {
+        await store.update(row, { status: "failed", errorCode: "EXCLUDED" });
+        return;
+      }
       await resolveInclusion(row);
       return;
     }
-    if (row.status === "tr_pending") return travelRule.advance(row);
+    if (row.status === "tr_pending") {
+      await travelRule.advance(row);
+      const current = await store.get(row.customerId, row.id);
+      if (current.status === "tr_approved") await route(current);
+      return;
+    }
     let requested = row.forwardRequest;
     let initial = row.firstReceiptSeq;
     let fresh = false;
@@ -222,9 +234,8 @@ export function transferService(
       ? await sequencer.find(requested, initial)
       : undefined;
     if (!result && !fresh && (await resolveInclusion(row))) return;
-    result ??= await sequencer.forward(requested);
-    if (result.status === "rejected" && !result.receipt)
-      result = (await sequencer.find(requested, initial)) ?? result;
+    if (row.forwardNonce === null) throw Error("Missing nonce");
+    result ??= await sequencer.forward(requested, row.id, row.forwardNonce);
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });
@@ -233,13 +244,18 @@ export function transferService(
 
     const recorded = result.status === "accepted" ? result : result.receipt;
     if (!recorded) throw new Error("Missing Sequencer Receipt");
-    await store.update(row, {
+    const submitted = await store.update(row, {
       status: "submitted",
       txHash: transferBytes(recorded.txHash),
       submittedTxHash: transferBytes(recorded.txHash),
       receiptSeq: recorded.seq,
       simulationError: result.status === "accepted" ? null : result.code,
     });
+    if (submitted)
+      void sequencer
+        .finality(recorded.txHash, 6000)
+        .then(() => route(submitted))
+        .catch(() => {});
   }
 
   async function track() {
@@ -312,7 +328,7 @@ export function transferService(
             errorName: error instanceof Error ? error.name : "Error",
           });
       }
-      await setTimeout(2_000, undefined, { signal }).catch(() => {});
+      await setTimeout(350, undefined, { signal }).catch(() => {});
     }
   }
 
@@ -320,18 +336,19 @@ export function transferService(
     async create(
       id: string,
       command: {
+        requestId: string;
         to: Address;
         symbol: keyof Chain["tokens"];
         amount: bigint;
         beneficiaryName?: Transfer["beneficiaryName"];
       },
     ) {
-      return view(
-        await store.create(id, {
-          ...command,
-          token: chain.tokens[command.symbol],
-        }),
-      );
+      const row = await store.create(id, {
+        ...command,
+        token: chain.tokens[command.symbol],
+      });
+      if (row.status === "created") await route(row).catch(() => {});
+      return view(await store.get(id, row.id));
     },
     async list(id: string, limit: number) {
       return (await store.list(id, limit)).map(view);

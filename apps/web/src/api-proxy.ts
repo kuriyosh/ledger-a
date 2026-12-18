@@ -11,7 +11,9 @@ const vasp: Rule[] = [
   { method: "POST", path: /^\/v1\/(customers|session)$/ },
   {
     method: "GET",
-    path: new RegExp(`^/v1/me(?:/(?:balances|transfers|swaps)(?:/${id})?)?$`),
+    path: new RegExp(
+      `^/v1/me(?:/(?:balances|transfers|swaps|requests)(?:/${id})?)?$`,
+    ),
     auth: "user",
   },
   {
@@ -92,6 +94,7 @@ function services(env: Environment): Record<string, Service> {
           method: "GET",
           path: /^\/v1\/fifo\/(summary|entries|violations|exclusions)$/,
         },
+        { method: "GET", path: /^\/v1\/intents\/summary$/ },
         { method: "POST", path: /^\/v1\/fifo\/run$/ },
         {
           method: "GET",
@@ -200,7 +203,12 @@ export async function proxyApi(
   )
     return failure(403, "ORIGIN_NOT_ALLOWED", "この画面から操作してください");
 
-  const headers = new Headers({ Accept: "application/json" });
+  const stream =
+    route.startsWith("/v1/me/requests/") &&
+    request.headers.get("Accept") === "text/event-stream";
+  const headers = new Headers({
+    Accept: stream ? "text/event-stream" : "application/json",
+  });
   if (rule.auth === "admin") {
     if (!target.token)
       return failure(
@@ -217,7 +225,7 @@ export async function proxyApi(
   }
   for (const name of [
     "Content-Type",
-    "Idempotency-Key",
+
     "X-Consortium-Member",
   ]) {
     const value = request.headers.get(name);
@@ -240,7 +248,11 @@ export async function proxyApi(
       signal: AbortSignal.timeout(40_000),
     });
     const type = response.headers.get("Content-Type");
-    if (response.body && !type?.toLowerCase().startsWith("application/json"))
+    if (
+      response.body &&
+      !type?.toLowerCase().startsWith("application/json") &&
+      !(stream && type?.startsWith("text/event-stream"))
+    )
       return failure(502, "INVALID_UPSTREAM", "サービスの応答形式が違います");
     return new Response(response.body, {
       status: response.status,

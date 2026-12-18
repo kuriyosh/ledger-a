@@ -40,7 +40,7 @@ contract LedgerTokenTest is Test {
     function setUp() public {
         vm.warp(1000);
         alice = vm.addr(ALICE_KEY);
-        KycRegistry implementation = new KycRegistry();
+        KycRegistry implementation = new KycRegistry(address(0));
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
@@ -57,7 +57,7 @@ contract LedgerTokenTest is Test {
         registry.registerAccount(TREASURY, AccountKind.VASP_TREASURY, 0);
         vm.stopPrank();
 
-        forwarder = new LedgerForwarder(address(registry));
+        forwarder = new LedgerForwarder(address(registry), address(this));
         compliance = new TravelRuleCompliance(address(registry), address(this));
         token = new LedgerToken(
             "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)

@@ -87,6 +87,7 @@ function fixture(initial: Partial<Swap> = {}) {
   };
   const sequencer = {
     head: vi.fn(),
+    finality: vi.fn(),
     find: vi.fn(),
     forward: vi.fn(),
   };
@@ -134,7 +135,11 @@ describe("swap settlement", () => {
     const test = fixture();
     test.sequencer.forward.mockResolvedValue({ status: "unavailable" });
     await test.sweep();
-    expect(test.sequencer.forward).toHaveBeenCalledWith(commands);
+    expect(test.sequencer.forward).toHaveBeenCalledWith(
+      commands,
+      test.read().id,
+      test.read().forwardNonce,
+    );
     test.sequencer.find.mockResolvedValue({
       status: "accepted",
       seq: 2n,
@@ -174,26 +179,21 @@ describe("swap settlement", () => {
     });
   });
 
-  it("keeps a request rejected without a Sequencer Receipt until expiry is finalized", async () => {
+  it("settles a preflight rejection without waiting for expiry", async () => {
     const test = fixture();
     test.sequencer.forward.mockResolvedValue({
       status: "rejected",
       code: "FORWARD_REVERT",
     });
     await test.sweep();
-    expect(test.read()).toMatchObject({
-      status: "submitted",
-      simulationError: "FORWARD_REVERT",
-    });
-    test.chain.finalizedRequest.mockResolvedValue({ status: "expired" });
-    await test.sweep();
+
     expect(test.read()).toMatchObject({
       status: "failed",
       errorCode: "FORWARD_REVERT",
     });
   });
 
-  it("keeps a reverted receipt through expiry and accepts a tracked replacement", async () => {
+  it("records a tracked revert immediately and checks successful execution effects", async () => {
     const test = fixture({
       txHash: transferBytes(hash),
       submittedTxHash: transferBytes(hash),
@@ -203,7 +203,7 @@ describe("swap settlement", () => {
     test.chain.receipt.mockResolvedValue(receipt("reverted"));
     await test.sweep();
     expect(test.read()).toMatchObject({
-      status: "submitted",
+      status: "failed",
       errorCode: "QuoteExpired",
       blockNumber: 3n,
     });

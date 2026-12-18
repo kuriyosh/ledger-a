@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
+import { requestId } from "@ledgera/shared/intent";
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
 import {
   customers,
@@ -21,6 +23,7 @@ type Vault = ReturnType<typeof createWalletVault>;
 export type Transfer = typeof transfers.$inferSelect;
 export type ForwardPayload = NonNullable<Transfer["forwardRequest"]>;
 export type TransferCommand = {
+  requestId?: string;
   to: Address;
   token: Address;
   amount: bigint;
@@ -90,6 +93,7 @@ export async function findWalletOperation(
 export function transferJson(row: Transfer, tokenSymbol: string) {
   return {
     id: row.id,
+    requestId: row.direction === "out" ? row.id.slice(3) : null,
     direction: row.direction,
     counterpartyAddress: getAddress(bytesToHex(row.counterpartyAddress)),
     counterpartyVaspId: row.counterpartyVaspId,
@@ -121,6 +125,21 @@ export class TransferStore {
   async create(customerId: string, command: TransferCommand) {
     return this.db.transaction(async (tx) => {
       await tx.execute(walletLock(customerId));
+      const id = command.requestId ?? requestId();
+      const resource = `tr_${id}`;
+      const prior = await claim(tx, id, customerId, "transfer", resource, [
+        command.token,
+        command.to,
+        command.amount,
+        command.beneficiaryName,
+      ]);
+      if (prior) {
+        const [row] = await tx
+          .select()
+          .from(transfers)
+          .where(eq(transfers.id, prior.resource));
+        return row;
+      }
       const [customer] = await tx
         .select({ status: customers.kycStatus })
         .from(customers)
@@ -145,7 +164,7 @@ export class TransferStore {
       const [created] = await tx
         .insert(transfers)
         .values({
-          id: transferId(),
+          id: resource,
           customerId,
           direction: "out",
           status: "created",

@@ -1,8 +1,9 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
+import { browserKey } from "./browser";
 import {
   baseAmount,
   displayAmount,
@@ -25,6 +26,7 @@ type Customer = {
   address: string | null;
 };
 type Operation = {
+  requestId: string;
   id: string;
   status: string;
   receiptSeq: string | null;
@@ -162,20 +164,64 @@ function Progress({
   first: Operation;
   headers: HeadersInit;
 }) {
+  const auth = new Headers(headers).get("Authorization") ?? "";
+  const route = `/v1/me/requests/${first.requestId}`;
+  const cache = useQueryClient();
   const result = useQuery({
-    queryKey: [
-      service,
-      "wallet",
-      new Headers(headers).get("Authorization"),
-      path,
-      first.id,
-    ],
-    queryFn: () => api<Operation>(service, `${path}/${first.id}`, { headers }),
+    queryKey: [service, "wallet", auth, path, first.id],
+    queryFn: () => api<Operation>(service, route, { headers }),
     initialData: first,
-    refetchInterval: (query) =>
-      terminal.has(query.state.data?.status ?? "") ? false : 1_000,
+    refetchInterval: (q) =>
+      terminal.has(q.state.data?.status ?? "") ? false : 5000,
   });
   const row = result.data;
+  const done = terminal.has(row.status);
+  useEffect(() => {
+    if (done) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function subscribe() {
+      const response = await fetch(`/api/${service}${route}`, {
+        headers: { Authorization: auth, Accept: "text/event-stream" },
+        signal,
+      });
+      if (!response.ok || !response.body) return;
+      const reader = response.body
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      let buffer = "";
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        buffer += chunk.value;
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          if (!frame.startsWith("data: ")) continue;
+          const update: Operation = JSON.parse(frame.slice(6));
+          if (signal.aborted) return;
+          cache.setQueryData([service, "wallet", auth, path, first.id], update);
+          if (terminal.has(update.status)) {
+            void cache.invalidateQueries({ queryKey: [service, "wallet"] });
+            return;
+          }
+        }
+      }
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const connect = () => {
+      void subscribe()
+        .catch(() => {})
+        .finally(() => {
+          if (!signal.aborted) timer = setTimeout(connect, 1000);
+        });
+    };
+    connect();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [service, route, auth, cache, path, first.id, done]);
   return (
     <div className="operation" aria-live="polite">
       <Status value={row.status} />
@@ -197,13 +243,18 @@ function TransferForm({
   busy: boolean;
 }) {
   const cache = useQueryClient();
+  const retry = useRef<{ body: string; requestId: string }>(undefined);
   const transfer = useMutation({
     mutationFn: (form: Record<string, string>) => {
+      const body = JSON.stringify(form);
+      if (retry.current?.body !== body)
+        retry.current = { body, requestId: browserKey() };
       return api<Operation>(
         service,
         "/v1/me/transfers",
         jsonPost(
           {
+            requestId: retry.current.requestId,
             toAddress: form.address,
             token: form.token,
             amount: baseAmount(form.amount),
@@ -220,7 +271,14 @@ function TransferForm({
         ),
       );
     },
-    onSuccess: () => cache.invalidateQueries({ queryKey: [service, "wallet"] }),
+    onSuccess: () => {
+      retry.current = undefined;
+      return cache.invalidateQueries({ queryKey: [service, "wallet"] });
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status < 500)
+        retry.current = undefined;
+    },
   });
   return (
     <Section title="送金">
@@ -302,6 +360,7 @@ function SwapForm({
       ),
     onSuccess: () => setTime(Date.now()),
   });
+  const swapIds = useRef(new Map<string, string>());
   const execute = useMutation({
     mutationFn: (input: { quoteId: string }) =>
       api<Operation>(
@@ -310,6 +369,11 @@ function SwapForm({
         jsonPost(
           {
             quoteId: input.quoteId,
+            requestId:
+              swapIds.current.get(input.quoteId) ??
+              swapIds.current
+                .set(input.quoteId, browserKey())
+                .get(input.quoteId),
           },
           headers,
         ),

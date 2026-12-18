@@ -33,7 +33,9 @@ const customerInput = z.object({
   email,
 });
 const customerId = z.string().regex(/^[AB]-\d{6,19}$/);
+const requestId = z.uuidv7().lowercase();
 const transferInput = z.strictObject({
+  requestId,
   toAddress: z
     .string()
     .refine((value) => isAddress(value, { strict: false }))
@@ -56,6 +58,7 @@ const authHash = (value: string) => createHash("sha256").update(value).digest();
 const swapId = z.string().regex(/^q_[0-9a-f]{32}$/);
 const swapInput = z.strictObject({
   quoteId: swapId,
+  requestId,
 });
 function signedJson(bytes: Uint8Array): unknown {
   try {
@@ -84,6 +87,7 @@ export function vaspApp(
   quotes: ReturnType<typeof quoteService>,
   swaps: ReturnType<typeof swapService>,
   alerts: ReturnType<typeof alertService>,
+  intents: import("./intents.ts").IntentStore,
 ) {
   const app = serviceApp("vasp");
   const knownAdmin = authHash(`Bearer ${adminToken}`);
@@ -133,12 +137,15 @@ export function vaspApp(
       await context.req.json().catch(() => undefined),
     );
     const accepted = await transfers.create(customer.id, {
+      requestId: transfer.requestId,
       to: transfer.toAddress,
       symbol: transfer.token,
       amount: transfer.amount,
       beneficiaryName: transfer.beneficiaryName,
     });
-    return context.json(accepted, 201);
+    if (accepted.status === "failed" && !accepted.receiptSeq)
+      return context.json({ ...accepted, status: "rejected" }, 422);
+    return context.json(accepted, 202);
   });
   app.get("/v1/me/transfers", async (context) => {
     const customer = await session(context.req.header("Authorization"));
@@ -180,11 +187,20 @@ export function vaspApp(
   for (const action of registryActions) {
     const route = action === "register" ? "kyc/approve" : action;
     app.post(`/v1/admin/customers/:id/${route}`, async (context) => {
+      const input = parse(
+        z.strictObject({ requestId }),
+        await context.req.json().catch(() => null),
+      );
       const updated = await service.mutate(
         parse(customerId, context.req.param("id")),
         action,
+        input.requestId,
       );
-      return context.json({ ...updated.customer, txHash: updated.txHash });
+      return context.json({
+        ...updated.customer,
+        requestId: input.requestId,
+        txHash: updated.txHash,
+      });
     });
   }
   app.post("/v1/me/swaps/quote", async (context) => {
@@ -216,7 +232,70 @@ export function vaspApp(
       swapInput,
       await context.req.json().catch(() => undefined),
     );
-    return context.json(await swaps.submit(customer.id, input.quoteId), 201);
+    const row = await swaps.submit(customer.id, input.quoteId, input.requestId);
+    if (row.status === "failed" && !row.receiptSeq)
+      return context.json(
+        { ...row, requestId: input.requestId, status: "rejected" },
+        422,
+      );
+    return context.json({ ...row, requestId: input.requestId }, 202);
+  });
+  app.get("/v1/me/requests/:id", async (c) => {
+    const customer = await session(c.req.header("Authorization"));
+    const id = parse(requestId, c.req.param("id"));
+    const request = await intents.status(customer.id, id);
+    const read = async () => {
+      const row =
+        request.kind === "swap"
+          ? await swaps.get(customer.id, request.resource)
+          : await transfers.get(customer.id, request.resource);
+      return { ...row, requestId: id };
+    };
+    const initial = await read();
+    if (c.req.header("Accept") !== "text/event-stream") return c.json(initial);
+    let stopped = false;
+    return new Response(
+      new ReadableStream({
+        cancel() {
+          stopped = true;
+        },
+        async start(controller) {
+          const encoder = new TextEncoder();
+          let latest = "";
+          let row = initial;
+          for (
+            let i = 0;
+            i < 120 && !stopped && !c.req.raw.signal.aborted;
+            i++
+          ) {
+            const value = JSON.stringify(row);
+            if (value !== latest) {
+              controller.enqueue(encoder.encode(`data: ${value}\n\n`));
+              latest = value;
+            }
+            if (
+              [
+                "failed",
+                "confirmed",
+                "expired",
+                "tr_expired",
+                "tr_rejected",
+              ].includes(row.status)
+            )
+              break;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            row = await read();
+          }
+          if (!stopped) controller.close();
+        },
+      }),
+      {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-store",
+        },
+      },
+    );
   });
   app.get("/v1/me/swaps", async (context) => {
     const customer = await session(context.req.header("Authorization"));

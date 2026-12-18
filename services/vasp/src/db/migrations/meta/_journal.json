@@ -50,6 +50,13 @@
       "when": 1795468449197,
       "tag": "0006_aml-alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795468449198,
+      "tag": "0007_intents",
+      "breakpoints": true
     }
   ]
 }
