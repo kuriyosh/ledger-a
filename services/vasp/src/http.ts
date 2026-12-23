@@ -8,9 +8,8 @@ import type { alertService } from "./alerts.ts";
 import type { registryChain } from "./chain.ts";
 import type { customerService } from "./customers.ts";
 import type { VaspStore } from "./db/store.ts";
-import { quoteInput, rfqInput } from "./quote-model.ts";
+import { quoteInput, swapSettingsInput } from "./quote-model.ts";
 import type { quoteService } from "./quotes.ts";
-import type { swapService } from "./swaps.ts";
 import type { transferService } from "./transfers.ts";
 import {
   confirmInput,
@@ -84,8 +83,7 @@ export function vaspApp(
   adminToken: string,
   transfers: ReturnType<typeof transferService>,
   travelRule: ReturnType<typeof travelRuleService>,
-  quotes: ReturnType<typeof quoteService>,
-  swaps: ReturnType<typeof swapService>,
+  swaps: ReturnType<typeof quoteService>,
   alerts: ReturnType<typeof alertService>,
   intents: import("./intents.ts").IntentStore,
 ) {
@@ -216,7 +214,7 @@ export function vaspApp(
       await context.req.json().catch(() => undefined),
     );
     return context.json(
-      await quotes.acquire(customer.id, customer.address, input),
+      await swaps.acquire(customer.id, customer.address, input),
       201,
     );
   });
@@ -233,12 +231,7 @@ export function vaspApp(
       await context.req.json().catch(() => undefined),
     );
     const row = await swaps.submit(customer.id, input.quoteId, input.requestId);
-    if (row.status === "failed" && !row.receiptSeq)
-      return context.json(
-        { ...row, requestId: input.requestId, status: "rejected" },
-        422,
-      );
-    return context.json({ ...row, requestId: input.requestId }, 202);
+    return context.json(row, 202);
   });
   app.get("/v1/me/requests/:id", async (c) => {
     const customer = await session(c.req.header("Authorization"));
@@ -278,6 +271,8 @@ export function vaspApp(
                 "failed",
                 "confirmed",
                 "expired",
+                "cancelled",
+                "rejected",
                 "tr_expired",
                 "tr_rejected",
               ].includes(row.status)
@@ -311,19 +306,36 @@ export function vaspApp(
       await swaps.get(customer.id, parse(swapId, context.req.param("id"))),
     );
   });
-  app.post("/vasp/v1/rfq/quotes", async (context) => {
-    const caller = await verifyHttpRequest(
-      context.req.raw,
-      travelRule.resolveVasp,
-    );
+  app.post("/v1/me/swaps/:id/cancel", async (context) => {
+    const customer = await session(context.req.header("Authorization"));
     return context.json(
-      await quotes.issue(
-        caller.vaspId,
-        parse(rfqInput, signedJson(caller.body)),
-        caller.digest,
+      await swaps.decide(
+        parse(swapId, context.req.param("id")),
+        "cancel",
+        customer.id,
       ),
     );
   });
+  app.get("/v1/admin/swaps", async (context) =>
+    context.json(await swaps.overview()),
+  );
+  app.get("/v1/admin/swaps/:id/balances", async (context) =>
+    context.json(await swaps.balances(parse(swapId, context.req.param("id")))),
+  );
+  app.post("/v1/admin/swaps/settings", async (context) =>
+    context.json(
+      await swaps.configure(
+        parse(swapSettingsInput, await context.req.json().catch(() => null)),
+      ),
+    ),
+  );
+  for (const action of ["approve", "reject"] as const) {
+    app.post(`/v1/admin/swaps/:id/${action}`, async (context) =>
+      context.json(
+        await swaps.decide(parse(swapId, context.req.param("id")), action),
+      ),
+    );
+  }
 
   const travelRoot = "/vasp/v1/travel-rule/transfers";
   const verified = (request: Request) =>

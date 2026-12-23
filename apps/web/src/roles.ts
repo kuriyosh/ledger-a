@@ -26,7 +26,7 @@ export const roles = [
   {
     path: "/issuer",
     label: "発行体（信託）",
-    description: "tJPY の発行と自己勘定残高の確認",
+    description: "tJPY・tUSD の発行状況と自己勘定残高の確認",
     section: "事業者",
     demoOnly: true,
   },

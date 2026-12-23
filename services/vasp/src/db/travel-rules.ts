@@ -19,7 +19,11 @@ import type {
   TravelMessage,
 } from "../travel-rule-model.ts";
 import { transfers, travelRuleMessages } from "./schema.ts";
-import { type Transfer, transferBytes } from "./transfers.ts";
+import {
+  outgoingRequestId,
+  type Transfer,
+  transferBytes,
+} from "./transfers.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 type MessageRow = typeof travelRuleMessages.$inferSelect;
@@ -147,14 +151,25 @@ export class TravelRuleStore {
 
   async listing(direction?: Direction) {
     const rows = await this.db
-      .select()
+      .select({ row: travelRuleMessages, transferId: transfers.id })
       .from(travelRuleMessages)
+      .leftJoin(
+        transfers,
+        and(
+          eq(travelRuleMessages.direction, "out"),
+          eq(transfers.direction, "out"),
+          eq(transfers.refId, travelRuleMessages.refId),
+        ),
+      )
       .where(
         direction ? eq(travelRuleMessages.direction, direction) : undefined,
       )
       .orderBy(desc(travelRuleMessages.createdAt));
-    return rows.map((row) => ({
+    return rows.map(({ row, transferId }) => ({
       ...peerView(row),
+      requestId:
+        row.payload.requestId ??
+        (transferId ? outgoingRequestId(transferId) : null),
       status: row.status,
       message: row.payload,
       direction: row.direction,

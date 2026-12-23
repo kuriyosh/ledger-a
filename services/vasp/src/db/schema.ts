@@ -188,6 +188,12 @@ export const travelRuleMessages = pgTable(
   ],
 );
 
+export const swapSettings = pgTable("swap_settings", {
+  id: integer("id").primaryKey(),
+  rate: text("rate").notNull(),
+  enabled: boolean("enabled").notNull(),
+});
+
 export const swaps = pgTable(
   "swaps",
   {
@@ -197,9 +203,25 @@ export const swaps = pgTable(
       .references(() => customers.id),
     quoteHash: bytes("quote_hash").notNull().unique(),
     quote: jsonb("quote").$type<QuoteWire>().notNull(),
-    makerSignature: bytes("maker_signature").notNull(),
+    makerSignature: bytes("maker_signature"),
+    makerNonce: numeric("maker_nonce", {
+      precision: 78,
+      scale: 0,
+      mode: "bigint",
+    }),
+    requestId: text("request_id").unique(),
+    rate: text("rate"),
     status: text("status", {
-      enum: ["quoted", "submitted", "confirmed", "failed", "expired"],
+      enum: [
+        "quoted",
+        "pending",
+        "cancelled",
+        "rejected",
+        "submitted",
+        "confirmed",
+        "failed",
+        "expired",
+      ],
     }).notNull(),
     txHash: bytes("tx_hash"),
     submittedTxHash: bytes("gateway_tx_hash"),

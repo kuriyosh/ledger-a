@@ -55,7 +55,7 @@ contract AtomicSwapTest is Test {
         registry.registerVasp(2, VASP_B_ADMIN, VASP_B_ADMIN, "VASP B", "");
         vm.prank(VASP_A_ADMIN);
         registry.registerAccount(taker, AccountKind.CUSTOMER, 0);
-        vm.prank(VASP_B_ADMIN);
+        vm.prank(VASP_A_ADMIN);
         registry.registerAccount(maker, AccountKind.VASP_TREASURY, 0);
 
         forwarder = new LedgerForwarder(address(registry), address(this));
@@ -153,12 +153,32 @@ contract AtomicSwapTest is Test {
         assertFalse(swap.isNonceUsed(maker, quote.nonce));
     }
 
+    function testDeliveryFailureRollsBackBothApprovalsAndBothForwarderNonces() public {
+        vm.prank(maker);
+        dollars.approve(address(swap), 0);
+        Quote memory quote = _quote();
+        quote.makerAmount = 21;
+        ERC2771Forwarder.ForwardRequestData[] memory requests = _batch(quote, _sign(quote));
+        vm.expectRevert(abi.encodeWithSelector(LedgerToken.InsufficientUnfrozenBalance.selector, maker, 20, 21));
+        forwarder.executeAll(requests);
+        _assertUnfilled();
+        assertEq(yen.allowance(taker, address(swap)), 0);
+        assertEq(dollars.allowance(maker, address(swap)), 0);
+        assertEq(forwarder.nonces(taker), 0);
+        assertEq(forwarder.nonces(maker), 0);
+        assertFalse(swap.isNonceUsed(maker, quote.nonce));
+    }
+
     function testForwarderBatchesApproveAndFill() public {
+        vm.prank(maker);
+        dollars.approve(address(swap), 0);
         Quote memory quote = _quote();
         forwarder.executeAll(_batch(quote, _sign(quote)));
         _assertFilled();
         assertEq(yen.allowance(taker, address(swap)), 0);
         assertEq(forwarder.nonces(taker), 2);
+        assertEq(forwarder.nonces(maker), 1);
+        assertEq(dollars.allowance(maker, address(swap)), 0);
     }
 
     function testBlockedTakerCannotApproveOrSwap() public {
@@ -247,12 +267,16 @@ contract AtomicSwapTest is Test {
         view
         returns (ERC2771Forwarder.ForwardRequestData[] memory requests)
     {
-        requests = new ERC2771Forwarder.ForwardRequestData[](2);
-        requests[0] = _request(address(yen), abi.encodeCall(IERC20.approve, (address(swap), quote.takerAmount)), 0);
-        requests[1] = _request(address(swap), abi.encodeCall(IAtomicSwap.fill, (quote, signature)), 1);
+        requests = new ERC2771Forwarder.ForwardRequestData[](3);
+        requests[0] =
+            _request(TAKER_KEY, address(yen), abi.encodeCall(IERC20.approve, (address(swap), quote.takerAmount)), 0);
+        requests[1] = _request(
+            MAKER_KEY, address(dollars), abi.encodeCall(IERC20.approve, (address(swap), quote.makerAmount)), 0
+        );
+        requests[2] = _request(TAKER_KEY, address(swap), abi.encodeCall(IAtomicSwap.fill, (quote, signature)), 1);
     }
 
-    function _request(address target, bytes memory data, uint256 nonce)
+    function _request(uint256 key, address target, bytes memory data, uint256 nonce)
         private
         view
         returns (ERC2771Forwarder.ForwardRequestData memory request)
@@ -264,11 +288,12 @@ contract AtomicSwapTest is Test {
                 DOMAIN_TYPEHASH, keccak256("ledgerA Forwarder"), keccak256("1"), block.chainid, address(forwarder)
             )
         );
+        address signer = vm.addr(key);
         bytes32 structHash =
-            keccak256(abi.encode(REQUEST_TYPEHASH, taker, target, 0, gasLimit, nonce, deadline, keccak256(data)));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(TAKER_KEY, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
+            keccak256(abi.encode(REQUEST_TYPEHASH, signer, target, 0, gasLimit, nonce, deadline, keccak256(data)));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
         request = ERC2771Forwarder.ForwardRequestData({
-            from: taker,
+            from: signer,
             to: target,
             value: 0,
             gas: gasLimit,

@@ -57,6 +57,13 @@
       "when": 1795468449198,
       "tag": "0007_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797679969000,
+      "tag": "0008_manual_swaps",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { browserKey } from "./browser";
+import { SwapHistory, type SwapRow } from "./swap-history";
 import {
   baseAmount,
   displayAmount,
@@ -47,6 +48,8 @@ const terminal = new Set([
   "confirmed",
   "failed",
   "expired",
+  "cancelled",
+  "rejected",
   "tr_rejected",
   "tr_expired",
 ]);
@@ -391,7 +394,11 @@ function SwapForm({
     : 0;
 
   return (
-    <Section title="交換">
+    <Section title="スワップ">
+      <p className="small-note">
+        所属 VASP
+        の自己勘定と交換します。申請後の承認期限は10分です。承認待ちの間は残高を拘束しません。
+      </p>
       <form
         className="form-grid"
         onSubmit={(event) => {
@@ -416,10 +423,20 @@ function SwapForm({
           </select>
         </label>
         <label>
-          買う金額（{buy}）<input name="amount" inputMode="decimal" required />
+          買う金額（{buy}）
+          <input
+            name="amount"
+            inputMode="decimal"
+            disabled={quote.isPending || execute.isPending}
+            onChange={() => quote.reset()}
+            required
+          />
         </label>
         <div className="full button-row">
-          <button type="submit" disabled={busy || quote.isPending}>
+          <button
+            type="submit"
+            disabled={busy || quote.isPending || execute.isPending}
+          >
             見積もりを取得
           </button>
         </div>
@@ -432,7 +449,7 @@ function SwapForm({
             {displayAmount(offer.buyAmount)} {buy} を受け取る
           </p>
           <p>
-            1 tUSD = {offer.rate} tJPY · 残り {seconds} 秒
+            1 tUSD = {offer.rate} tJPY · 見積もりの有効期限まで {seconds} 秒
           </p>
           <div className="button-row">
             <button
@@ -445,20 +462,16 @@ function SwapForm({
               }
               onClick={() => execute.mutate({ quoteId: offer.quoteId })}
             >
-              実行する
+              交換を申請する
             </button>
           </div>
         </div>
       )}
       <ErrorNotice error={execute.error} />
       {execute.data && (
-        <Progress
-          key={execute.data.id}
-          service={service}
-          path="/v1/me/swaps"
-          first={execute.data}
-          headers={headers}
-        />
+        <p role="status">
+          申請を受け付けました。状況はスワップ履歴で確認できます。
+        </p>
       )}
     </Section>
   );
@@ -501,7 +514,7 @@ function Account({
   const swaps = useQuery({
     queryKey: [service, "wallet", token, "swaps"],
     queryFn: () =>
-      api<{ swaps: Operation[] }>(service, "/v1/me/swaps?limit=12", {
+      api<{ swaps: SwapRow[] }>(service, "/v1/me/swaps?limit=100", {
         headers,
       }),
     enabled: ready,
@@ -549,10 +562,20 @@ function Account({
           />
           <TransferForm service={service} headers={headers} busy={busy} />
           <SwapForm service={service} headers={headers} busy={busy} />
-          <Section title="履歴">
-            {!(
-              transfers.data?.transfers.length || swaps.data?.swaps.length
-            ) && <p className="notice">取引はまだありません。</p>}
+          <Section title="スワップ履歴">
+            {swaps.data && (
+              <SwapHistory
+                service={service}
+                rows={swaps.data.swaps}
+                headers={headers}
+              />
+            )}
+            <ErrorNotice error={swaps.error} />
+          </Section>
+          <Section title="送金・入金履歴">
+            {!transfers.data?.transfers.length && (
+              <p className="notice">取引はまだありません。</p>
+            )}
             <ul className="history">
               {transfers.data?.transfers.map((row) => (
                 <li key={row.id}>
@@ -564,15 +587,8 @@ function Account({
                   {row.errorCode && <span>{reason(row.errorCode)}</span>}
                 </li>
               ))}
-              {swaps.data?.swaps.map((row) => (
-                <li key={row.id}>
-                  <span>交換</span>
-                  <Status value={row.status} />
-                  {row.errorCode && <span>{reason(row.errorCode)}</span>}
-                </li>
-              ))}
             </ul>
-            <ErrorNotice error={transfers.error ?? swaps.error} />
+            <ErrorNotice error={transfers.error} />
           </Section>
         </>
       )}

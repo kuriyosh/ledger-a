@@ -11,6 +11,7 @@ import {
   treasuryStatus,
   waitFor,
 } from "../../e2e/support.ts";
+import { verifySwaps } from "../../e2e/swaps.ts";
 import { requestId } from "../../packages/shared/src/intent.ts";
 
 for (const url of [process.env.LEDGERA_WEB_URL, process.env.RAFT_RPC_URL]) {
@@ -21,12 +22,16 @@ const client = createPublicClient({
   cacheTime: 0,
 });
 assert.equal(await client.getChainId(), 202611);
-const overview = () =>
-  api<{ totalSupply: string; issues: { status: string; txHash: Hex }[] }>(
-    "demo",
-    "/v1/issuer/overview",
-  );
-assert.equal((await overview()).totalSupply, "0");
+const overview = (token?: "tJPY" | "tUSD") =>
+  api<{
+    totalSupply: string;
+    treasuries: Record<"a" | "b", { minted: string; balance: string }>;
+    issues: { status: string; txHash: Hex }[];
+  }>("demo", `/v1/issuer/overview${token ? `?token=${token}` : ""}`);
+const initial = await overview();
+assert.equal(initial.totalSupply, "0");
+assert.equal(initial.treasuries.a.minted, "0");
+assert.equal(initial.treasuries.b.minted, "0");
 const bankA = "vasp-a",
   bankB = "vasp-b";
 async function customer(bank: string) {
@@ -104,6 +109,17 @@ await api(bankA, `/v1/me/requests/${rejection.requestId}`, {
   token: recipient.token,
   status: 404,
 });
+const usdIssue = { token: "tUSD", amount: "3456789", requestId: requestId() };
+const mintUsd = () =>
+  api<{ txHash: Hex }>("demo", "/v1/treasury/a/issue", { body: usdIssue });
+const usdTx = await mintUsd();
+assert.equal((await mintUsd()).txHash, usdTx.txHash);
+await api("demo", "/v1/treasury/a/issue", {
+  body: { ...usdIssue, token: "tJPY" },
+  status: 409,
+});
+assert.equal((await treasuryStatus("a")).balances.tUSD, usdIssue.amount);
+assert.equal((await overview()).totalSupply, "0");
 const amount = "1000000";
 for (const bank of ["a", "b"] as const) {
   const key = requestId();
@@ -119,11 +135,40 @@ assert.deepEqual(
 );
 await depositTjpy("a", a.address, amount);
 assert.equal((await treasuryStatus("a")).balance, "0");
+await issueTjpy("b", "500000", requestId());
+const { treasuries } = await overview();
+assert.equal(treasuries.a.minted, amount);
+assert.equal(treasuries.a.balance, "0");
+assert.equal(treasuries.b.minted, "1500000");
+assert.equal(treasuries.b.balance, "1500000");
+await api("demo", "/v1/treasury/a/deposit", {
+  body: { token: "tUSD", to: a.address, amount: "1000000" },
+});
+const usd = await overview("tUSD");
+assert.equal(usd.totalSupply, usdIssue.amount);
+assert.equal(usd.treasuries.a.minted, usdIssue.amount);
+assert.equal(usd.treasuries.a.balance, "2456789");
+assert.equal(usd.treasuries.b.minted, "0");
+assert.equal(usd.treasuries.b.balance, "0");
+assert.deepEqual(
+  usd.issues.map((row) => row.txHash),
+  [usdTx.txHash],
+);
+assert.deepEqual((await treasuryStatus("a")).balances, {
+  tJPY: "0",
+  tUSD: "2456789",
+});
+assert.equal(
+  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .tUSD,
+  "1000000",
+);
 assert.equal(
   (await api<{ tJPY: string }>(bankA, "/v1/me/balances", { token: a.token }))
     .tJPY,
   amount,
 );
+await verifySwaps(client, a, recipient.token);
 const { id, requestId: transferId } = await api<{
   id: string;
   requestId: string;
@@ -154,16 +199,30 @@ const refId = await waitFor(async () => {
   const tx = await status();
   if (!tx.refId) return;
   const { messages } = await api<{
-    messages: { refId: Hex; status: string; nameMatch: boolean }[];
+    messages: {
+      refId: Hex;
+      requestId: string;
+      status: string;
+      nameMatch: boolean;
+    }[];
   }>(bankB, "/v1/admin/travel-rule?direction=in");
   const item = messages.find(
     (item) => item.refId === tx.refId && item.status === "pending",
   );
   if (item) {
+    assert.equal(item.requestId, transferId);
     assert(item.nameMatch);
     return item.refId;
   }
 }, "Missing Travel Rule approval request");
+const sent = await api<{ messages: { refId: Hex; requestId: string }[] }>(
+  bankA,
+  "/v1/admin/travel-rule?direction=out",
+);
+assert.equal(
+  sent.messages.find((row) => row.refId === refId)?.requestId,
+  transferId,
+);
 await api(bankB, `/v1/admin/travel-rule/${refId}/approve`, { method: "POST" });
 const tx = await waitFor(async () => {
   const tx = await status();

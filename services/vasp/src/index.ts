@@ -79,25 +79,21 @@ const sequencer = sequencerRelay(
   deployments.contracts.ledgerForwarder,
   intents,
 );
-const maker =
-  env.MARKET_MAKER_ENABLED && env.TREASURY_PRIVATE_KEY
-    ? {
-        signer: privateKeyToAccount(env.TREASURY_PRIVATE_KEY),
-        ttl: env.RFQ_TTL_SEC,
-        rate: env.RFQ_RATE_JPY_PER_USD,
-      }
-    : undefined;
-const quotes = quoteService(swapStore, chain, transferReader, deployments, {
-  ownId: env.VASP_ID,
-  vaspSigner: signer,
-  makerId: env.MARKET_MAKER_VASP_ID,
-  maker,
-});
-await quotes.verifyMaker();
+const maker = env.TREASURY_PRIVATE_KEY
+  ? privateKeyToAccount(env.TREASURY_PRIVATE_KEY)
+  : undefined;
+await swapStore.initialize(env.RFQ_RATE_JPY_PER_USD);
+const quotes = quoteService(
+  swapStore,
+  chain,
+  deployments,
+  env.VASP_ID,
+  maker?.address,
+);
 const swaps = swapService(
   swapStore,
   transferStore,
-  swapChain(chain.client, deployments, transferReader),
+  swapChain(chain.client, deployments, transferReader, maker),
   sequencer,
 );
 const transfers = transferService(
@@ -144,18 +140,17 @@ const app = vaspApp(
   transfers,
   travelRule,
   quotes,
-  swaps,
   alerts,
   intents,
 );
 intents.routes(app, env.INTENT_AUDIT_KEY);
-if (env.DEMO_KEY && env.TREASURY_PRIVATE_KEY)
+if (env.DEMO_KEY && maker)
   treasuryRoutes(
     app,
     database.db,
     env.DEMO_KEY,
     admin,
-    privateKeyToAccount(env.TREASURY_PRIVATE_KEY),
+    maker,
     chain,
     deployments,
     env.VASP_ID,

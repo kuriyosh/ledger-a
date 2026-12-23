@@ -35,6 +35,16 @@ test("rejects invalid amounts without converting malformed strings to BigInt", (
     expect(travelMessage.safeParse({ ...fixture, amount }).success).toBe(false);
 });
 
+test("accepts an optional UUIDv7 request ID without changing the attestation", () => {
+  const requestId = "0193f836-a000-7000-8000-000000000001";
+  const message = travelMessage.parse({ ...fixture, requestId });
+  expect(message.requestId).toBe(requestId);
+  expect(proofOf(message)).toEqual(proofOf(travelMessage.parse(fixture)));
+  expect(
+    travelMessage.safeParse({ ...fixture, requestId: zeroHash }).success,
+  ).toBe(false);
+});
+
 test("keeps identifying fields out of the attestation and normalizes names for comparison", () => {
   expect(proofTyped(proofOf(travelMessage.parse(fixture)))).toEqual({
     refId: zeroHash,

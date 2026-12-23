@@ -24,6 +24,7 @@ export function treasuryRoutes(
     z.strictObject({
       action: z.literal("deposit"),
       requestId: z.uuidv7(),
+      token: z.enum(["tJPY", "tUSD"]).optional(),
       to: z
         .string()
         .regex(/^0x[0-9a-fA-F]{40}$/)
@@ -66,7 +67,9 @@ export function treasuryRoutes(
     async function submit() {
       const plan = await chain.reader.sign(signer, [
         {
-          to: register ? network.contracts.kycRegistry : network.contracts.tJPY,
+          to: register
+            ? network.contracts.kycRegistry
+            : network.contracts[input.token ?? "tJPY"],
           gas: 400000n,
           data,
         },

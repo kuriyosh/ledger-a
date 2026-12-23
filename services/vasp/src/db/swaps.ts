@@ -1,19 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
-import { and, asc, desc, eq, gt, sql } from "drizzle-orm";
-import { bytesToHex, type Hex } from "viem";
+import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import type { Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { QuoteWire } from "../quote-model.ts";
-import { quotesIssued, swaps } from "./schema.ts";
+import { customers, swapSettings, swaps } from "./schema.ts";
 import { findWalletOperation, transferBytes, walletLock } from "./transfers.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 export type Swap = typeof swaps.$inferSelect;
-type QuoteEntry = { quote: QuoteWire; signature: Hex };
 type Change = Partial<
   Pick<
-    typeof swaps.$inferInsert,
+    Swap,
     | "status"
     | "txHash"
     | "submittedTxHash"
@@ -22,6 +21,8 @@ type Change = Partial<
     | "receiptSeq"
     | "firstReceiptSeq"
     | "forwardNonce"
+    | "makerNonce"
+    | "makerSignature"
     | "forwardFirstBlock"
     | "forwardRequests"
     | "simulationError"
@@ -29,110 +30,117 @@ type Change = Partial<
   >
 >;
 const missing = () =>
-  new ServiceError("SWAP_NOT_FOUND", "Quote or swap not found", 404);
+  new ServiceError("SWAP_NOT_FOUND", "交換申請が見つかりません。", 404);
+const conflict = () =>
+  new ServiceError("SWAP_CONFLICT", "この申請はすでに処理されています。", 409);
+const now = () => Math.floor(Date.now() / 1000);
+export const approvalWindow = 600;
 
 export class SwapStore {
   private readonly db: Database;
-
   constructor(db: Database) {
     this.db = db;
   }
 
-  async issue(entry: QuoteEntry, quoteHash: Hex, digest: Hex, vaspId: number) {
-    const record = {
-      nonce: BigInt(entry.quote.nonce),
-      quote: entry.quote,
-      signature: transferBytes(entry.signature),
-      quoteHash: transferBytes(quoteHash),
-      requestDigest: transferBytes(digest),
-      requestedByVaspId: vaspId,
-      expiresAt: new Date(entry.quote.expiry * 1000),
-    };
-    const [inserted] = await this.db
-      .insert(quotesIssued)
-      .values(record)
-      .onConflictDoNothing({ target: quotesIssued.requestDigest })
+  async initialize(rate: string) {
+    await this.db
+      .insert(swapSettings)
+      .values({ id: 1, rate, enabled: true })
+      .onConflictDoNothing();
+  }
+  async settings() {
+    const [settings] = await this.db.select().from(swapSettings);
+    return settings;
+  }
+  async configure(input: { rate: string; enabled: boolean }) {
+    const [settings] = await this.db
+      .update(swapSettings)
+      .set(input)
+      .where(eq(swapSettings.id, 1))
       .returning();
-    if (inserted) return entry;
-    const [previous] = await this.db
-      .select()
-      .from(quotesIssued)
-      .where(eq(quotesIssued.requestDigest, record.requestDigest));
-    if (!previous) throw new Error("Issued quote is missing");
-    return { quote: previous.quote, signature: bytesToHex(previous.signature) };
+    return settings;
   }
-
-  async quote(customerId: string, received: QuoteEntry, digest: Hex) {
+  async quote(customerId: string, quote: QuoteWire, rate: string, hash: Hex) {
     const id = `q_${randomUUID().replaceAll("-", "")}`;
-    const quoteHash = transferBytes(digest);
-    const [created] = await this.db
-      .insert(swaps)
-      .values({
-        id,
-        customerId,
-        quoteHash,
-        quote: received.quote,
-        makerSignature: transferBytes(received.signature),
-        status: "quoted",
-      })
-      .onConflictDoNothing({ target: swaps.quoteHash })
-      .returning({ id: swaps.id });
-    if (created) return created.id;
-    const [previous] = await this.db
-      .select({ id: swaps.id })
-      .from(swaps)
-      .where(
-        and(eq(swaps.customerId, customerId), eq(swaps.quoteHash, quoteHash)),
-      );
-    if (!previous) throw missing();
-    return previous.id;
+    await this.db.insert(swaps).values({
+      id,
+      customerId,
+      quote,
+      rate,
+      quoteHash: transferBytes(hash),
+      status: "quoted",
+    });
+    return id;
   }
-
   async list(customerId: string, limit: number) {
     return this.db
       .select()
       .from(swaps)
-      .where(eq(swaps.customerId, customerId))
-      .orderBy(desc(swaps.createdAt), desc(swaps.id))
+      .where(and(eq(swaps.customerId, customerId), isNotNull(swaps.requestId)))
+      .orderBy(desc(sql`${swaps.status} = 'pending'`), desc(swaps.createdAt))
       .limit(limit);
   }
-
-  async get(customerId: string, id: string) {
+  async history() {
+    return this.db
+      .select({
+        row: swaps,
+        familyName: customers.familyName,
+        givenName: customers.givenName,
+      })
+      .from(swaps)
+      .innerJoin(customers, eq(customers.id, swaps.customerId))
+      .where(isNotNull(swaps.requestId))
+      .orderBy(desc(sql`${swaps.status} = 'pending'`), desc(swaps.createdAt))
+      .limit(100);
+  }
+  async get(id: string, customerId?: string) {
     const [row] = await this.db
       .select()
       .from(swaps)
-      .where(and(eq(swaps.customerId, customerId), eq(swaps.id, id)));
+      .where(
+        and(
+          eq(swaps.id, id),
+          customerId === undefined
+            ? undefined
+            : eq(swaps.customerId, customerId),
+        ),
+      );
     if (!row) throw missing();
     return row;
   }
-
-  async submit(customerId: string, id: string, now: number, requestId: string) {
+  async submit(
+    customerId: string,
+    id: string,
+    requestId: string,
+    hash: (quote: QuoteWire) => Hex,
+  ) {
     return this.db.transaction(async (tx) => {
-      await tx.execute(walletLock(customerId));
       const [row] = await tx
         .select()
         .from(swaps)
-        .where(and(eq(swaps.customerId, customerId), eq(swaps.id, id)));
+        .where(and(eq(swaps.id, id), eq(swaps.customerId, customerId)))
+        .for("update");
       if (!row) throw missing();
-      await claim(tx, requestId, customerId, "swap", id, id);
-      if (row.status === "expired")
-        throw new ServiceError("QUOTE_EXPIRED", "Quote has expired", 409);
-      if (row.status !== "quoted") return row;
-      if (row.quote.expiry <= now)
-        throw new ServiceError("QUOTE_EXPIRED", "Quote has expired", 409);
-      const occupied = await findWalletOperation(tx, customerId);
-      if (occupied)
+      if (row.requestId === requestId) return row;
+      if (row.status !== "quoted" || row.quote.expiry <= now())
+        throw conflict();
+      const [settings] = await tx.select().from(swapSettings).for("share");
+      if (!settings.enabled || settings.rate !== row.rate)
         throw new ServiceError(
-          "OPERATION_IN_PROGRESS",
-          "A wallet operation is in progress",
+          "QUOTE_CHANGED",
+          "交換条件が変更されました。見積もりを取り直してください。",
           409,
-          { id: occupied.id },
         );
+      await claim(tx, requestId, customerId, "swap", id, id);
+      const quote = { ...row.quote, expiry: now() + approvalWindow };
       const [updated] = await tx
         .update(swaps)
         .set({
-          status: "submitted",
-          errorCode: null,
+          requestId,
+          quote,
+          quoteHash: transferBytes(hash(quote)),
+          status: "pending",
+          createdAt: new Date(),
           updatedAt: new Date(),
         })
         .where(eq(swaps.id, id))
@@ -140,21 +148,55 @@ export class SwapStore {
       return updated;
     });
   }
-
-  async pending(after: string | undefined, limit: number) {
+  async decide(
+    row: Swap,
+    decision:
+      | { status: "cancelled" | "rejected" }
+      | { status: "failed"; errorCode: string }
+      | { status: "submitted" },
+  ) {
+    return this.db.transaction(async (tx) => {
+      if (decision.status === "submitted") {
+        await tx.execute(walletLock(row.customerId));
+        if (await findWalletOperation(tx, row.customerId))
+          throw new ServiceError(
+            "OPERATION_IN_PROGRESS",
+            "この顧客の取引を処理しています。",
+            409,
+          );
+      }
+      const [updated] = await tx
+        .update(swaps)
+        .set({
+          status: decision.status,
+          errorCode: decision.status === "failed" ? decision.errorCode : null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(swaps.id, row.id),
+            eq(swaps.status, "pending"),
+            sql`(${swaps.quote}->>'expiry')::bigint > extract(epoch from clock_timestamp())`,
+          ),
+        )
+        .returning();
+      if (!updated) throw conflict();
+      return updated;
+    });
+  }
+  async pending() {
+    // All customers share the same treasury forwarder nonce. Wait for finality before signing the next swap.
     return this.db
       .select()
       .from(swaps)
-      .where(
-        and(
-          eq(swaps.status, "submitted"),
-          after === undefined ? undefined : gt(swaps.id, after),
-        ),
+      .where(eq(swaps.status, "submitted"))
+      .orderBy(
+        desc(isNotNull(swaps.forwardRequests)),
+        asc(swaps.updatedAt),
+        asc(swaps.id),
       )
-      .orderBy(asc(swaps.id))
-      .limit(limit);
+      .limit(1);
   }
-
   async update(row: Swap, change: Change) {
     const [updated] = await this.db
       .update(swaps)
@@ -169,15 +211,14 @@ export class SwapStore {
       .returning();
     return updated as Swap | undefined;
   }
-
-  async recordExpired(now: number) {
+  async recordExpired(time: number) {
     await this.db
       .update(swaps)
       .set({ status: "expired", updatedAt: new Date() })
       .where(
         and(
-          eq(swaps.status, "quoted"),
-          sql`(${swaps.quote}->>'expiry')::bigint <= ${now}`,
+          sql`${swaps.status} in ('quoted','pending')`,
+          sql`(${swaps.quote}->>'expiry')::bigint <= ${time}`,
         ),
       );
   }

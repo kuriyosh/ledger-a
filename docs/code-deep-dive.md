@@ -76,7 +76,7 @@
 | --- | --- | --- |
 | [1. 口座開設](#1-口座開設) | 顧客が口座開設を申し込む | VASP の `POST /v1/customers` |
 | [2. KYC の承認とチェーンへの登録](#2-kyc-の承認とチェーンへの登録) | VASP 管理者が KYC を承認する | VASP の `POST /v1/admin/customers/:id/kyc/approve` |
-| [3. tJPY の発行](#3-tjpy-の発行) | VASP 管理者が発行体に発行を依頼する | demo-tools の `POST /v1/treasury/:vasp/issue` |
+| [3. tJPY と tUSD の発行](#3-tjpy-と-tusd-の発行) | VASP 管理者が発行体に発行を依頼する | demo-tools の `POST /v1/treasury/:vasp/issue` |
 | [4. 自己勘定から顧客への振替](#4-自己勘定から顧客への振替) | VASP 管理者が顧客に入金する | demo-tools の `POST /v1/treasury/:vasp/deposit` |
 | [5. 送金](#5-送金) | 顧客が送金を依頼する | VASP の `POST /v1/me/transfers` と送金ワーカー |
 | [6. tJPY と tUSD の交換](#6-tjpy-と-tusd-の交換) | 顧客が見積もりを取り、交換を依頼する | VASP の `POST /v1/me/swaps/quote`、`POST /v1/me/swaps` と送金ワーカー |
@@ -133,9 +133,9 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
 
 **テスト**　応答待ちの状態から再開しても、同じアドレスと取引ハッシュで承認されることを確かめる。 [`services/vasp/test/kyc.integration.test.ts:23`](../services/vasp/test/kyc.integration.test.ts#L23)
 
-## 3. tJPY の発行
+## 3. tJPY と tUSD の発行
 
-- **きっかけ**　VASP 管理画面の「tJPY の発行と自己勘定」で発行額を入力する。画面は demo-tools の `POST /v1/treasury/:vasp/issue` を呼ぶ。 [`apps/web/src/demo-treasury.tsx:31`](../apps/web/src/demo-treasury.tsx#L31)
+- **きっかけ**　VASP 管理画面の「発行と自己勘定」で発行通貨を選び、発行額を入力する。画面は demo-tools の `POST /v1/treasury/:vasp/issue` を呼ぶ。 [`apps/web/src/demo-treasury.tsx:31`](../apps/web/src/demo-treasury.tsx#L31)
 - **エントリポイント**　[`services/demo-tools/src/index.ts:74`](../services/demo-tools/src/index.ts#L74) にあるハンドラ。
 
 ```text
@@ -149,14 +149,14 @@ POST /v1/treasury/:vasp/issue          services/demo-tools/src/index.ts
                └─ EVM: LedgerToken.mint    contracts/src/LedgerToken.sol
 ```
 
-1. ハンドラは VASP と金額、操作を識別する `requestId`を確かめ、[`services/demo-tools/src/treasury.ts:237`](../services/demo-tools/src/treasury.ts#L237) の `issue` を呼ぶ。実際の処理は [`services/demo-tools/src/treasury.ts:82`](../services/demo-tools/src/treasury.ts#L82) にある。`issue` は、同じキーの操作が記録済みなら、新しく発行せずにその結果を返す。
+1. ハンドラは VASP、通貨、金額、操作を識別する `requestId` を確かめ、[`services/demo-tools/src/treasury.ts:237`](../services/demo-tools/src/treasury.ts#L237) の `issue` を呼ぶ。実際の処理は [`services/demo-tools/src/treasury.ts:82`](../services/demo-tools/src/treasury.ts#L82) にある。`issue` は、同じキーの操作が記録済みなら、新しく発行せずにその結果を返す。
 2. `issue` は [`services/demo-tools/src/mint.ts:260`](../services/demo-tools/src/mint.ts#L260) の `submit` に、取引を準備する関数を渡す。この関数は、まず [`services/demo-tools/src/treasury.ts:67`](../services/demo-tools/src/treasury.ts#L67) の `issue` で、発行先の自己勘定が登録簿に登録され有効であることを確かめる。次に [`services/demo-tools/src/mint.ts:74`](../services/demo-tools/src/mint.ts#L74) の `mint` を呼ぶ。`mint` は `LedgerToken.mint(自己勘定, 金額)` の呼び出しを作り、[`services/demo-tools/src/mint.ts:84`](../services/demo-tools/src/mint.ts#L84) の `build` が発行体の鍵でチェーン上の取引に署名する。
 3. `submit` は署名済み取引とハッシュをデモ用 DB に保存し、[`services/demo-tools/src/mint.ts:191`](../services/demo-tools/src/mint.ts#L191) の `settle` を呼ぶ。`settle` は [`packages/shared/src/sequencer.ts:74`](../packages/shared/src/sequencer.ts#L74) の `submit` で Sequencer の `POST /rpc` に送り（フロー 7）、チェーンの実行結果に応じて記録を `confirmed` か `failed` に更新する。
 4. チェーンでは [`contracts/src/LedgerToken.sol:75`](../contracts/src/LedgerToken.sol#L75) の `mint` が動く。呼び出せるのは発行権限を持つアドレスだけである。残高を増やす前に、[`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update` が発行先の保有資格を確かめる。
 
 VASP A・B それぞれの自己勘定が登録簿に未登録のときは、`issue` が発行の前に所属 VASP へ登録を依頼する。
 
-発行体画面は demo-tools の `GET /v1/issuer/overview` で結果を表示する。ハンドラ（[`services/demo-tools/src/index.ts:53`](../services/demo-tools/src/index.ts#L53)）は [`services/demo-tools/src/treasury.ts:171`](../services/demo-tools/src/treasury.ts#L171) の `issuerOverview` を呼び、同じブロック時点の総供給量と各 VASP の自己勘定残高をチェーンから読んで、DB の発行履歴と合わせて返す。
+発行体画面は demo-tools の `GET /v1/issuer/overview` に `token` で通貨を指定する。発行・入金・発行状況の取得では、通貨を省略すると tJPY が使われる。ハンドラ（[`services/demo-tools/src/index.ts:53`](../services/demo-tools/src/index.ts#L53)）は [`services/demo-tools/src/treasury.ts:171`](../services/demo-tools/src/treasury.ts#L171) の `issuerOverview` を呼び、同じブロック時点の総供給量と各 VASP の自己勘定残高をチェーンから読んで、DB の発行履歴と合わせて返す。
 
 ## 4. 自己勘定から顧客への振替
 
@@ -173,7 +173,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 1. [demo-tools](../services/demo-tools/src/treasury.ts) は `deposit` で所属 VASP の内部 API に依頼する。
 2. [VASP](../services/vasp/src/treasury.ts) は振替先が自社の有効な顧客であることを確かめる。
-3. VASP は自己勘定の鍵で `transfer` に署名し、署名付き送信意図を DB に保存する。
+3. VASP は指定された通貨の `transfer` に自己勘定の鍵で署名し、署名付き送信意図を DB に保存する。
 4. Gateway が事前実行し、成功した場合のみ外側の取引に署名する。
 5. チェーンでは [`contracts/src/LedgerForwarder.sol:20`](../contracts/src/LedgerForwarder.sol#L20) の `execute` が [`contracts/src/LedgerForwarder.sol:32`](../contracts/src/LedgerForwarder.sol#L32) の `_execute` を呼ぶ。`_execute` は依頼の署名者（自己勘定）が登録簿で有効であることを確かめ、署名者の名義でトークンの `transfer` を呼ぶ。トークン側では [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update` が、送り手と受け手の保有資格を確かめてから残高を移す。
 
@@ -262,58 +262,45 @@ HTTP のハンドラは送金を DB に保存して応答を返す。宛先の�
 
 ## 6. tJPY と tUSD の交換
 
-- **きっかけ**　顧客がウォレット画面で見積もりを取り、その見積もりで交換を実行する。画面は VASP の `POST /v1/me/swaps/quote` と `POST /v1/me/swaps` を順に呼ぶ。 [`apps/web/src/wallet.tsx:289`](../apps/web/src/wallet.tsx#L289) · [`apps/web/src/wallet.tsx:305`](../apps/web/src/wallet.tsx#L305)
-- **エントリポイント**　3 つある。
-  - 見積もり: [`services/vasp/src/http.ts:190`](../services/vasp/src/http.ts#L190) にある `POST /v1/me/swaps/quote` のハンドラ。
-  - 交換の依頼: [`services/vasp/src/http.ts:207`](../services/vasp/src/http.ts#L207) にある `POST /v1/me/swaps` のハンドラ。
-  - 依頼後の処理: フロー 5 と同じ送金ワーカーの `poll`。送金の処理を終えてから [`services/vasp/src/swaps.ts:188`](../services/vasp/src/swaps.ts#L188) の `sweep` を呼ぶ。
-
-標準構成ではマーケットメイカーを起動しない。以下は、VASP B が交換用の残高を持ち、見積もりに署名する場合の処理である。検証方法は[交換を試す場合](demo.md#交換を試す場合)を参照。
+顧客の交換相手は所属 VASP の自己勘定である。各社は[管理画面](../apps/web/src/swap-history.tsx)でレートと新規申請の受付可否を設定する。外部への見積もり依頼は行わない。[交換の操作手順](demo.md#交換を試す場合)も参照。
 
 ```text
 [HTTP] POST /v1/me/swaps/quote                 services/vasp/src/http.ts
 └─ quoteService.acquire                         services/vasp/src/quotes.ts
-   ├─ ──HTTP──▶ VASP B POST /vasp/v1/rfq/quotes
-   │     └─ quoteService.issue                  services/vasp/src/quotes.ts
+   ├─ priceTrade                               services/vasp/src/quote-model.ts
    └─ SwapStore.quote                           services/vasp/src/db/swaps.ts
 
 [HTTP] POST /v1/me/swaps                        services/vasp/src/http.ts
-└─ swapService.submit                           services/vasp/src/swaps.ts
-   └─ SwapStore.submit                          services/vasp/src/db/swaps.ts
+└─ quoteService.submit → SwapStore.submit        承認待ち
+
+[HTTP] POST /v1/admin/swaps/:id/approve         管理者による承認
+└─ quoteService.decide → SwapStore.decide        決済処理中
 
 [ワーカー] poll → swapService.sweep → process   services/vasp/src/swaps.ts
 ├─ 未送信
 │  ├─ swapChain.plan                            services/vasp/src/swap-chain.ts
 │  └─ sequencerRelay.forward → Gateway → Sequencer POST /rpc（フロー 7）
-│        └─ EVM: LedgerForwarder.executeAll → LedgerToken.approve、AtomicSwap.fill
+│        └─ EVM: LedgerForwarder.executeAll → 顧客 approve、自己勘定 approve、顧客 fill
 └─ 送信済み
    └─ settle → swapChain.receipt → confirm      services/vasp/src/swaps.ts
 ```
 
-![AtomicSwap が tJPY と tUSD を同じ取引で移転する](figures/atomic-swap.drawio.svg)
+### 見積もりと手動承認
 
-### 見積もりを取る
-
-1. 見積もりのハンドラは、顧客が承認済みのウォレットを持つことを確かめ、[`services/vasp/src/quotes.ts:134`](../services/vasp/src/quotes.ts#L134) の `acquire` を呼ぶ。`acquire` は、交換の相手方である VASP B が登録簿で有効であることを確かめ、VASP B の `POST /vasp/v1/rfq/quotes` に HTTP 署名付きで問い合わせる。
-2. VASP B では、[`services/vasp/src/http.ts:235`](../services/vasp/src/http.ts#L235) のハンドラが [`services/vasp/src/quotes.ts:80`](../services/vasp/src/quotes.ts#L80) の `issue` を呼ぶ。`issue` は、依頼者のアドレスが問い合わせ元の VASP に所属し、保有資格を持つことを確かめる。続いてレートから金額を計算する。見積もり（双方のアドレス、2 つの通貨と金額、期限）に自己勘定の鍵で署名して返す。
-3. VASP A の `acquire` は、返ってきた見積もりが依頼と一致することと、署名者が VASP B の自己勘定であることを検証する。[`services/vasp/src/db/swaps.ts:64`](../services/vasp/src/db/swaps.ts#L64) の `SwapStore.quote` で保存し、見積もり ID を顧客に返す。
-
-### 交換を依頼する
-
-4. 交換のハンドラは見積もり ID を [`services/vasp/src/swaps.ts:179`](../services/vasp/src/swaps.ts#L179) の `submit` に渡す。`submit` は [`services/vasp/src/db/swaps.ts:108`](../services/vasp/src/db/swaps.ts#L108) の `SwapStore.submit` を呼ぶ。見積もりが期限内で、同じウォレットに進行中の操作がなければ、状態を `submitted` にする。ハンドラは即時拒否なら HTTP 422、処理中なら HTTP 202 を返す。
+1. [見積もり処理](../services/vasp/src/quotes.ts)は売買通貨と金額を検証し、自己勘定を `maker`、顧客を `taker` とする未署名の見積もりを保存する。購入額を指定した場合、支払額は最小単位で切り上げる。
+2. 申請時に双方の所属・口座種別・利用可能残高と現在のレートを確認する。見積もりから申請までにレートが変われば再見積もりが必要。申請が受理されるとレートは固定され、承認期限は申請から 10 分になる。双方の残高は拘束しない。
+3. 管理者は `approve` または `reject`、顧客は `POST /v1/me/swaps/:id/cancel` で取り消しを選ぶ。[SwapStore](../services/vasp/src/db/swaps.ts) は期限内かつ `pending` の行だけを更新する。承認時に残高などを再確認し、不足すれば `failed`、承認されたら `submitted` となる。
 
 ### ワーカーがチェーンに送る
 
-5. 送金ワーカーの `poll` は `sweep` を呼び、`sweep` は未完了の交換を 1 件ずつ [`services/vasp/src/swaps.ts:117`](../services/vasp/src/swaps.ts#L117) の `process` に渡す。
-6. まだ Sequencer に送っていない交換では、`process` が [`services/vasp/src/swap-chain.ts:33`](../services/vasp/src/swap-chain.ts#L33) の `plan` を呼ぶ。`plan` は 2 件の依頼を作り、顧客の鍵で署名する。1 件目は、顧客が渡す通貨を `AtomicSwap` が引き出せるようにする `approve`。2 件目は、見積もりと VASP B の署名を渡す `AtomicSwap.fill` である。
-7. `process` は 2 件の依頼を DB に保存し、フロー 5 と同じ代理送信処理に渡す。[共通パッケージ](../packages/shared/src/intent.ts) の `calldata` は、2 件を `LedgerForwarder.executeAll` の呼び出し 1 回にまとめる。
-8. チェーンでは [`contracts/src/LedgerForwarder.sol:25`](../contracts/src/LedgerForwarder.sol#L25) の `executeAll` が、`approve`、`fill` の順に実行する。[`contracts/src/AtomicSwap.sol:29`](../contracts/src/AtomicSwap.sol#L29) の `fill` は、呼び出し元が見積もりの依頼者であること、期限内であること、見積もりが未使用であること、VASP B の署名が正しいことを確かめる。その後、顧客から VASP B へ、VASP B から顧客へと 2 つの通貨を移す。どこかで失敗すると取引全体が取り消されるので、片方の通貨だけが移ることはない。
+4. [ワーカー](../services/vasp/src/swaps.ts)は同じ自己勘定の nonce を共有するため、承認済みの申請を 1 件ずつ処理する。[swapChain.plan](../services/vasp/src/swap-chain.ts) は見積もりに自己勘定の鍵で署名し、双方の `approve` と顧客の `fill` を作る。許可先は `AtomicSwap`、許可額はそれぞれの支払額に限る。
+5. [署名と通番の検証](vasp-intent.md)を経て [LedgerForwarder](../contracts/src/LedgerForwarder.sol) の `executeAll` が 3 操作を順に実行する。[AtomicSwap.fill](../contracts/src/AtomicSwap.sol) は依頼者、期限、見積もりの未使用と自己勘定の署名を検証し、両通貨を移転する。失敗すれば両方の移転と移転許可がすべて巻き戻る。
 
 ### 結果を確かめる
 
-9. 送信済みの交換では、`process` は [`services/vasp/src/swaps.ts:41`](../services/vasp/src/swaps.ts#L41) の `settle` を呼ぶ。`settle` は [`services/vasp/src/swap-chain.ts:73`](../services/vasp/src/swap-chain.ts#L73) の `receipt` でチェーンの実行結果を読み、見積もりに対応する `Filled` イベントがあれば、[`services/vasp/src/swaps.ts:56`](../services/vasp/src/swaps.ts#L56) の `confirm` で状態を `confirmed` にする。
+6. 送信済みの交換では、`process` は [`services/vasp/src/swaps.ts:41`](../services/vasp/src/swaps.ts#L41) の `settle` を呼ぶ。`settle` は [`services/vasp/src/swap-chain.ts:73`](../services/vasp/src/swap-chain.ts#L73) の `receipt` でチェーンの実行結果を読み、見積もりに対応する `Filled` イベントがあれば、[`services/vasp/src/swaps.ts:56`](../services/vasp/src/swaps.ts#L56) の `confirm` で状態を `confirmed` にする。
 
-**テスト**　[`contracts/test/AtomicSwap.t.sol:156`](../contracts/test/AtomicSwap.t.sol#L156) は `approve` と `fill` がまとめて成功することを、[`contracts/test/AtomicSwap.t.sol:97`](../contracts/test/AtomicSwap.t.sol#L97) は期限切れの見積もりを拒否することを確かめる。
+**テスト**　[コントラクトテスト](../contracts/test/AtomicSwap.t.sol)で両通貨の移転と失敗時の巻き戻し、[E2E](../e2e/swaps.ts)で手動承認、レートの固定、両方向の交換を確認する。
 
 ## 7. Sequencer の受付
 

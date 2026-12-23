@@ -90,10 +90,12 @@ export async function findWalletOperation(
   return swap;
 }
 
+export const outgoingRequestId = (transferId: string) => transferId.slice(3);
+
 export function transferJson(row: Transfer, tokenSymbol: string) {
   return {
     id: row.id,
-    requestId: row.direction === "out" ? row.id.slice(3) : null,
+    requestId: row.direction === "out" ? outgoingRequestId(row.id) : null,
     direction: row.direction,
     counterpartyAddress: getAddress(bytesToHex(row.counterpartyAddress)),
     counterpartyVaspId: row.counterpartyVaspId,

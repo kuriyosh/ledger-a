@@ -114,6 +114,7 @@ function reason(data?: Hex) {
 type Signed = {
   intentHash: Hex;
   firstNonce: string;
+  makerNonce?: string;
   rawTx: Hex;
   signature: Hex;
 };
@@ -209,7 +210,9 @@ async function processRelay(body: RelayBody) {
   let gas: number;
   try {
     await verifyIntent(network, body);
-    gas = (await validateCalls(network, body)).gas;
+    const policy = await validateCalls(network, body);
+    assert(policy.role !== "swap" || body.makerNonce !== undefined);
+    gas = policy.gas;
   } catch {
     throw new ServiceError("INVALID_INTENT", "Invalid relay", 400);
   }
@@ -291,6 +294,7 @@ async function processRelay(body: RelayBody) {
     const signed = {
       intentHash,
       firstNonce,
+      makerNonce: body.makerNonce,
       rawTx,
       signature: await sign(
         account,

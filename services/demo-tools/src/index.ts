@@ -14,6 +14,7 @@ import {
   depositCustomerInput,
   issueInput,
   treasuryService,
+  treasuryToken,
   vaspParam,
 } from "./treasury.ts";
 
@@ -58,7 +59,10 @@ function authorize(header?: string) {
 const app = serviceApp("demo-tools");
 app.get("/v1/issuer/overview", async (context) => {
   authorize(context.req.header("Authorization"));
-  return context.json(await treasury.issuerOverview());
+  const token = treasuryToken.safeParse(context.req.query("token"));
+  if (!token.success)
+    throw new ServiceError("INVALID_REQUEST", "通貨が不明です。", 400);
+  return context.json(await treasury.issuerOverview(token.data));
 });
 app.post("/v1/issuer/mint", async (context) => {
   authorize(context.req.header("Authorization"));
@@ -88,11 +92,11 @@ app.post("/v1/treasury/:vasp/issue", async (context) => {
   if (!vasp.success || !input.success)
     throw new ServiceError(
       "INVALID_REQUEST",
-      "発行する VASP と金額を指定してください。",
+      "発行先の VASP、通貨、金額を指定してください。",
       400,
     );
   return context.json(
-    await treasury.issue(input.data.requestId, vasp.data, input.data.amount),
+    await treasury.issue(input.data.requestId, vasp.data, input.data),
     201,
   );
 });
@@ -105,16 +109,11 @@ app.post("/v1/treasury/:vasp/deposit", async (context) => {
   if (!vasp.success || !input.success)
     throw new ServiceError(
       "INVALID_REQUEST",
-      "入金先と金額を指定してください。",
+      "入金先、通貨、金額を指定してください。",
       400,
     );
   return context.json(
-    await treasury.deposit(
-      input.data.requestId,
-      vasp.data,
-      input.data.to,
-      input.data.amount,
-    ),
+    await treasury.deposit(input.data.requestId, vasp.data, input.data),
     201,
   );
 });

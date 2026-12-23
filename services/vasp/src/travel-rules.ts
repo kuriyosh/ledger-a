@@ -20,7 +20,7 @@ import {
 } from "viem";
 import type { registryChain } from "./chain.ts";
 import type { VaspStore } from "./db/store.ts";
-import type { Transfer } from "./db/transfers.ts";
+import { outgoingRequestId, type Transfer } from "./db/transfers.ts";
 import { peerView, type TravelRuleStore } from "./db/travel-rules.ts";
 import type { transferChain } from "./transfer-chain.ts";
 import {
@@ -254,6 +254,7 @@ export function travelRuleService(
         throw new Error("Travel Rule transfer has no required parties");
       const message: TravelMessage = {
         refId: bytesToHex(randomBytes(32)),
+        requestId: outgoingRequestId(row.id),
         originatorVaspId: ownId,
         beneficiaryVaspId,
         token: getAddress(bytesToHex(row.token)),

@@ -30,6 +30,7 @@ const expiry = z.int().positive();
 
 export const travelMessage = z.object({
   refId: refIdInput,
+  requestId: z.uuidv7().lowercase().optional(),
   originatorVaspId: vaspId,
   beneficiaryVaspId: vaspId,
   token: checkedAddress,

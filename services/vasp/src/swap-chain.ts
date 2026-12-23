@@ -1,6 +1,6 @@
 import { atomicSwapAbi, ledgerTokenAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
-import { hashQuote } from "@ledgera/shared/quote";
+import { hashQuote, signQuote } from "@ledgera/shared/quote";
 import {
   encodeFunctionData,
   getAbiItem,
@@ -25,38 +25,66 @@ export function swapChain(
     ReturnType<typeof transferChain>,
     "sign" | "nonce" | "finalizedRequest"
   >,
+  maker?: LocalAccount,
 ) {
   const address = deployment.contracts.atomicSwap;
   const domain = { chainId: deployment.chainId, verifyingContract: address };
 
   return {
-    plan(signer: LocalAccount, wire: QuoteWire, signature: Hex) {
+    async plan(signer: LocalAccount, wire: QuoteWire) {
+      if (
+        !maker ||
+        maker.address !== wire.maker ||
+        signer.address !== wire.taker
+      )
+        throw new Error("Swap signer mismatch");
       const quote = quoteTyped(wire);
-      const deadline = wire.expiry;
-      return transfers.sign(
-        signer,
-        [
-          {
-            to: quote.takerToken,
-            gas: 100_000n,
-            data: encodeFunctionData({
-              abi: ledgerTokenAbi,
-              functionName: "approve",
-              args: [address, quote.takerAmount],
-            }),
-          },
-          {
-            to: address,
-            gas: 500_000n,
-            data: encodeFunctionData({
-              abi: atomicSwapAbi,
-              functionName: "fill",
-              args: [quote, signature],
-            }),
-          },
-        ],
-        deadline,
-      );
+      const signature = await signQuote(maker, domain, quote);
+      const approve = (to: Hex, amount: bigint) => ({
+        to,
+        gas: 100_000n,
+        data: encodeFunctionData({
+          abi: ledgerTokenAbi,
+          functionName: "approve",
+          args: [address, amount],
+        }),
+      });
+      const fill = {
+        to: address,
+        gas: 500_000n,
+        data: encodeFunctionData({
+          abi: atomicSwapAbi,
+          functionName: "fill",
+          args: [quote, signature],
+        }),
+      };
+      // Rejected intents can shorten either signer's deadline without consuming a nonce.
+      let deadline = wire.expiry;
+      while (deadline > Math.floor(Date.now() / 1000)) {
+        const [customer, treasury] = await Promise.all([
+          transfers.sign(
+            signer,
+            [approve(quote.takerToken, quote.takerAmount), fill],
+            deadline,
+          ),
+          transfers.sign(
+            maker,
+            [approve(quote.makerToken, quote.makerAmount)],
+            deadline,
+          ),
+        ]);
+        const [payment, exchange] = customer.requests;
+        const [delivery] = treasury.requests;
+        if (payment.deadline === delivery.deadline)
+          return {
+            ...customer,
+            requests: [payment, delivery, exchange],
+            makerNonce: treasury.nonce,
+            signature,
+          };
+        deadline = Math.min(payment.deadline, delivery.deadline);
+      }
+      throw new Error("Swap deadline elapsed");
     },
     async fills(blockHash: Hex) {
       const records = await client.getLogs({

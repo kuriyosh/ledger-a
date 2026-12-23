@@ -12,7 +12,7 @@ const signature: Hex = `0x${"12".repeat(65)}`;
 const hash: Hex = `0x${"34".repeat(32)}`;
 const blockHash: Hex = `0x${"56".repeat(32)}`;
 const replacementBlock: Hex = `0x${"78".repeat(32)}`;
-const commands: [ForwardPayload, ForwardPayload] = [
+const commands: ForwardPayload[] = [
   {
     from: address,
     to: address,
@@ -20,6 +20,15 @@ const commands: [ForwardPayload, ForwardPayload] = [
     gas: "100",
     deadline: 2_000_000_000,
     data: "0x12",
+    signature,
+  },
+  {
+    from: "0x0000000000000000000000000000000000000002",
+    to: address,
+    value: "0",
+    gas: "100",
+    deadline: 2_000_000_000,
+    data: "0x56",
     signature,
   },
   {
@@ -50,6 +59,9 @@ function fixture(initial: Partial<Swap> = {}) {
     },
     quoteHash: transferBytes(hash),
     makerSignature: transferBytes(signature),
+    makerNonce: 4n,
+    requestId: "0193f836-a000-7000-8000-000000000001",
+    rate: "155.20",
     receiptSeq: null,
     firstReceiptSeq: 2n,
     forwardFirstBlock: 1n,
@@ -67,9 +79,6 @@ function fixture(initial: Partial<Swap> = {}) {
     ...initial,
   };
   const store: Parameters<typeof swapService>[0] = {
-    list: vi.fn(),
-    get: vi.fn(),
-    submit: vi.fn(),
     recordExpired: vi.fn(),
     pending: vi.fn(async () => [row]),
     update: vi.fn(async (_, updates) => {
@@ -139,6 +148,7 @@ describe("swap settlement", () => {
       commands,
       test.read().id,
       test.read().forwardNonce,
+      test.read().makerNonce,
     );
     test.sequencer.find.mockResolvedValue({
       status: "accepted",
@@ -161,6 +171,11 @@ describe("swap settlement", () => {
     });
     await test.sweep();
     expect(test.sequencer.forward).not.toHaveBeenCalled();
+    expect(test.chain.finalizedRequest).toHaveBeenCalledWith(
+      commands[2],
+      1n,
+      1n,
+    );
     expect(test.read().status).toBe("submitted");
     test.chain.finalizedRequest.mockResolvedValue({
       status: "consumed",
@@ -230,7 +245,7 @@ describe("swap settlement", () => {
     });
   });
 
-  it("matches both signed operations in order only in the atomic batch entry point", () => {
+  it("matches all three signed operations in order only in the atomic batch entry point", () => {
     const payload = commands.map((item) => ({
       ...item,
       value: BigInt(item.value),

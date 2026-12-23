@@ -31,6 +31,11 @@ const labels: Record<string, string> = {
 
 const reasons: Record<string, string> = {
   INSUFFICIENT_BALANCE: "残高が不足しています。",
+  INSUFFICIENT_TREASURY_BALANCE: "VASP の自己勘定残高が不足しています。",
+  TREASURY_UNAVAILABLE: "VASP の自己勘定が有効ではありません。",
+  FORWARD_REQUEST_EXPIRED: "決済の有効期限が切れました。",
+  INVALID_NONCE: "別の取引が先に処理されました。再申請してください。",
+  REVERTED: "決済に失敗し、交換は取り消されました。",
   INSUFFICIENT_AVAILABLE_BALANCE: "利用可能な残高が不足しています。",
   ACCOUNT_FROZEN: "口座が凍結されています。",
   ACCOUNT_NOT_ELIGIBLE: "口座が有効ではありません。",

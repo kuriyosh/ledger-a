@@ -46,10 +46,12 @@ export async function api<T>(
 }
 
 export const treasuryStatus = (bank: "a" | "b") =>
-  api<{ issuer: Address; address: Address; balance: string }>(
-    "demo",
-    `/v1/treasury/${bank}`,
-  );
+  api<{
+    issuer: Address;
+    address: Address;
+    balance: string;
+    balances: Record<"tJPY" | "tUSD", string>;
+  }>("demo", `/v1/treasury/${bank}`);
 
 export const issueTjpy = (bank: "a" | "b", amount: string, id = requestId()) =>
   api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/issue`, {

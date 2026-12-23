@@ -65,7 +65,7 @@ VASP の DB に A7 があっても、Gateway が受け取ったとは限らな�
 | 操作 | 内側の署名者 | 許可する呼び出し |
 | --- | --- | --- |
 | [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | tJPY・tUSD の `transfer` または `transferWithTravelRule`。必要な場合は受取側の承認を含める。 |
-| [通貨交換](../services/vasp/src/swap-chain.ts) | 同一の顧客が 2 件に署名。見積もりにはマーケットメイカーが署名 | `approve` → `AtomicSwap.fill` を `executeAll` で 1 取引にする。承認先・通貨・数量・交換者・期限を見積もりと照合する。 |
+| [通貨交換](../services/vasp/src/swap-chain.ts) | 顧客と所属 VASP の自己勘定。見積もりには自己勘定が署名 | 顧客の `approve` → 自己勘定の `approve` → 顧客の `AtomicSwap.fill` を `executeAll` で 1 取引にする。承認先・通貨・数量・交換者・期限を見積もりと照合する。 |
 | 自己勘定からの振替 | 自己勘定の鍵を預かる VASP | 自社の有効な顧客への `transfer` |
 | 顧客・自己勘定の管理 | 所属 VASP の管理者 | `registerAccount`、`suspendAccount`、`reinstateAccount`、`revokeAccount`、`renewAccount` |
 | VASP の接続先変更 | 当該 VASP の管理者 | `setVaspEndpoint` |
@@ -86,7 +86,7 @@ VASP の順序署名鍵は顧客鍵、管理者鍵、トラベルルール署名
 
 ## 事前実行と利用者への通知
 
-事前実行は Gateway が担当する。VASP は本人確認と必要な業務承認を終えたら、定期処理を待たずに署名済み依頼を送る。Gateway は確定ブロックのハッシュを指定し、共通口座から、提出予定と同じ宛先・calldata・値・ガス上限で `eth_call` を行う。交換は 2 件を分けず `executeAll` のまま試す。事前実行で台帳の状態や nonce は変わらない。
+事前実行は Gateway が担当する。VASP は本人確認と必要な業務承認を終えてから署名済み依頼を送る。Gateway は確定ブロックのハッシュを指定し、共通口座から、提出予定と同じ宛先・calldata・値・ガス上限で `eth_call` を行う。交換は 3 操作を分けず `executeAll` のまま試す。事前実行で台帳の状態や nonce は変わらない。
 
 | 判定 | 利用者への応答 |
 | --- | --- |

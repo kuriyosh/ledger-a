@@ -123,7 +123,9 @@ export function sequencerRelay(
       payload: ForwardCommands,
       resource: string,
       nonce: bigint,
-    ): Promise<RelayResult> => intents.forward(payload, resource, nonce),
+      makerNonce?: bigint,
+    ): Promise<RelayResult> =>
+      intents.forward(payload, resource, nonce, makerNonce),
   };
 }
 

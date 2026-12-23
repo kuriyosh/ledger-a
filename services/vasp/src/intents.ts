@@ -106,6 +106,7 @@ export function intentStore(
     input: Hex,
     sender: Hex,
     deadline: number,
+    makerNonce?: string,
   ) {
     return db.transaction(async (tx) => {
       await tx.execute(
@@ -121,7 +122,7 @@ export function intentStore(
         prevHash: last.intentHash,
         sender,
         deadline,
-        payloadHash: payloadHash(firstNonce, input),
+        payloadHash: payloadHash(firstNonce, input, makerNonce),
       };
       const intentHash = digest(network, "VaspIntent", intent);
       const body = {
@@ -129,6 +130,7 @@ export function intentStore(
         intentHash,
         signature: await sign(signer, intentHash),
         firstNonce,
+        makerNonce,
         input,
       };
       await tx.execute(
@@ -205,6 +207,7 @@ export function intentStore(
     payload: ForwardPayload | ForwardPayload[],
     resource: string,
     nonce: bigint,
+    makerNonce?: bigint,
   ) {
     const row = (
       await db.execute<{ id: string }>(
@@ -219,6 +222,7 @@ export function intentStore(
       calldata(payload),
       first.from,
       first.deadline,
+      makerNonce?.toString(),
     );
     return resolve(body);
   }

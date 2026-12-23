@@ -436,7 +436,8 @@ export async function openSequencer(
           event.kind === "accepted" &&
           (previous.result.kind !== "accepted" ||
             previous.result.proof.txHash !== event.proof.txHash ||
-            previous.result.proof.firstNonce !== event.proof.firstNonce)
+            previous.result.proof.firstNonce !== event.proof.firstNonce ||
+            previous.result.proof.makerNonce !== event.proof.makerNonce)
         )
           throw new InvalidRequest("ALREADY_RESOLVED");
         return previous;
@@ -481,17 +482,34 @@ export async function openSequencer(
         abi: ledgerForwarderAbi,
         functionName: "nonces",
       } as const;
-      const response = await read<Simulation>({
-        kind: "call",
-        to: n.relay.forwarder,
-        data: encodeFunctionData({ ...nonceFn, args: [intent.sender] }),
-      });
-      if (
-        !response.success ||
-        decodeFunctionResult({ ...nonceFn, data: response.data }) !==
-          BigInt(proof.firstNonce)
-      )
+      async function validNonce(address: Address, nonce: string) {
+        const response = await read<Simulation>({
+          kind: "call",
+          to: n.relay.forwarder,
+          data: encodeFunctionData({ ...nonceFn, args: [address] }),
+        });
+        return (
+          response.success &&
+          decodeFunctionResult({ ...nonceFn, data: response.data }) ===
+            BigInt(nonce)
+        );
+      }
+      if (!(await validNonce(intent.sender, proof.firstNonce)))
         return deny("INVALID_NONCE");
+      if (policy.role === "swap") {
+        if (
+          proof.makerNonce === undefined ||
+          !(await validNonce(policy.maker, proof.makerNonce))
+        )
+          return deny("INVALID_NONCE");
+        const maker = await membership(policy.maker);
+        if (
+          maker.kind !== 2 ||
+          maker.status !== 1 ||
+          maker.vaspId !== intent.vaspId
+        )
+          return deny("SENDER_NOT_ALLOWED");
+      }
       const owner = await membership(intent.sender);
       if (owner.vaspId !== intent.vaspId || owner.status !== 1)
         return deny("SENDER_NOT_ALLOWED");

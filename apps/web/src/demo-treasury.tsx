@@ -13,8 +13,14 @@ import {
   Section,
   shortAddress,
 } from "./ui";
+import { type WalletToken, walletTokens } from "./wallet-balances";
 
-type Treasury = { issuer: string; address: string; balance: string };
+type Treasury = {
+  issuer: string;
+  address: string;
+  balances: Record<WalletToken, string>;
+};
+type Issue = { token: string; amount: string; key: string };
 
 export const treasuryQueryKey = (bank: "a" | "b") => ["demo", "treasury", bank];
 
@@ -22,18 +28,18 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
   const cache = useQueryClient();
   const path = `/v1/treasury/${bank}`;
   const queryKey = treasuryQueryKey(bank);
-  const intent = useRef<{ amount: string; key: string }>(undefined);
+  const intent = useRef<Issue>(undefined);
   const treasury = useQuery({
     queryKey,
     queryFn: () => api<Treasury>("demo", path),
     refetchInterval: 2_000,
   });
   const issue = useMutation({
-    mutationFn: ({ amount, key }: { amount: string; key: string }) =>
+    mutationFn: ({ token, amount, key }: Issue) =>
       api<{ txHash: string }>(
         "demo",
         `${path}/issue`,
-        jsonPost({ amount: baseAmount(amount), requestId: key }),
+        jsonPost({ token, amount: baseAmount(amount), requestId: key }),
       ),
     onSuccess: () => {
       intent.current = undefined;
@@ -46,10 +52,10 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
   });
 
   return (
-    <Section title="tJPY の発行と自己勘定">
+    <Section title="発行と自己勘定">
       {treasury.data && (
         <dl className="form-grid">
-          <dt>tJPY 発行体</dt>
+          <dt>発行体</dt>
           <dd>
             <code title={treasury.data.issuer}>
               {shortAddress(treasury.data.issuer)}
@@ -61,8 +67,14 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
               {shortAddress(treasury.data.address)}
             </code>
           </dd>
-          <dt>残高</dt>
-          <dd>{displayAmount(treasury.data.balance)} tJPY</dd>
+          <dt>自己勘定残高</dt>
+          <dd>
+            {walletTokens.map((token) => (
+              <div key={token}>
+                {displayAmount(treasury.data?.balances[token])} {token}
+              </div>
+            ))}
+          </dd>
         </dl>
       )}
       <form
@@ -70,15 +82,32 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
         onSubmit={(event) => {
           const data = formData(event);
           if (issue.isPending) return;
+          const token = String(data.get("token"));
           const amount = String(data.get("amount"));
-          if (intent.current?.amount !== amount)
-            intent.current = { amount, key: browserKey() };
+          if (
+            intent.current?.token !== token ||
+            intent.current.amount !== amount
+          )
+            intent.current = { token, amount, key: browserKey() };
           issue.mutate(intent.current);
         }}
       >
         <label>
-          発行額（tJPY）
-          <input name="amount" inputMode="decimal" required />
+          発行通貨
+          <select name="token" disabled={issue.isPending}>
+            {walletTokens.map((token) => (
+              <option key={token}>{token}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          発行額
+          <input
+            name="amount"
+            inputMode="decimal"
+            disabled={issue.isPending}
+            required
+          />
         </label>
         <div className="button-row full">
           <button type="submit" disabled={issue.isPending || !treasury.data}>
@@ -88,7 +117,8 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
       </form>
       {issue.data && (
         <p role="status">
-          発行完了 <code>{shortAddress(issue.data.txHash)}</code>
+          発行完了：{issue.variables.amount} {issue.variables.token}{" "}
+          <code>{shortAddress(issue.data.txHash)}</code>
         </p>
       )}
       <ErrorNotice error={treasury.error ?? issue.error} />

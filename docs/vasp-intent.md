@@ -4,7 +4,7 @@
 
 ## 何を 1 件と数えるか
 
-1 社につき 1 本のハッシュチェーンを持つ。顧客の送金、交換、自己勘定の振替、管理者の操作を同じ列に並べる。交換の `approve` と `fill` は、1 回の `executeAll` に含めて順序を固定するので 1 件である。
+1 社につき 1 本のハッシュチェーンを持つ。顧客の送金、交換、自己勘定の振替、管理者の操作を同じ列に並べる。交換の双方の `approve` と顧客の `fill` は、1 回の `executeAll` に含めて順序を固定するので 1 件である。
 
 ```mermaid
 flowchart LR
@@ -28,12 +28,13 @@ VASP は受付時に `(vaspId, requestId)` を一意に保存し、認証済み�
 
 VASP は [ForwardRequest](../packages/shared/src/forward-request.ts) への署名を終えてから、[LedgerForwarder](../contracts/src/LedgerForwarder.sol) の `execute` または `executeAll` に渡す完全な calldata を ABI エンコードする。これを `input` とする。関数セレクタ、送信元、宛先、値、ガス上限、期限、データ、各署名、配列の順序がすべて含まれる。
 
-Forwarder の ABI では nonce が暗黙なので、先頭の nonce をハッシュ計算に明示する。複数の依頼は同じ `sender` と期限を持ち、nonce は `firstNonce + 配列内の位置` とする。位置は 0 から数える。Gateway が後から決める外側の nonce、ガス単価、支払い口座は含めない。
+Forwarder の ABI では nonce が暗黙なので、署名者ごとの開始 nonce をハッシュ計算に明示する。通貨交換では `sender` が顧客、2 番目の署名者が同じ VASP の自己勘定である。各操作の nonce は順に `firstNonce`、`makerNonce`、`firstNonce + 1` で、期限は共通とする。Gateway が後から決める外側の nonce、ガス単価、支払い口座は含めない。
 
 ```text
 firstNonce : uint256
 input      : bytes
-payloadHash = keccak256(abi.encode(firstNonce, input))
+単独操作: payloadHash = keccak256(abi.encode(firstNonce, input))
+通貨交換: payloadHash = keccak256(abi.encode(firstNonce, makerNonce, input))  // makerNonce: uint256
 
 EIP712Domain(string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)
 VaspIntent(uint32 vaspId,bytes16 requestId,uint64 vaspSeq,bytes32 prevHash,address sender,bytes32 payloadHash,uint48 deadline)
@@ -90,10 +91,10 @@ Auditor は取得開始時の署名付き末尾を自分の DB に保存し、�
 
 | 経路 | 入力と処理 |
 | --- | --- |
-| VASP → Gateway `POST /v1/relays` | 自社 DB に保存した `VaspIntent`、順序署名、`firstNonce`、`input` を渡す。Gateway は認証した VASP、順序署名、`payloadHash` を照合する。`(vaspId, requestId)` に対して同じ `intentHash` の再送だけを認める。 |
+| VASP → Gateway `POST /v1/relays` | 自社 DB に保存した `VaspIntent`、順序署名、`firstNonce`、交換時は `makerNonce`、`input` を渡す。Gateway は認証した VASP、順序署名、`payloadHash` を照合する。`(vaspId, requestId)` に対して同じ `intentHash` の再送だけを認める。 |
 | Gateway → `ledgera_ackIntent` | `VaspIntent`、順序署名、Gateway の支払い鍵による `GatewayAck(bytes32 intentHash)` の署名を送る。Sequencer は両署名、次の登録通番、直前ハッシュを検査し、意図と受領を一度の Raft 書き込みで記録する。取引本文は含めない。 |
 | Gateway → `ledgera_rejectIntent` | Gateway が事前実行の Revert を `GatewayRejection(bytes32 intentHash,bytes32 blockHash,uint256 gasLimit,bytes32 reasonHash)` として支払い鍵で署名する。`blockHash` は事前実行した確定ブロック、`reasonHash` は同時に送る定義済みエラーコードの UTF-8 バイト列の Keccak-256 とする。 |
-| Gateway → `ledgera_submitIntent` | `intentHash`、`firstNonce`、署名済み生取引 `rawTx`、支払い鍵による `GatewaySubmission(bytes32 intentHash,bytes32 txHash)` の署名を渡す。`txHash = keccak256(rawTx)`。Sequencer は以下の検査後、受付証を返す。 |
+| Gateway → `ledgera_submitIntent` | `intentHash`、`firstNonce`、交換時は `makerNonce`、署名済み生取引 `rawTx`、支払い鍵による `GatewaySubmission(bytes32 intentHash,bytes32 txHash)` の署名を渡す。`txHash = keccak256(rawTx)`。Sequencer は以下の検査後、受付証を返す。 |
 | VASP → Gateway → `ledgera_cancelIntent` | 順序署名鍵による `CancelIntent(bytes32 intentHash,bytes32 reasonHash)` の署名を送る。未受付の先頭に限り取り消せる。理由は定義済みのコードから計算し、自由記述や個人情報を載せない。 |
 | VASP・Auditor → `ledgera_getIntent` / `ledgera_getIntentLog` | `intentHash`、`(vaspId, requestId)` または `(vaspId, vaspSeq)` で状態を照会する。監査用には記録位置を指定し、全社分の署名付き記録を連続して取得できる。 |
 
@@ -108,7 +109,7 @@ Gateway は受領を記録した未解決の先頭について[事前実行](gat
 Sequencer は各社について、最後に登録した通番と、次に提出できる通番を別々に持つ。A7 が未受付でも A8 を登録できるが、A7 を処理するまで A8 は提出できない。
 
 1. **提出者と順序**。Gateway の提出署名、対応する登録・受領記録、次に提出できる通番を照合する。後続の先出しは `OUT_OF_ORDER` として、提出署名、対象ハッシュ、期待した通番、記録位置を残す。認証に失敗した通信は Gateway の違反と判定しない。
-2. **実際の取引との一致**。生取引から復元した署名者が指定の支払い口座で、宛先が Forwarder、`value = 0` であることを検査する。`rawTx` から取り出した calldata と `firstNonce` で `payloadHash` を再計算する。署名者、期限、各依頼の署名、所属、[許可する呼び出し](gateway.md#ガス代を払わずに管理権限を行使する方法)も照合する。内容の不一致は `PAYLOAD_MISMATCH` として拒否する。
+2. **実際の取引との一致**。生取引から復元した署名者が指定の支払い口座で、宛先が Forwarder、`value = 0` であることを検査する。`rawTx` から取り出した calldata と署名者ごとの開始 nonce で `payloadHash` を再計算する。署名者、期限、各依頼の署名、所属、[許可する呼び出し](gateway.md#ガス代を払わずに管理権限を行使する方法)も照合する。内容の不一致は `PAYLOAD_MISMATCH` として拒否する。
 3. **受付**。[通常の受付検査](../chain/execution/sequencer.ts)も通った場合だけ、`(vaspId, requestId, vaspSeq, intentHash, firstNonce, txHash, seq)` と提出署名を、署名付き受付証・生取引と**同じ Raft 書き込み**で記録する。受付の成功と同時にその会社の次の提出を許可する。ブロック確定までは待たない。
 
 支払い口座からの取引や Forwarder 宛ての取引を通常の `eth_sendRawTransaction`、`ledgera_sendRawTransaction` で受け付けてはならない。JSON-RPC の一括送信にも同じ検査を適用する。別コントラクト経由での代理実行を防ぐため、Forwarder 自身も `execute` と `executeAll` の直接の呼び出し元を登録済みの支払い口座に限定し、継承した `executeBatch` は無効にする。

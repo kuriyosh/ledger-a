@@ -10,6 +10,7 @@ import {
   hashTypedData,
   keccak256,
   type LocalAccount,
+  maxUint256,
   recoverAddress,
   stringToHex,
   zeroHash,
@@ -22,6 +23,7 @@ import {
   ledgerTokenAbi,
 } from "../../abis/src/index.ts";
 import { hashForwardRequest } from "./forward-request.ts";
+import { hashQuote } from "./quote.ts";
 
 export type RelayConfig = {
   gateway: Address;
@@ -82,6 +84,7 @@ export const signedIntent = z.strictObject({
 });
 export const relayBody = signedIntent.extend({
   firstNonce: nonce,
+  makerNonce: nonce.optional(),
   input: data,
 });
 export type RelayBody = z.infer<typeof relayBody>;
@@ -111,6 +114,7 @@ export const cancellation = z.strictObject({
 export const submission = z.strictObject({
   intentHash: hash,
   firstNonce: nonce,
+  makerNonce: nonce.optional(),
   rawTx: data,
   signature,
 });
@@ -151,7 +155,18 @@ export type IntentState = {
   denied?: Extract<Event, { kind: "denied" }>;
 };
 export const emptyHead = { position: 0, recordHash: zeroHash };
-export function payloadHash(firstNonce: string, input: Hex) {
+export function payloadHash(
+  firstNonce: string,
+  input: Hex,
+  makerNonce?: string,
+) {
+  if (makerNonce !== undefined)
+    return keccak256(
+      encodeAbiParameters(
+        [{ type: "uint256" }, { type: "uint256" }, { type: "bytes" }],
+        [BigInt(firstNonce), BigInt(makerNonce), input],
+      ),
+    );
   return keccak256(
     encodeAbiParameters(
       [{ type: "uint256" }, { type: "bytes" }],
@@ -275,31 +290,41 @@ export async function validateCalls(
     intent,
     input,
     firstNonce,
-  }: Pick<RelayBody, "intent" | "input" | "firstNonce">,
+    makerNonce,
+  }: Pick<RelayBody, "intent" | "input" | "firstNonce" | "makerNonce">,
 ) {
   const { relay, chainId } = network;
-  assert.equal(payloadHash(firstNonce, input), intent.payloadHash);
+  assert.equal(payloadHash(firstNonce, input, makerNonce), intent.payloadHash);
   const decoded = decodeFunctionData({ abi: ledgerForwarderAbi, data: input });
   assert(
     decoded.functionName === "execute" || decoded.functionName === "executeAll",
   );
   const calls =
     decoded.functionName === "execute" ? [decoded.args[0]] : decoded.args[0];
-  assert.equal(calls.length, decoded.functionName === "execute" ? 1 : 2);
+  const mixed = makerNonce !== undefined;
+  if (mixed) assert.equal(decoded.functionName, "executeAll");
+  assert.equal(
+    calls.length,
+    decoded.functionName === "execute" ? 1 : mixed ? 3 : 2,
+  );
   let total = 0n;
   for (const [index, call] of calls.entries()) {
+    const maker = mixed && index === 1;
+    const nonce = maker
+      ? BigInt(makerNonce)
+      : BigInt(firstNonce) + (index === 0 ? 0n : 1n);
     assert(
-      call.from === intent.sender &&
+      (maker ? call.from !== intent.sender : call.from === intent.sender) &&
         call.deadline === intent.deadline &&
         call.value === 0n &&
         call.gas > 0n,
     );
     total += call.gas;
     await verify(
-      intent.sender,
+      call.from,
       hashForwardRequest(
         { chainId, verifyingContract: relay.forwarder },
-        { ...call, nonce: BigInt(firstNonce) + BigInt(index) },
+        { ...call, nonce },
       ),
       call.signature,
     );
@@ -311,7 +336,8 @@ export async function validateCalls(
     100000 * calls.length +
     20 * (input.length - 2);
   assert(gas <= 60000000);
-  const [a, b] = calls;
+  const a = calls[0],
+    b = calls[mixed ? 2 : 1];
   if (a.to === relay.registry) {
     const call = decodeFunctionData({ abi: kycRegistryAbi, data: a.data });
     canonical(kycRegistryAbi, a.data, call);
@@ -357,7 +383,31 @@ export async function validateCalls(
       quote.makerToken !== a.to &&
       BigInt(intent.deadline) <= BigInt(quote.expiry),
   );
-  return { gas, role: "swap" } as const;
+  if (mixed) {
+    // ERC-20 treats the maximum allowance as permanent, even after transferFrom.
+    assert(
+      quote.makerAmount > 0n &&
+        quote.makerAmount < maxUint256 &&
+        quote.takerAmount > 0n &&
+        quote.takerAmount < maxUint256,
+    );
+    const approval = calls[1];
+    assert(approval.from === quote.maker && approval.to === quote.makerToken);
+    assert.equal(
+      approval.data,
+      encodeFunctionData({
+        abi: ledgerTokenAbi,
+        functionName: "approve",
+        args: [relay.swap, quote.makerAmount],
+      }),
+    );
+    await verify(
+      quote.maker,
+      hashQuote({ chainId, verifyingContract: relay.swap }, quote),
+      swap.args[1],
+    );
+  }
+  return { gas, role: "swap", maker: quote.maker } as const;
 }
 export class RpcFailure extends Error {
   code: number;

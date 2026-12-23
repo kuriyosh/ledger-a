@@ -111,6 +111,7 @@ export class IntentBook {
           intent,
           input: tx.data,
           firstNonce: event.proof.firstNonce,
+          makerNonce: event.proof.makerNonce,
         });
         assert.equal(tx.gas, BigInt(policy.gas));
         return policy;

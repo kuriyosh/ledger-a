@@ -58,7 +58,7 @@ curl -fsS http://127.0.0.1:18545/leader
 curl -fsS http://127.0.0.1:13000/api/indexer/v1/status
 ```
 
-チェーン ID は `202611` です。`/leader` が HTTP 200 を返し、Indexer の `finalizedBlock` が進むことを確認します。[Web](http://127.0.0.1:13000/) を開き、[デモ手順](docs/demo.md)に進みます。デモ有効時は [発行体（信託）](http://127.0.0.1:13000/issuer) で総供給量・自己勘定残高・発行履歴を確認できます。
+チェーン ID は `202611` です。`/leader` が HTTP 200 を返し、Indexer の `finalizedBlock` が進むことを確認します。[Web](http://127.0.0.1:13000/) を開き、[デモ手順](docs/demo.md)に進みます。デモ有効時は [発行体（信託）](http://127.0.0.1:13000/issuer) で総供給量、VASP 別の累計発行額と自己勘定残高、発行履歴を確認できます。
 
 ### 更新・停止・再起動
 

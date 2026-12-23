@@ -3,7 +3,7 @@ import type { Deployment } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sum } from "drizzle-orm";
 import { type Address, bytesToHex } from "viem";
 import { z } from "zod";
 import { mintRequests } from "./db/schema.ts";
@@ -11,6 +11,7 @@ import {
   exclusive,
   type MintInput,
   type mintChain,
+  mintInput,
   type mintService,
   tokenAmount,
   tokenRecipient,
@@ -18,7 +19,11 @@ import {
 
 export const vaspParam = z.enum(["a", "b"]);
 type Vasp = z.output<typeof vaspParam>;
-export const issueInput = z.strictObject({ amount: tokenAmount });
+export const treasuryToken = mintInput.shape.token.default("tJPY");
+export const issueInput = z.strictObject({
+  token: treasuryToken,
+  amount: tokenAmount,
+});
 export const depositCustomerInput = issueInput.extend({ to: tokenRecipient });
 export function treasuryService(
   database: Awaited<ReturnType<typeof openDatabase>>,
@@ -28,18 +33,25 @@ export function treasuryService(
   issuer: Address,
   treasuries: Record<Vasp, { address: Address; url: string; key: string }>,
 ) {
-  const { kycRegistry, tJPY } = deployment.contracts;
-  const registry = { address: kycRegistry, abi: kycRegistryAbi } as const;
-  const token = { address: tJPY, abi: ledgerTokenAbi } as const;
+  const { contracts } = deployment;
+  const registry = {
+    address: contracts.kycRegistry,
+    abi: kycRegistryAbi,
+  } as const;
   const account = (address: Address) =>
     chain.client.readContract({
       ...registry,
       functionName: "getAccount",
       args: [address],
     });
-  const balance = (address: Address, blockNumber?: bigint) =>
+  const balance = (
+    token: MintInput["token"],
+    address: Address,
+    blockNumber: bigint,
+  ) =>
     chain.client.readContract({
-      ...token,
+      address: contracts[token],
+      abi: ledgerTokenAbi,
       functionName: "balanceOf",
       args: [address],
       blockNumber,
@@ -66,9 +78,13 @@ export function treasuryService(
       );
     return result;
   }
-  async function issue(key: string, vasp: Vasp, amount: bigint) {
+  async function issue(
+    key: string,
+    vasp: Vasp,
+    { token, amount }: z.output<typeof issueInput>,
+  ) {
     const to = treasuries[vasp].address;
-    const input = { token: "tJPY", to, amount } as const;
+    const input = { token, to, amount };
     const previous = await transactions.resume(key, input);
     if (previous) return previous;
     if ((await account(to)).status === 0)
@@ -91,20 +107,33 @@ export function treasuryService(
     return transactions.submit(key, input, () => chain.mint(input));
   }
   return {
-    async issuerOverview() {
+    async issuerOverview(token: MintInput["token"]) {
       const a = treasuries.a.address,
         b = treasuries.b.address;
       const aRecipient = Buffer.from(a.slice(2), "hex"),
         bRecipient = Buffer.from(b.slice(2), "hex");
+      const treasuryIssues = and(
+        eq(mintRequests.token, token),
+        inArray(mintRequests.recipient, [aRecipient, bRecipient]),
+      );
       const blockNumber = await chain.latest();
-      const [totalSupply, aBalance, bBalance, issues] = await Promise.all([
+      const [supply, aBalance, bBalance, totals, issues] = await Promise.all([
         chain.client.readContract({
-          ...token,
+          address: contracts[token],
+          abi: ledgerTokenAbi,
           functionName: "totalSupply",
           blockNumber,
         }),
-        balance(a, blockNumber),
-        balance(b, blockNumber),
+        balance(token, a, blockNumber),
+        balance(token, b, blockNumber),
+        database.db
+          .select({
+            recipient: mintRequests.recipient,
+            minted: sum(mintRequests.amount),
+          })
+          .from(mintRequests)
+          .where(and(treasuryIssues, eq(mintRequests.status, "confirmed")))
+          .groupBy(mintRequests.recipient),
         database.db
           .select({
             recipient: mintRequests.recipient,
@@ -114,12 +143,7 @@ export function treasuryService(
             blockHash: mintRequests.blockHash,
           })
           .from(mintRequests)
-          .where(
-            and(
-              eq(mintRequests.token, "tJPY"),
-              inArray(mintRequests.recipient, [aRecipient, bRecipient]),
-            ),
-          )
+          .where(treasuryIssues)
           .orderBy(
             desc(mintRequests.firstBlock),
             desc(mintRequests.nonce),
@@ -127,14 +151,24 @@ export function treasuryService(
           )
           .limit(20),
       ]);
+      const minted = (recipient: Buffer) =>
+        totals.find((row) => row.recipient.equals(recipient))?.minted ?? "0";
       return {
         issuer,
-        token: tJPY,
+        token: contracts[token],
         blockNumber: blockNumber.toString(),
-        totalSupply: totalSupply.toString(),
+        totalSupply: supply.toString(),
         treasuries: {
-          a: { address: a, balance: aBalance.toString() },
-          b: { address: b, balance: bBalance.toString() },
+          a: {
+            address: a,
+            minted: minted(aRecipient),
+            balance: aBalance.toString(),
+          },
+          b: {
+            address: b,
+            minted: minted(bRecipient),
+            balance: bBalance.toString(),
+          },
         },
         issues: issues.flatMap((row) =>
           row.amount === null
@@ -153,15 +187,23 @@ export function treasuryService(
     },
     async status(vasp: Vasp) {
       const address = treasuries[vasp].address;
-      return { issuer, address, balance: (await balance(address)).toString() };
+      const blockNumber = await chain.latest();
+      const [jpy, usd] = await Promise.all([
+        balance("tJPY", address, blockNumber),
+        balance("tUSD", address, blockNumber),
+      ]);
+      const balances = { tJPY: jpy.toString(), tUSD: usd.toString() };
+      return { issuer, address, balance: balances.tJPY, balances };
     },
-    issue: (key: string, vasp: Vasp, amount: bigint) =>
-      withIssuer(() => issue(key, vasp, amount)),
-    deposit: (key: string, vasp: Vasp, to: Address, amount: bigint) =>
+    issue: (key: string, vasp: Vasp, input: z.output<typeof issueInput>) =>
+      withIssuer(() => issue(key, vasp, input)),
+    deposit: (key: string, vasp: Vasp, { token, to, amount }: MintInput) =>
       exclusive(database, `deposit:${vasp}`, () =>
         send(vasp, {
           action: "deposit",
           requestId: key,
+          // VASP はリクエスト本文で再送を照合するため、既定通貨では token を省く。
+          ...(token !== "tJPY" && { token }),
           to,
           amount: String(amount),
         }),

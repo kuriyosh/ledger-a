@@ -9,41 +9,19 @@ type Chain = ReturnType<typeof swapChain>;
 type Sequencer = ReturnType<typeof sequencerRelay>;
 type Position = { blockNumber: bigint; blockHash: Hex };
 const now = () => Math.floor(Date.now() / 1000);
-const batchSize = 50;
-
-function view(row: Swap) {
-  return {
-    id: row.id,
-    quote: row.quote,
-    status: row.status,
-    txHash: row.txHash && bytesToHex(row.txHash),
-    submittedTxHash: row.submittedTxHash && bytesToHex(row.submittedTxHash),
-    receiptSeq: row.receiptSeq?.toString() ?? null,
-    blockNumber: row.blockNumber?.toString() ?? null,
-    blockHash: row.blockHash && bytesToHex(row.blockHash),
-    errorCode: row.errorCode,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
 
 export function swapService(
-  store: Pick<
-    SwapStore,
-    "submit" | "get" | "list" | "recordExpired" | "pending" | "update"
-  >,
+  store: Pick<SwapStore, "recordExpired" | "pending" | "update">,
   wallets: Pick<TransferStore, "signer">,
   chain: Chain,
   sequencer: Sequencer,
 ) {
-  let cursor: string | undefined;
-
   async function settle(
     row: Swap,
     tracked: (position: Position) => Promise<boolean>,
   ) {
     const requests = row.forwardRequests;
-    const fill = requests?.[1];
+    const fill = requests?.at(-1);
     if (
       !requests ||
       !fill ||
@@ -138,15 +116,20 @@ export function swapService(
         });
         return;
       }
+      if (!row.rate || !row.requestId) {
+        await store.update(row, {
+          status: "failed",
+          errorCode: "SWAP_NOT_APPROVED",
+        });
+        return;
+      }
       const signer = await wallets.signer(row.customerId);
-      const plan = await chain.plan(
-        signer,
-        row.quote,
-        bytesToHex(row.makerSignature),
-      );
+      const plan = await chain.plan(signer, row.quote);
       const retained = await store.update(row, {
         forwardRequests: plan.requests,
         forwardNonce: plan.nonce,
+        makerNonce: plan.makerNonce,
+        makerSignature: transferBytes(plan.signature),
         forwardFirstBlock: plan.firstBlock,
         firstReceiptSeq: (await sequencer.head()) + 1n,
       });
@@ -161,7 +144,12 @@ export function swapService(
       : await sequencer.find(requests, first);
     if (!result && !fresh && (await settle(row, tracked)) !== "open") return;
     if (row.forwardNonce === null) throw Error("Missing nonce");
-    result ??= await sequencer.forward(requests, row.id, row.forwardNonce);
+    result ??= await sequencer.forward(
+      requests,
+      row.id,
+      row.forwardNonce,
+      row.makerNonce ?? undefined,
+    );
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });
@@ -179,25 +167,12 @@ export function swapService(
 
   return {
     fills: chain.fills,
-    async submit(customerId: string, id: string, requestId: string) {
-      const row = await store.submit(customerId, id, now(), requestId);
-      if (row.status === "submitted" && !row.txHash && !row.forwardRequests)
-        await process(row, async () => false).catch(() => {});
-      return view(await store.get(customerId, id));
-    },
-    async get(customerId: string, id: string) {
-      return view(await store.get(customerId, id));
-    },
-    async list(customerId: string, limit: number) {
-      return (await store.list(customerId, limit)).map(view);
-    },
     async sweep(
       tracked: (position: Position) => Promise<boolean>,
       signal: AbortSignal,
     ) {
       await store.recordExpired(now());
-      const pending = await store.pending(cursor, batchSize);
-      cursor = pending.length === batchSize ? pending.at(-1)?.id : undefined;
+      const pending = await store.pending();
       for (const row of pending) {
         signal.throwIfAborted();
         try {

@@ -11,6 +11,7 @@ import { useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { browserKey } from "./browser";
 import { DemoTreasury, treasuryQueryKey } from "./demo-treasury";
+import { SwapAdmin } from "./swap-history";
 import { TransferHistory } from "./transfer-history";
 import {
   baseAmount,
@@ -68,6 +69,7 @@ type TravelParty = {
 };
 type Travel = {
   refId: string;
+  requestId: string | null;
   status: string;
   counterpartyVaspId: number;
   nameMatch: boolean | null;
@@ -103,6 +105,7 @@ const registryAccountStatus = { active: 1, suspended: 2 } as const;
 const adminTabs = [
   ["customers", "顧客"],
   ["transfers", "送金履歴"],
+  ["swaps", "スワップ"],
   ["received", "トラベルルール（受信）"],
   ["sent", "トラベルルール（送信）"],
   ["alerts", "アラート"],
@@ -149,8 +152,8 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
   const [page, setPage] = useState(0);
   const [recipient, setRecipient] = useState<Customer>();
   const action = useAction(service);
-  const mintIntent = useRef<{ details: string; key: string }>(undefined);
-  const mint = useMutation({
+  const depositIntent = useRef<{ details: string; key: string }>(undefined);
+  const deposit = useMutation({
     mutationFn: (input: {
       token: string;
       to: string;
@@ -159,23 +162,21 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
     }) =>
       api<{ txHash: string }>(
         "demo",
-        input.token === "tJPY"
-          ? `/v1/treasury/${bank}/deposit`
-          : "/v1/issuer/mint",
+        `/v1/treasury/${bank}/deposit`,
         jsonPost({
-          ...(input.token !== "tJPY" && { token: input.token }),
+          token: input.token,
           to: input.to,
           amount: baseAmount(input.amount),
           requestId: input.key,
         }),
       ),
     onSuccess: () => {
-      mintIntent.current = undefined;
+      depositIntent.current = undefined;
       return cache.invalidateQueries({ queryKey: treasuryQueryKey(bank) });
     },
     onError: (error) => {
-      if (error instanceof ApiError && error.code === "MINT_FAILED")
-        mintIntent.current = undefined;
+      if (error instanceof ApiError && error.status === 422)
+        depositIntent.current = undefined;
     },
   });
   const displayed = list.data?.customers.slice(page * 12, page * 12 + 12) ?? [];
@@ -282,7 +283,7 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
                         type="button"
                         className="secondary"
                         onClick={() => {
-                          mint.reset();
+                          deposit.reset();
                           setRecipient(customer);
                         }}
                       >
@@ -322,14 +323,19 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
           onSubmit={(event) => {
             const data = formData(event);
             const to = recipient.address;
-            if (!to || mint.isPending) return;
+            if (!to || deposit.isPending) return;
             const token = String(data.get("token"));
             const amount = String(data.get("amount"));
             const details = JSON.stringify([to, token, amount]);
-            if (mintIntent.current?.details !== details) {
-              mintIntent.current = { details, key: browserKey() };
+            if (depositIntent.current?.details !== details) {
+              depositIntent.current = { details, key: browserKey() };
             }
-            mint.mutate({ token, amount, to, key: mintIntent.current.key });
+            deposit.mutate({
+              token,
+              amount,
+              to,
+              key: depositIntent.current.key,
+            });
           }}
         >
           <p className="full">
@@ -338,8 +344,9 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
           <label>
             トークン
             <select name="token">
-              <option>tJPY</option>
-              <option>tUSD</option>
+              {walletTokens.map((token) => (
+                <option key={token}>{token}</option>
+              ))}
             </select>
           </label>
           <label>
@@ -347,7 +354,7 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
             <input name="amount" inputMode="decimal" required />
           </label>
           <div className="button-row full">
-            <button type="submit" disabled={mint.isPending}>
+            <button type="submit" disabled={deposit.isPending}>
               入金する
             </button>
             <button
@@ -358,12 +365,12 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
               閉じる
             </button>
           </div>
-          {mint.data && (
+          {deposit.data && (
             <p className="full" role="status">
-              入金完了 <code>{shortAddress(mint.data.txHash)}</code>
+              入金完了 <code>{shortAddress(deposit.data.txHash)}</code>
             </p>
           )}
-          <ErrorNotice error={mint.error} />
+          <ErrorNotice error={deposit.error} />
         </form>
       )}
       <ErrorNotice error={list.error ?? action.error} />
@@ -450,10 +457,6 @@ function TravelDetails({ row }: { row: Travel }) {
         </>
       )}
       <dl className="travel-metadata">
-        <dt>参照 ID</dt>
-        <dd>
-          <code>{row.refId}</code>
-        </dd>
         <dt>トークンのアドレス</dt>
         <dd>
           <code>{message.token}</code>
@@ -519,6 +522,12 @@ function TravelRules({
                 <strong>VASP {row.counterpartyVaspId}</strong>
                 <Status value={row.status} />
               </div>
+              <p className="small-note">
+                送金リクエスト ID <code>{row.requestId ?? "未通知"}</code>
+              </p>
+              <p className="small-note">
+                参照 ID <code>{row.refId}</code>
+              </p>
               <div className="button-row">
                 <span>
                   送金額 {displayAmount(message.amount)} {row.tokenSymbol}
@@ -752,6 +761,7 @@ export function VaspAdmin({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
         </>
       )}
       {tab === "transfers" && <TransferHistory service={service} />}
+      {tab === "swaps" && <SwapAdmin service={service} />}
       {tab === "received" && <TravelRules service={service} direction="in" />}
       {tab === "sent" && <TravelRules service={service} direction="out" />}
       {tab === "alerts" && <Alerts service={service} />}
