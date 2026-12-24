@@ -9,7 +9,7 @@ import {
   parseAbi,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { managedCurrencyAbi } from "../../packages/abis/src/index.ts";
+import { ledgerTokenAbi } from "../../packages/abis/src/index.ts";
 import { withCluster } from "../execution/raft.ts";
 import { openSequencer, type Submission } from "../execution/sequencer.ts";
 import {
@@ -144,7 +144,7 @@ await withCluster(async (cluster) => {
         await node.call(
           token,
           encodeFunctionData({
-            abi: managedCurrencyAbi,
+            abi: ledgerTokenAbi,
             functionName: "balanceOf",
             args: [recipient.address],
           }),

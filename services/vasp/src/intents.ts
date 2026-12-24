@@ -91,46 +91,40 @@ export function intentStore(
       )
     ).rows[0]?.body;
   }
-  async function prepare(
-    tx: Db,
-    id: string,
-    payload: ForwardPayload | ForwardPayload[],
-  ) {
-    const { from: sender, deadline } = Array.isArray(payload)
-      ? payload[0]
-      : payload;
-    const input = calldata(payload);
-    await tx.execute(sql`select id from requests where id=${id} for update`);
-    const existing = await load(id, tx);
-    if (existing) {
-      assert.equal(
-        existing.input,
+  async function append(id: string, input: Hex, sender: Hex, deadline: number) {
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`select id from requests where id=${id} for update`);
+      const existing = await load(id, tx);
+      if (existing) {
+        assert.equal(
+          existing.input,
+          input,
+          "Request ID has different signed calldata",
+        );
+        return existing;
+      }
+      const intent = {
+        vaspId,
+        requestId: id,
+        sender,
+        deadline,
+        payloadHash: payloadHash(input),
+      };
+      const intentHash = digest(network, "RelayRequest", intent);
+      const body = {
+        intent,
+        intentHash,
+        signature: await sign(signer, intentHash),
         input,
-        "Request ID has different signed calldata",
+      };
+      await tx.execute(
+        sql`insert into intents(id,body) values (${id},${JSON.stringify(body)})`,
       );
-      return existing;
-    }
-    const intent = {
-      vaspId,
-      requestId: id,
-      sender,
-      deadline,
-      payloadHash: payloadHash(input),
-    };
-    const intentHash = digest(network, "RelayRequest", intent);
-    const body = {
-      intent,
-      intentHash,
-      signature: await sign(signer, intentHash),
-      input,
-    };
-    await tx.execute(
-      sql`insert into intents(id,body) values (${id},${JSON.stringify(body)})`,
-    );
-    await tx.execute(sql`insert into transfer_audit(request_id,stage,evidence)
+      await tx.execute(sql`insert into transfer_audit(request_id,stage,evidence)
         select id,'SUBMITTED',body from intents join requests using(id)
         where id=${id} and kind in ('transfer','cancel','swap','terms')`);
-    return body;
+      return body;
+    });
   }
   async function deliver(body: RelayBody) {
     const { intentHash, intent } = body;
@@ -252,7 +246,13 @@ export function intentStore(
       )
     ).rows[0];
     assert(row);
-    const body = await db.transaction((tx) => prepare(tx, row.id, payload));
+    const first = Array.isArray(payload) ? payload[0] : payload;
+    const body = await append(
+      row.id,
+      calldata(payload),
+      first.from,
+      first.deadline,
+    );
     return resolve(body);
   }
   async function resolve(body: RelayBody) {
@@ -277,20 +277,6 @@ export function intentStore(
           : result.proof.errorCode,
     } as const;
   }
-  async function settleExclusive(body: RelayBody, timeout = 0) {
-    const result = await resolve(body);
-    if (result.status === "unavailable") return result;
-    const receipt =
-      result.status === "accepted"
-        ? await finality(result.txHash, timeout)
-        : null;
-    if (result.status === "accepted" && !receipt)
-      return { status: "unavailable" } as const;
-    await db.execute(
-      sql`update vasp_chain set exclusive_request=null where exclusive_request=${body.intent.requestId}`,
-    );
-    return result.status === "rejected" ? result : { ...result, receipt };
-  }
   async function poll(signal: AbortSignal) {
     let cursor = "00000000-0000-0000-0000-000000000000";
     while (!signal.aborted) {
@@ -303,12 +289,6 @@ export function intentStore(
             ? rows[15].body.intent.requestId
             : "00000000-0000-0000-0000-000000000000";
         await Promise.allSettled(rows.map((row) => send(row.body)));
-        const [pending] = (
-          await db.execute<{ body: RelayBody }>(sql`
-          select body from vasp_chain join intents on id=exclusive_request
-          join intent_results using(id)`)
-        ).rows;
-        if (pending) await settleExclusive(pending.body);
       } catch {
         logService("vasp", "error", "Intent delivery pending", null);
       }
@@ -353,8 +333,6 @@ export function intentStore(
     } | null>("ledgera_waitForFinality", hash, timeout);
   return {
     forward,
-    prepare,
-    settleExclusive,
     load,
     resolve,
     poll,

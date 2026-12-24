@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { kycRegistryAbi, managedCurrencyAbi } from "@ledgera/abis";
+import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { openDatabase } from "@ledgera/shared/db";
 import {
   type Address,
@@ -54,7 +54,7 @@ function event(
   data: Hex,
 ) {
   const topics = encodeEventTopics({
-    abi: abi === "token" ? managedCurrencyAbi : kycRegistryAbi,
+    abi: abi === "token" ? ledgerTokenAbi : kycRegistryAbi,
     eventName: name,
     args: topicArgs,
   }).filter((value) => typeof value === "string");

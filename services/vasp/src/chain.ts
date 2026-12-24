@@ -1,4 +1,4 @@
-import { kycRegistryAbi, managedCurrencyAbi } from "@ledgera/abis";
+import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import {
   type Address,
@@ -94,7 +94,7 @@ export function registryChain(
       const read = (token: Address) =>
         client.readContract({
           address: token,
-          abi: managedCurrencyAbi,
+          abi: ledgerTokenAbi,
           functionName: "balanceOf",
           args: [address],
         });

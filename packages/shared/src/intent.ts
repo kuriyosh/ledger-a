@@ -22,7 +22,7 @@ import {
   exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
-  managedCurrencyAbi,
+  ledgerTokenAbi,
 } from "../../abis/src/index.ts";
 import {
   forwardId,
@@ -327,18 +327,16 @@ export async function validateCalls(
     return { gas, prevChainHash, role: "admin" } as const;
   }
   const allTokens = [...relay.tokens, relay.mockUsdc];
-  const approval = (entry: typeof a, token: Address) => {
+  const approval = (entry: typeof a, token: Address, amount?: bigint) => {
     assert(entry.to === token);
-    const call = decodeFunctionData({
-      abi: managedCurrencyAbi,
-      data: entry.data,
-    });
-    canonical(managedCurrencyAbi, entry.data, call);
+    const call = decodeFunctionData({ abi: ledgerTokenAbi, data: entry.data });
+    canonical(ledgerTokenAbi, entry.data, call);
     assert(
       call.functionName === "approve" &&
         call.args[0] === relay.exchangeExecutor &&
         call.args[1] < maxUint256,
     );
+    if (amount !== undefined) assert.equal(call.args[1], amount);
   };
   const last = calls[calls.length - 1];
   if (last.to === relay.exchangeRegistry) {
@@ -358,12 +356,13 @@ export async function validateCalls(
       );
     return { gas, prevChainHash, role: "inventory" } as const;
   }
-  if (a.to === relay.exchangeExecutor) {
+  const execution = calls.length === 3 ? calls[1] : a;
+  if (execution.to === relay.exchangeExecutor) {
     const call = decodeFunctionData({
       abi: exchangeExecutorAbi,
-      data: a.data,
+      data: execution.data,
     });
-    canonical(exchangeExecutorAbi, a.data, call);
+    canonical(exchangeExecutorAbi, execution.data, call);
     assert(
       call.functionName === "exchange" ||
         call.functionName === "exchangeTransfer",
@@ -381,30 +380,35 @@ export async function validateCalls(
         order.amount > 0n &&
         order.limit > 0n,
     );
-    assert(calls.length === 1);
-    if (order.tokenIn === relay.mockUsdc) assert(authorization.length === 132);
-    else
+    if (order.tokenIn === relay.mockUsdc)
+      assert(calls.length === 1 && authorization.length === 132);
+    else {
       assert(
-        relay.tokens.includes(order.tokenIn) && authorization === prevChainHash,
+        calls.length === 3 &&
+          relay.tokens.includes(order.tokenIn) &&
+          authorization === "0x",
       );
+      approval(
+        a,
+        order.tokenIn,
+        order.exactOutput ? order.limit : order.amount,
+      );
+      approval(last, order.tokenIn, 0n);
+    }
     return { gas, prevChainHash, role: "exchange" } as const;
   }
   assert(calls.length === 1 && relay.tokens.includes(a.to));
-  const call = decodeFunctionData({ abi: managedCurrencyAbi, data: a.data });
-  canonical(managedCurrencyAbi, a.data, call);
-  assert(call.functionName === "transferWithChainHash");
-  const [from, recipient, amount, previous] = call.args;
+  const call = decodeFunctionData({ abi: ledgerTokenAbi, data: a.data });
+  canonical(ledgerTokenAbi, a.data, call);
   assert(
-    from === intent.sender &&
-      previous === prevChainHash &&
-      amount > 0n &&
-      recipient !== zeroAddress,
+    call.functionName === "transfer" ||
+      call.functionName === "transferWithTravelRule",
   );
   return {
     gas,
     prevChainHash,
-    role: "transfer",
-    recipient,
+    role: call.functionName,
+    recipient: call.args[0],
   } as const;
 }
 export class RpcFailure extends Error {

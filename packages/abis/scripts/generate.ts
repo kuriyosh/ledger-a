@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const artifacts = {
   kycRegistryAbi: "KycRegistry",
-  managedCurrencyAbi: "ManagedCurrency",
+  ledgerTokenAbi: "LedgerToken",
   travelRuleComplianceAbi: "TravelRuleCompliance",
   ledgerForwarderAbi: "LedgerForwarder",
   exchangeExecutorAbi: "ExchangeExecutor",

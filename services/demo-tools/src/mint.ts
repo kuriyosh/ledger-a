@@ -1,4 +1,4 @@
-import { managedCurrencyAbi } from "@ledgera/abis";
+import { ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
@@ -64,7 +64,7 @@ export function mintChain(
         if (
           !(await client.readContract({
             address: deployment.contracts[token],
-            abi: managedCurrencyAbi,
+            abi: ledgerTokenAbi,
             functionName: "isAgent",
             args: [issuer.address],
           }))
@@ -75,7 +75,7 @@ export function mintChain(
       return this.build(
         deployment.contracts[input.token],
         encodeFunctionData({
-          abi: managedCurrencyAbi,
+          abi: ledgerTokenAbi,
           functionName: "mint",
           args: [input.to, input.amount],
         }),

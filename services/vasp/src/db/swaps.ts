@@ -5,13 +5,7 @@ import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { bytesToHex, type Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { QuoteWire } from "../quote-model.ts";
-import {
-  audit,
-  canSign,
-  ensureAvailable,
-  orderLock,
-  walletLock,
-} from "./pending.ts";
+import { audit, ensureAvailable, walletLock } from "./pending.ts";
 import { customers, swaps } from "./schema.ts";
 import { findWalletOperation, transferBytes } from "./transfers.ts";
 
@@ -164,7 +158,6 @@ export class SwapStore {
   }
   async prepare(row: Swap, sign: () => Promise<Change & { funding: object }>) {
     return this.db.transaction(async (tx) => {
-      await tx.execute(orderLock);
       await tx.execute(walletLock(row.customerId));
       const [current] = await tx
         .select()
@@ -192,7 +185,6 @@ export class SwapStore {
         });
         return;
       }
-      if (!(await canSign(tx))) return;
       const { funding, ...change } = await sign();
       return this.write(tx, row, change, { funding });
     });

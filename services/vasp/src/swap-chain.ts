@@ -2,13 +2,17 @@ import {
   exchangeExecutorAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
-  managedCurrencyAbi,
+  ledgerTokenAbi,
+  travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
-import { hashForwardRequest } from "@ledgera/shared/forward-request";
-import { hashOrder } from "@ledgera/shared/quote";
-import { encodeTravelProof } from "@ledgera/shared/travel-rule";
 import {
+  hashForwardBatch,
+  hashForwardRequest,
+} from "@ledgera/shared/forward-request";
+import { hashOrder } from "@ledgera/shared/quote";
+import {
+  encodeAbiParameters,
   encodeFunctionData,
   getAbiItem,
   type Hex,
@@ -24,13 +28,17 @@ import { matchesForwardCall } from "./sequencer-relay.ts";
 import type { transferChain } from "./transfer-chain.ts";
 
 const filledEvent = getAbiItem({ abi: exchangeExecutorAbi, name: "Exchanged" });
+const proofType = getAbiItem({
+  abi: travelRuleComplianceAbi,
+  name: "consumeExchange",
+}).inputs[0];
 
 export function swapChain(
   client: ReturnType<typeof registryChain>["client"],
   deployment: Deployment,
   transfers: Pick<
     ReturnType<typeof transferChain>,
-    "sign" | "snapshot" | "chainHash" | "finalizedRequest"
+    "sign" | "signBatch" | "chainHash" | "finalizedRequest"
   >,
 ) {
   const address = deployment.contracts.exchangeExecutor;
@@ -43,7 +51,7 @@ export function swapChain(
         blockHash: block.hash,
         requireCanonical: true,
         address: wire.takerToken,
-        abi: managedCurrencyAbi,
+        abi: ledgerTokenAbi,
         args: [wire.taker],
       } as const;
       const external = wire.takerToken === deployment.contracts.mockUsdc;
@@ -79,7 +87,6 @@ export function swapChain(
       if (signer.address !== wire.taker) throw Error("Exchange payer mismatch");
       const order = quoteTyped(wire);
       const external = order.tokenIn === deployment.contracts.mockUsdc;
-      const base = await transfers.snapshot(signer.address);
       const authorization = external
         ? await signer.signTypedData({
             domain: {
@@ -108,9 +115,12 @@ export function swapChain(
               nonce: hashOrder(domain, order),
             },
           })
-        : base.prevChainHash;
+        : "0x";
       const approval = proof
-        ? encodeTravelProof(proof.attestation, proof.signature)
+        ? encodeAbiParameters(
+            [proofType, { type: "bytes" }],
+            [proof.attestation, proof.signature],
+          )
         : "0x";
       const data =
         order.payer === order.recipient
@@ -125,8 +135,25 @@ export function swapChain(
               args: [order, authorization, approval],
             });
       const call = { to: address, gas: 850000n, data };
-      const result = await transfers.sign(signer, id, call, wire.expiry, base);
-      return { firstBlock: result.firstBlock, requests: [result.request] };
+      if (external) {
+        const result = await transfers.sign(signer, id, call, wire.expiry);
+        return { firstBlock: result.firstBlock, requests: [result.request] };
+      }
+      const approve = (amount: bigint) => ({
+        signer,
+        to: order.tokenIn,
+        gas: 100000n,
+        data: encodeFunctionData({
+          abi: ledgerTokenAbi,
+          functionName: "approve",
+          args: [address, amount],
+        }),
+      });
+      return transfers.signBatch(
+        id,
+        [approve(BigInt(wire.takerAmount)), { ...call, signer }, approve(0n)],
+        wire.expiry,
+      );
     },
     async receipt(hash: Hex, wire: QuoteWire, commands: ForwardPayload[]) {
       try {
@@ -149,13 +176,15 @@ export function swapChain(
           chainId: deployment.chainId,
           verifyingContract: forwarder,
         };
-        if (commands.length !== 1) return;
-        const [call] = commands;
-        const expected = hashForwardRequest(signingDomain, {
-          ...call,
-          value: BigInt(call.value),
-          gas: BigInt(call.gas),
-        });
+        const calls = commands.map((c) => ({
+          ...c,
+          value: BigInt(c.value),
+          gas: BigInt(c.gas),
+        }));
+        const expected =
+          calls.length === 1
+            ? hashForwardRequest(signingDomain, calls[0])
+            : hashForwardBatch(signingDomain, calls, wire.taker);
         const updates = parseEventLogs({
           abi: ledgerForwarderAbi,
           eventName: "ChainHashUpdated",
@@ -168,8 +197,8 @@ export function swapChain(
         const advanced =
           updates.length === 1 &&
           update.signer === wire.taker &&
-          update.requestId === call.requestId &&
-          update.prevChainHash === call.prevChainHash &&
+          update.requestId === calls[0].requestId &&
+          update.prevChainHash === calls[0].prevChainHash &&
           update.chainHash === expected;
         const digest = hashOrder(domain, quoteTyped(wire));
         const filled = parseEventLogs({

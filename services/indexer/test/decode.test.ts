@@ -1,11 +1,10 @@
-import { ledgerForwarderAbi, managedCurrencyAbi } from "@ledgera/abis";
+import { ledgerForwarderAbi, ledgerTokenAbi } from "@ledgera/abis";
 import {
   type Address,
   encodeAbiParameters,
   encodeEventTopics,
   encodeFunctionData,
   zeroAddress,
-  zeroHash,
 } from "viem";
 import { expect, test } from "vitest";
 import { decoder } from "../src/decode.ts";
@@ -31,9 +30,9 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
   const signer = address(11);
   const amount = (1n << 255n) + 1n;
   const data = encodeFunctionData({
-    abi: managedCurrencyAbi,
-    functionName: "transferWithChainHash",
-    args: [signer, receiver, amount, zeroHash, "0x"],
+    abi: ledgerTokenAbi,
+    functionName: "transfer",
+    args: [receiver, amount],
   });
   const input = encodeFunctionData({
     abi: ledgerForwarderAbi,
@@ -72,8 +71,8 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
           signer,
           to: contracts.tUSD,
           contract: "tUSD",
-          function: "transferWithChainHash",
-          args: { to: receiver, amount: amount.toString() },
+          function: "transfer",
+          args: { to: receiver, value: amount.toString() },
         },
       ],
     },
@@ -84,7 +83,7 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
 test("only recognizes ERC20 events emitted by the deployed tokens", () => {
   const recipient = address(11);
   const topics = encodeEventTopics({
-    abi: managedCurrencyAbi,
+    abi: ledgerTokenAbi,
     eventName: "Transfer",
     args: { from: zeroAddress, to: recipient },
   });

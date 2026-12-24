@@ -5,7 +5,7 @@ import {
   exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
-  managedCurrencyAbi,
+  ledgerTokenAbi,
   mockUsdcAbi,
   travelRuleComplianceAbi,
 } from "@ledgera/abis";
@@ -68,8 +68,8 @@ const abis: Record<Contract, Abi> = {
   consortiumSafe: consortiumSafeAbi,
   kycRegistry: kycRegistryAbi,
   ledgerForwarder: ledgerForwarderAbi,
-  tJPY: managedCurrencyAbi,
-  tUSD: managedCurrencyAbi,
+  tJPY: ledgerTokenAbi,
+  tUSD: ledgerTokenAbi,
   travelRuleCompliance: travelRuleComplianceAbi,
 };
 
@@ -145,7 +145,7 @@ function kind(
     if (item.function === "burn") return "TOKEN_BURN";
     if (
       item.function === "transfer" ||
-      item.function === "transferWithChainHash" ||
+      item.function === "transferWithTravelRule" ||
       item.function === "transferFrom" ||
       item.function === "forcedTransfer"
     )

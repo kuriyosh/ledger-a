@@ -52,29 +52,15 @@ export function customerService(
       });
     return { customer, txHash: txHash ?? null };
   }
-  function prepare(id: string, action: RegistryAction, requestId: string) {
-    return store.prepareRegistry(
-      id,
-      action,
-      validityDays,
-      (address, until) => chain.build(action, address, until, requestId),
-      requestId,
-    );
-  }
-  async function mutate(id: string, action: RegistryAction, requestId: string) {
-    if (action === "suspend") {
-      const { customer, outcome } = await store.queueSuspension(id, requestId);
-      if (outcome?.errorCode)
-        throw new ServiceError(
-          outcome.errorCode,
-          "Registry operation failed",
-          422,
-          { requestId },
-        );
-      return { customer, txHash: outcome?.txHash ?? null, queued: !outcome };
-    }
+  function mutate(id: string, action: RegistryAction, requestId: string) {
     return serialize(async () => {
-      const pending = await prepare(id, action, requestId);
+      const pending = await store.prepareRegistry(
+        id,
+        action,
+        validityDays,
+        (address, until) => chain.build(action, address, until, requestId),
+        requestId,
+      );
       if (pending) return processRequest(pending);
       const { outcome } = await intents.status("admin", requestId);
       if (outcome?.errorCode)
@@ -94,12 +80,7 @@ export function customerService(
     while (!signal.aborted) {
       try {
         await serialize(async () => {
-          let pending = await store.nextRegistryRequest();
-          if (!pending) {
-            const stop = await store.nextSuspension();
-            if (stop)
-              pending = await prepare(stop.resource, "suspend", stop.id);
-          }
+          const pending = await store.nextRegistryRequest();
           if (pending) await processRequest(pending);
         });
       } catch {

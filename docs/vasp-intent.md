@@ -1,6 +1,6 @@
 # 署名付き依頼と実行結果の照合
 
-[Gateway](gateway.md) は複数の VASP から依頼を受け取る。**同じ VASP が署名した順序は取引連鎖ハッシュで、ネットワークに受け付けた後の順序は Sequencer の受付証で検証する。**
+[Gateway](gateway.md) は複数の VASP から依頼を受け取る。同じ VASP の顧客同士でも、どちらの依頼が先に届くかは問わない。**同じ署名者の操作は取引連鎖ハッシュで、ネットワークに受け付けた後の順序は Sequencer の受付証で検証する。**
 
 ## 依頼 ID と再送
 
@@ -14,11 +14,9 @@ VASP は UUIDv7 の `requestId` を依頼者、操作種別、依頼内容にひ
 ForwardRequest(address from,address to,uint256 value,uint256 gas,bytes32 prevChainHash,bytes16 requestId,uint48 deadline,bytes data)
 ```
 
-`requestId` は UUID のハイフンを除いた 16 バイト。署名対象のダイジェストが次の取引連鎖ハッシュになる。初期値はゼロで、VASP ごとに全顧客・全通貨で 1 本を共有する。通常の操作は `to` と `data` で指定する。キャンセルだけは `to` がゼロアドレス、`gas` が 0、`data` が空で、外部コントラクトを呼ばない。どちらも `value` は 0 である。
+`requestId` は UUID のハイフンを除いた 16 バイト。署名対象のダイジェストが次の取引連鎖ハッシュになる。初期値はゼロで、署名者ごとに全通貨で 1 本を共有する。通常の操作は `to` と `data` で指定する。キャンセルだけは `to` がゼロアドレス、`gas` が 0、`data` が空で、外部コントラクトを呼ばない。どちらも `value` は 0 である。
 
-管理通貨を支払う両替は `exchange` または `exchangeTransfer` の単一操作とする。顧客は両替指図と所属 VASP の `prevChainHash` に署名する。`ExchangeExecutor` は署名条件を検証し、実際の支払額とそのハッシュを `ManagedCurrency.transferWithChainHash` に渡す。
-
-両替事業者の自己勘定は、各通貨の在庫承認枠と `setTerms` を一括で署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。署名対象は `ForwardBatch(address from,bytes32 requestsHash)` である。一括操作の署名者は 1 人に限り、所属 VASP のハッシュを 1 回進める。
+管理通貨を支払う両替では、顧客が `approve`、`exchange` または `exchangeTransfer`、残りの承認枠をゼロにする `approve` をまとめて署名する。両替事業者の自己勘定は、条件の登録時に各通貨の在庫承認枠と `setTerms` を一括で署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。各署名者は `ForwardBatch(address from,bytes32 requestsHash)` に署名する。同じ署名者が複数回登場してもハッシュは 1 回だけ進む。承認だけを取り出して実行することはできない。
 
 Mock USDC を支払う顧客は、[両替指図のハッシュ](../packages/shared/src/quote.ts)を nonce に使い、`ReceiveWithAuthorization` にも署名する。受取先は `ExchangeExecutor` に限定する。両替指図のハッシュにはチェーン ID、執行コントラクト、事業者、在庫口座、支払者、最終受取人、通貨ペア、数量条件、期限、乱数を含める。必要なトラベルルール承認は、同じハッシュを参照 ID とする `ExchangeAttestation` に署名し、通常送金の承認と区別する。
 
@@ -44,12 +42,12 @@ VASP は受付証の署名と取引ハッシュを検証し、生取引から復
 
 ## 連続送金と失敗時の処理
 
-[送金サービス](../services/vasp/src/transfers.ts)は、先行送金が受付済みであれば、確定前でも次の依頼に署名できる。[予約処理](../services/vasp/src/db/pending.ts)では VASP の連鎖と顧客のウォレットの順にロックを取り、署名済みの内容、前後のハッシュ、出金予約、監査記録を同じ DB トランザクションで保存する。予約額は顧客・通貨別に集計し、未確定入金を利用可能残高に加えない。
+[送金サービス](../services/vasp/src/transfers.ts)は、先行送金が受付済みであれば、確定前でも次の依頼に署名できる。[予約処理](../services/vasp/src/db/pending.ts)では顧客単位で競合を防ぎ、署名済みの内容、前後のハッシュ、出金予約、監査記録を同じ DB トランザクションで保存する。予約額は通貨別に集計し、未確定入金を利用可能残高に加えない。
 
-通信断では同じ署名のまま照合を続ける。署名済みの送金に失敗した場合、同じ VASP の後続送金は別の顧客の分も再署名しない。提出済みの取引を追跡し、成功した分を確定ハッシュに反映した後、最初に失敗した送金の顧客鍵でキャンセルに署名する。キャンセルの成立とハッシュの更新を確認してから、失敗した送金の予約を解放する。[設計書の例](architecture.md#先行取引が失敗したとき)も参照。
+通信断では同じ署名のまま照合を続ける。署名済みの送金に失敗した場合、後続を再署名しない。提出済みの取引を追跡し、成功した分を確定ハッシュに反映した後、顧客鍵でキャンセルに署名する。キャンセルの成立とハッシュの更新を確認してから、失敗した送金の予約を解放する。[設計書の例](architecture.md#先行取引が失敗したとき)も参照。
 
 ## 監査人向けの読み取り専用 API
 
 `GET /vasp/v1/audit/intents` は監査専用の Bearer キーを要求し、署名済みの依頼を UUID 順に最大 1,000 件返す。続きは最後の依頼 ID を `?after=<requestId>` に指定する。この並び順はページ取得用であり、実行順の証明には使わない。
 
-[Auditor](../services/auditor/src/intents.ts) は VASP の署名と Sequencer の `ledgera_getIntentLog`、署名付き受付証を照合する。受領後も未提出の依頼や、受付証に対応する提出記録の欠落を調べる。VASP 内でしか記録していない依頼の削除や、署名前の指図の到着順は検証できない。
+[Auditor](../services/auditor/src/intents.ts) は VASP の署名と Sequencer の `ledgera_getIntentLog`、署名付き受付証を照合する。受領後も未提出の依頼や、受付証に対応する提出記録の欠落を調べる。VASP 内でしか記録していない依頼の削除や、異なる署名者の受付前の順番は検証できない。

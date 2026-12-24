@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {IKycRegistry, AccountStatus} from "./interfaces/IKycRegistry.sol";
 
-contract LedgerForwarder is EIP712, ReentrancyGuardTransient {
+contract LedgerForwarder is EIP712 {
     struct ForwardRequestData {
         address from;
         address to;
@@ -27,17 +26,7 @@ contract LedgerForwarder is EIP712, ReentrancyGuardTransient {
 
     IKycRegistry public immutable registry;
     address public immutable gateway;
-    mapping(uint32 vaspId => bytes32) public vaspChainHashes;
-    address private transient _activeSigner;
-    bytes16 private transient _activeRequestId;
-
-    function activeRequestId(address signer) external view returns (bytes16) {
-        return signer == _activeSigner ? _activeRequestId : bytes16(0);
-    }
-
-    function chainHashes(address signer) public view returns (bytes32) {
-        return vaspChainHashes[registry.vaspOf(signer)];
-    }
+    mapping(address signer => bytes32) public chainHashes;
 
     error SignerNotAllowed(address signer);
     error UnauthorizedGateway();
@@ -100,20 +89,18 @@ contract LedgerForwarder is EIP712, ReentrancyGuardTransient {
 
     function verify(ForwardRequestData calldata request) external view returns (bool) {
         return request.value == 0 && request.requestId != 0 && request.deadline >= block.timestamp
-            && request.prevChainHash == chainHashes(request.from) && _eligible(request)
+            && request.prevChainHash == chainHashes[request.from] && _eligible(request)
             && (request.to == address(0) || _trusted(request.to)) && _signed(request, hashRequest(request));
     }
 
-    function _check(ForwardRequestData calldata request, bytes32 digest) private returns (uint32 vaspId) {
+    function _advance(ForwardRequestData calldata request, bytes32 digest) private {
         if (request.value != 0 || request.requestId == 0) revert InvalidRequest();
         if (request.deadline < block.timestamp) revert ExpiredRequest(request.deadline);
         if (!_eligible(request)) revert SignerNotAllowed(request.from);
-        vaspId = registry.vaspOf(request.from);
-        bytes32 expected = vaspChainHashes[vaspId];
+        bytes32 expected = chainHashes[request.from];
         if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash);
         if (!_signed(request, digest)) revert InvalidSignature();
-        _activeSigner = request.from;
-        _activeRequestId = request.requestId;
+        chainHashes[request.from] = digest;
     }
 
     function _call(ForwardRequestData calldata request) private {
@@ -133,20 +120,16 @@ contract LedgerForwarder is EIP712, ReentrancyGuardTransient {
         if (gasleft() < gasLimit / 63) revert InsufficientGas();
     }
 
-    function _commit(ForwardRequestData calldata request, uint32 vaspId, bytes32 digest) private {
-        delete _activeSigner;
-        delete _activeRequestId;
-        vaspChainHashes[vaspId] = digest;
-        emit ChainHashUpdated(request.from, request.prevChainHash, request.requestId, digest);
+    function _emit(ForwardRequestData calldata request) private {
+        emit ChainHashUpdated(request.from, request.prevChainHash, request.requestId, chainHashes[request.from]);
     }
 
-    function execute(ForwardRequestData calldata request) external nonReentrant {
+    function execute(ForwardRequestData calldata request) external {
         _requireGateway();
-        bytes32 digest = hashRequest(request);
-        uint32 vaspId = _check(request, digest);
-        // ManagedCurrency must see the signed predecessor until the debit succeeds.
+        _advance(request, hashRequest(request));
+        // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
-        _commit(request, vaspId, digest);
+        _emit(request);
     }
 
     function hashBatch(ForwardRequestData[] calldata requests, address signer) public view returns (bytes32) {
@@ -155,21 +138,28 @@ contract LedgerForwarder is EIP712, ReentrancyGuardTransient {
         return _hashTypedDataV4(keccak256(abi.encode(BATCH_TYPEHASH, signer, keccak256(abi.encodePacked(digests)))));
     }
 
-    function executeAll(ForwardRequestData[] calldata requests) external nonReentrant {
+    function executeAll(ForwardRequestData[] calldata requests) external {
         _requireGateway();
         if (requests.length < 2 || requests.length > 4) revert InvalidRequest();
-        ForwardRequestData calldata first = requests[0];
-        bytes32 digest = hashBatch(requests, first.from);
-        uint32 vaspId = _check(first, digest);
+        // The temporary allowance and its reset must not be executable outside the signed batch.
         for (uint256 i; i < requests.length; ++i) {
             ForwardRequestData calldata r = requests[i];
             if (
-                r.value != 0 || r.to == address(0) || r.from != first.from || r.requestId != first.requestId
-                    || r.deadline != first.deadline || r.prevChainHash != first.prevChainHash
-                    || keccak256(r.signature) != keccak256(first.signature)
+                r.value != 0 || r.to == address(0) || r.requestId != requests[0].requestId
+                    || r.deadline != requests[0].deadline
             ) revert InvalidRequest();
-            _call(r);
+            uint256 first;
+            while (requests[first].from != r.from) ++first;
+            if (first == i) {
+                _advance(r, hashBatch(requests, r.from));
+                _emit(r);
+            } else if (
+                r.prevChainHash != requests[first].prevChainHash
+                    || keccak256(r.signature) != keccak256(requests[first].signature)
+            ) {
+                revert InvalidRequest();
+            }
         }
-        _commit(first, vaspId, digest);
+        for (uint256 i; i < requests.length; ++i) _call(requests[i]);
     }
 }
