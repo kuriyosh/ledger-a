@@ -4,7 +4,7 @@ DECLARE
   leaked boolean;
 BEGIN
   IF EXISTS (SELECT 1 FROM vasp_a.pending_transactions) OR
-     EXISTS (SELECT 1 FROM vasp_a.vasp_chain WHERE confirmed_hash <> anticipated_hash) OR
+     EXISTS (SELECT 1 FROM vasp_a.transfer_heads WHERE confirmed_hash <> anticipated_hash) OR
      NOT EXISTS (SELECT 1 FROM vasp_a.transfer_audit WHERE stage='CANCELLED') OR
      (SELECT count(*) FROM vasp_a.transfer_audit a JOIN vasp_a.intent_results r ON r.id=a.request_id
         WHERE a.stage='CONFIRMED' AND r.receipt IS NOT NULL AND r.ack IS NOT NULL) < 5 THEN

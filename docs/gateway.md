@@ -6,7 +6,7 @@
 
 | 記録 | 管理者 | 検証する内容 |
 | --- | --- | --- |
-| VASP ごとの取引連鎖ハッシュ | LedgerForwarder・ManagedCurrency | 同じ VASP が署名した先行操作が成立しているか。顧客や通貨が異なっても検証する。 |
+| 署名者の取引連鎖ハッシュ | LedgerForwarder | 署名した直前の操作が成立しているか。異なる署名者の間には順序を設けない。 |
 | 外側の EVM nonce | Gateway | 同じ支払い口座からの取引を重複して実行していないか。 |
 | 受付通番と受付証 | Sequencer | 受け付けた取引を通番順に処理したか。 |
 
@@ -17,7 +17,7 @@
 1. [VASP](../services/vasp/src/intents.ts) は署名済みの依頼を自社 DB に保存し、Gateway に送る。
 2. [Gateway](../services/gateway/src/index.ts) は受領に署名し、Sequencer の仮状態で事前実行する。拒否する場合は理由に署名して記録する。
 3. Gateway は外側の取引に署名して提出し、Sequencer が Raft に記録した受付証を取得する。
-4. VASP は受付証と署名済み依頼を照合する。送金が受付済みなら、同じ VASP の次の送金を確定前に受け付けられる。失敗した場合の再開条件は[連続送金とキャンセル](architecture.md#連続送金とキャンセル)を参照。
+4. VASP は受付証と署名済み依頼を照合する。送金が受付済みなら、同じ顧客の次の送金を確定前に受け付けられる。失敗した場合の再開条件は[連続送金とキャンセル](architecture.md#連続送金とキャンセル)を参照。
 
 ハッシュの計算方法、署名対象、監査用 API は[署名付き依頼と実行結果の照合](vasp-intent.md)にまとめている。
 
@@ -27,10 +27,10 @@
 
 | 操作 | 内側の署名者 | 許可する呼び出し |
 | --- | --- | --- |
-| [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | tJPY・tUSD の `transferWithChainHash`。必要な場合は受取側の承認を含める。 |
+| [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | tJPY・tUSD の `transfer` または `transferWithTravelRule`。必要な場合は受取側の承認を含める。 |
 | [交換条件の登録](../services/vasp/src/quotes.ts) | 両替事業者の自己勘定 | 各通貨の在庫承認枠と `ExchangeRegistry.setTerms` を一括で署名する。 |
-| [両替・異通貨送金](../services/vasp/src/swap-chain.ts) | 顧客 | 管理通貨の支払いは、直前ハッシュを含む両替指図への署名で執行する。Mock USDC の支払いは執行指図に ERC-3009 の署名を添える。 |
-| 自己勘定からの振替 | 自己勘定の鍵を預かる VASP | 自社の有効な顧客への `transferWithChainHash` |
+| [両替・異通貨送金](../services/vasp/src/swap-chain.ts) | 顧客 | 管理通貨の支払いは一時承認、執行、承認枠の解除を一括で署名する。Mock USDC の支払いは執行指図に ERC-3009 の署名を添える。 |
+| 自己勘定からの振替 | 自己勘定の鍵を預かる VASP | 自社の有効な顧客への `transfer` |
 | 顧客・自己勘定の管理 | 所属 VASP の管理者 | `registerAccount`、`suspendAccount`、`reinstateAccount`、`revokeAccount`、`renewAccount` |
 | 失敗した送金の署名の無効化 | 元の顧客の鍵を預かる VASP | 資産を移転しないキャンセル。停止中も署名できる。 |
 | VASP の接続先変更 | 当該 VASP の管理者 | `setVaspEndpoint` |
@@ -39,7 +39,7 @@
 
 `onlyConsortium` は引き続き直接の `msg.sender` を検査する。Gateway や Forwarder に管理権限を付与せず、コンソーシアム専用操作は代理送信の対象にしない。登録簿の既存ストレージ位置は[実行層の資格検査](../chain/execution/src/main.rs)が直接参照するため変更しない。
 
-[デモの自己勘定登録・振替](../services/demo-tools/src/treasury.ts)も各 VASP の API に依頼し、所属 VASP の取引連鎖ハッシュを使う。`demo-tools` に VASP の管理者鍵や自己勘定鍵を渡さない。発行体の発行、コンソーシアムの決議実行、Ethereum への公開は各運営主体の取引であり、VASP の口座を使わない。
+[デモの自己勘定登録・振替](../services/demo-tools/src/treasury.ts)も各 VASP の API に依頼し、管理者や自己勘定の取引連鎖ハッシュを使う。`demo-tools` に VASP の管理者鍵や自己勘定鍵を渡さない。発行体の発行、コンソーシアムの決議実行、Ethereum への公開は各運営主体の取引であり、VASP の口座を使わない。
 
 ## 鍵と接続先
 
@@ -56,7 +56,7 @@ VASP の代理送信依頼の署名鍵は顧客鍵、管理者鍵、トラベル
 | 判定 | 利用者への応答 |
 | --- | --- |
 | 事前実行で Revert し、拒否が Raft に記録された | ブロック生成を待たず、VASP は元の HTTP リクエストに `422` と `requestId`、`status: rejected`、`errorCode` を返す。 |
-| 承認待ち、同じ VASPの先行依頼の照合待ち、または取引受付済み | VASP は `202` と `requestId` を返す。以降の拒否・確定結果は Server-Sent Events（SSE）で通知する。 |
+| 承認待ち、同じ署名者の先行依頼の照合待ち、または取引受付済み | VASP は `202` と `requestId` を返す。以降の拒否・確定結果は Server-Sent Events（SSE）で通知する。 |
 | RPC 障害、応答の消失、拒否記録の成否不明 | 取引失敗とは断定しない。保存済みの依頼は処理中とし、同じ `requestId` で照合を続ける。 |
 
 Gateway は既知のコントラクトエラーを利用者向けのコードに変換する。たとえば `InsufficientUnfrozenBalance` は `INSUFFICIENT_AVAILABLE_BALANCE`、`AccountFrozen` は `ACCOUNT_FROZEN` とする。原因を特定できない Revert は `EXECUTION_REVERTED` とし、生のエラーデータや内部の RPC メッセージを画面に出さない。
@@ -91,6 +91,6 @@ Gateway は依頼ごとに署名と権限を検査する。共通口座からの
 | --- | --- |
 | 顧客・自己勘定の登録、振替、送金、交換、停止・再開 | VASP と顧客のネイティブ通貨残高は 0 のまま。インフラ口座の減少額が成功・Revert の実行レシートの合計と一致する。 |
 | 他社の管理者、偽の Forwarder、管理者交代、コンソーシアム操作 | 権限のない操作は成立しない。正当な管理操作ではイベントに元の管理者が残る。 |
-| 同時再送、Gateway 停止、リーダー交代 | 1 件の依頼に対し受付と費用計上はそれぞれ高々 1 件。同じ会社の後続送金は先行送金の受付後に見越しハッシュを使う。共通口座の送信結果が不明なら、照合が済むまで B も待つ。 |
+| 同時再送、Gateway 停止、リーダー交代 | 1 件の依頼に対し受付と費用計上はそれぞれ高々 1 件。同じ会社の別の署名者は、先の依頼の確定を待たない。共通口座の送信結果が不明なら、照合が済むまで B も待つ。 |
 | エラー通知 | 残高不足、凍結、承認不備、未知の Revert で、依頼から画面表示までの時間を測る。同期拒否、承認待ち後の拒否、本番実行の失敗を分け、SSE 切断後も同じ結果を取得できることを確認する。 |
 | 負荷試験 | VASP の依頼の保存開始から確定確認までを測り、100 TPS・P99 2 秒以内を検証する。[RPC 直送の測定値](architecture.md#100-tps-の性能試験)で代用しない。 |

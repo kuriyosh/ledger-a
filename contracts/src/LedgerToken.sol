@@ -7,23 +7,16 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Context} from "@openzeppelin/contracts/utils/Context.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 
-import {LedgerForwarder} from "./LedgerForwarder.sol";
-import {AccountKind, IKycRegistry} from "./interfaces/IKycRegistry.sol";
+import {IKycRegistry} from "./interfaces/IKycRegistry.sol";
 import {ITravelRuleCompliance, TravelRuleAttestation} from "./interfaces/ITravelRuleCompliance.sol";
 
-contract ManagedCurrency is ERC20, ERC2771Context, Ownable, Pausable {
+contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     event TravelRuleTransfer(bytes32 indexed refId, address indexed from, address indexed to, uint256 amount);
     event AddressFrozen(address indexed account, bool indexed isFrozen, address indexed agent);
     event TokensFrozen(address indexed account, uint256 amount);
     event TokensUnfrozen(address indexed account, uint256 amount);
     event AgentAdded(address indexed agent);
     event AgentRemoved(address indexed agent);
-
-    error InvalidAuthorization();
-    error InvalidChainHash(bytes32 expected, bytes32 provided);
-    error AuthorizationAlreadyUsed();
-    event AuthorizationUsed(address indexed from, bytes16 indexed nonce);
-    mapping(address from => mapping(bytes16 nonce => bool)) public authorizationState;
 
     error NotAgent(address caller);
     error AccountFrozen(address account);
@@ -64,51 +57,19 @@ contract ManagedCurrency is ERC20, ERC2771Context, Ownable, Pausable {
         return 6;
     }
 
-    function transferWithChainHash(
-        address from,
+    function transferWithTravelRule(
         address to,
         uint256 amount,
-        bytes32 prevChainHash,
-        bytes calldata approval
+        TravelRuleAttestation calldata attestation,
+        bytes calldata signature
     ) external returns (bool) {
-        // The signed ForwardRequest binds the debit or the executor's complete order, including its price limit.
-        LedgerForwarder relay = LedgerForwarder(trustedForwarder());
-        if (isTrustedForwarder(msg.sender)) {
-            if (_msgSender() != from) revert InvalidAuthorization();
-        } else if (msg.sender != _compliance.exchangeExecutor() || approval.length != 0) {
-            revert InvalidAuthorization();
-        }
-        bytes16 nonce = relay.activeRequestId(from);
-        if (nonce == 0) revert InvalidAuthorization();
-        if (authorizationState[from][nonce]) revert AuthorizationAlreadyUsed();
-        bytes32 expected = relay.chainHashes(from);
-        if (prevChainHash != expected) revert InvalidChainHash(expected, prevChainHash);
-        authorizationState[from][nonce] = true;
-        emit AuthorizationUsed(from, nonce);
-        if (approval.length != 0) {
-            (TravelRuleAttestation memory attestation, bytes memory signature) =
-                abi.decode(approval, (TravelRuleAttestation, bytes));
-            _compliance.consume(attestation, signature, from, to, amount);
-            _attestationConsumed = true;
-            _transfer(from, to, amount);
-            _attestationConsumed = false;
-            emit TravelRuleTransfer(attestation.refId, from, to, amount);
-            return true;
-        }
+        address from = _msgSender();
+        _compliance.consume(attestation, signature, from, to, amount);
+        _attestationConsumed = true;
         _transfer(from, to, amount);
+        _attestationConsumed = false;
+        emit TravelRuleTransfer(attestation.refId, from, to, amount);
         return true;
-    }
-
-    function transfer(address, uint256) public pure override returns (bool) {
-        revert InvalidAuthorization();
-    }
-
-    function transferFrom(address from, address to, uint256 amount) public override returns (bool) {
-        // Only pre-approved inventory payouts may bypass the customer's signed debit path.
-        if (msg.sender != _compliance.exchangeExecutor() || _registry.kindOf(from) != AccountKind.VASP_TREASURY) {
-            revert InvalidAuthorization();
-        }
-        return super.transferFrom(from, to, amount);
     }
 
     function mint(address to, uint256 amount) external onlyAgent {

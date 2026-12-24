@@ -192,7 +192,7 @@ export function transactionOperation(tx: Transaction): Operation {
   const transfer = calls.find((call) =>
     [
       "transfer",
-      "transferWithChainHash",
+      "transferWithTravelRule",
       "transferFrom",
       "forcedTransfer",
       "mint",

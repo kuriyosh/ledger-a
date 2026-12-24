@@ -8,15 +8,8 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test } from "vitest";
-import {
-  exchangeExecutorAbi,
-  managedCurrencyAbi,
-} from "../../abis/src/index.ts";
-import {
-  forwardId,
-  signForwardBatch,
-  signForwardRequest,
-} from "../src/forward-request.ts";
+import { exchangeExecutorAbi, ledgerTokenAbi } from "../../abis/src/index.ts";
+import { forwardId, signForwardBatch } from "../src/forward-request.ts";
 import {
   calldata,
   payloadHash,
@@ -53,14 +46,14 @@ function command(owner: LocalAccount, to: Address, data: Hex) {
     deadline,
     gas: 300000n,
     value: 0n,
-    prevChainHash: zeroHash as Hex,
+    prevChainHash: zeroHash,
     requestId: forwardId(id),
     data,
   };
 }
 function approve(amount: bigint) {
   return encodeFunctionData({
-    abi: managedCurrencyAbi,
+    abi: ledgerTokenAbi,
     functionName: "approve",
     args: [swap, amount],
   });
@@ -72,10 +65,7 @@ async function check(calls: ReturnType<typeof command>[], tamper = false) {
       ...call,
       gas: String(call.gas),
       value: "0",
-      signature:
-        calls.length === 1
-          ? await signForwardRequest(taker, domain, call)
-          : await signForwardBatch(taker, domain, calls),
+      signature: await signForwardBatch(taker, domain, calls),
     })),
   );
   if (tamper) signed[0].data = approve(1n);
@@ -92,7 +82,7 @@ async function check(calls: ReturnType<typeof command>[], tamper = false) {
   });
 }
 
-test("binds the managed debit to its VASP predecessor without an approval batch", async () => {
+test("binds a temporary approval and reset to the signed exchange", async () => {
   const order = {
     vaspId: 2,
     inventory: maker.address,
@@ -113,21 +103,13 @@ test("binds the managed debit to its VASP predecessor without an approval batch"
     encodeFunctionData({
       abi: exchangeExecutorAbi,
       functionName: "exchange",
-      args: [order, zeroHash],
+      args: [order, "0x"],
     }),
   );
   const c = command(taker, yen, approve(0n));
-  await expect(check([b])).resolves.toMatchObject({ role: "exchange" });
-  await expect(check([b], true)).rejects.toThrow();
+  await expect(check([a, b, c])).resolves.toMatchObject({ role: "exchange" });
+  await expect(check([a, b, c], true)).rejects.toThrow();
   for (const calls of [
-    [a, b, c],
-    [
-      {
-        ...b,
-        prevChainHash:
-          "0x1111111111111111111111111111111111111111111111111111111111111111" as const,
-      },
-    ],
     [a, c, b],
     [a, b],
     [a, b, a],

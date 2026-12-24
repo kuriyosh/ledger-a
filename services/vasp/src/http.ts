@@ -218,14 +218,11 @@ export function vaspApp(
         action,
         input.requestId,
       );
-      return context.json(
-        {
-          ...updated.customer,
-          requestId: input.requestId,
-          txHash: updated.txHash,
-        },
-        "queued" in updated && updated.queued ? 202 : 200,
-      );
+      return context.json({
+        ...updated.customer,
+        requestId: input.requestId,
+        txHash: updated.txHash,
+      });
     });
   }
   app.post("/v1/me/swaps/quote", async (context) => {

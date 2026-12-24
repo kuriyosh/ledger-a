@@ -1,4 +1,4 @@
-import { ledgerForwarderAbi, managedCurrencyAbi } from "@ledgera/abis";
+import { ledgerForwarderAbi, ledgerTokenAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import { hashForwardRequest } from "@ledgera/shared/forward-request";
 import {
@@ -29,7 +29,7 @@ const payload: ForwardPayload = {
   signature: "0x01",
 };
 const transferTopics = encodeEventTopics({
-  abi: managedCurrencyAbi,
+  abi: ledgerTokenAbi,
   eventName: "Transfer",
   args: { from: sender, to: beneficiary },
 });

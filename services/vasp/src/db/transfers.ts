@@ -11,11 +11,9 @@ import type { createWalletVault } from "../wallet-vault.ts";
 import {
   audit,
   cancellation,
-  canSign,
   type ExecutionEvidence,
   ensureAvailable,
   finishCancellation,
-  orderLock,
   recoveries,
   reservation,
   reserve,
@@ -281,7 +279,6 @@ export class TransferStore {
     vaspId?: number,
   ) {
     return this.db.transaction(async (tx) => {
-      await tx.execute(orderLock);
       await tx.execute(walletLock(row.customerId));
       const [current] = await tx
         .select()
@@ -301,7 +298,6 @@ export class TransferStore {
         await this.write(tx, row, { status: "failed", errorCode: error.code });
         return;
       }
-      if (!(await canSign(tx, "transfer"))) return;
       const base = await chain.snapshot(signer.address);
       const state = await reservation(tx, row, base.prevChainHash);
       if (!state) return;
@@ -363,7 +359,6 @@ export class TransferStore {
     execution?: ExecutionEvidence,
   ) {
     return this.db.transaction(async (tx) => {
-      await tx.execute(orderLock);
       await tx.execute(walletLock(row.customerId));
       return this.write(tx, row, change, execution);
     });

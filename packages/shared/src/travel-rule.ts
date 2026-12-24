@@ -1,10 +1,4 @@
-import {
-  type Address,
-  encodeAbiParameters,
-  type Hex,
-  hashTypedData,
-  type LocalAccount,
-} from "viem";
+import { type Address, type Hex, hashTypedData, type LocalAccount } from "viem";
 
 export const travelRuleTypes = {
   TravelRuleAttestation: [
@@ -30,19 +24,6 @@ export type TravelRuleAttestation = {
   beneficiaryVaspId: number;
   expiry: bigint;
 };
-
-export function encodeTravelProof(
-  attestation: TravelRuleAttestation,
-  signature: Hex,
-) {
-  return encodeAbiParameters(
-    [
-      { type: "tuple", components: travelRuleTypes.TravelRuleAttestation },
-      { type: "bytes" },
-    ],
-    [attestation, signature],
-  );
-}
 
 type TravelRuleDomain = { chainId: number; verifyingContract: Address };
 
