@@ -8,24 +8,13 @@ VASP は顧客の指図に署名し、共通 Gateway がガス代を全額負担
 
 ## 全体構成
 
-```mermaid
-flowchart TB
-  W[顧客・加盟店] --> V[顧客管理・決済代行 VASP]
-  V <-->|電文・承認| P[相手方 VASP]
-  V -->|予約・監査| D[(VASP の PostgreSQL)]
-  V -->|署名済み依頼| G[共通 Gateway]
-  X[両替事業者] -->|条件登録・事前承認| G
-  G -->|事前実行・代理送信| S[Sequencer リーダー]
-  I[発行体・コンソーシアム] -->|直接送信| S
-  S -->|受付記録・確定記録| R[etcd / Raft]
-  S -->|仮実行・確定反映| E[Reth / REVM]
-  E --> M[(ノードごとの MDBX)]
-  S -->|確定ブロック| N[Indexer]
-  S -->|受付ログ・ブロック| A[Auditor]
-  S -->|確定済みデータ| L[任意の Ethereum 公開]
-```
+![共通 Gateway からの代理送信、Sequencer の受付と実行、Raft による確定、監査と Ethereum への公開](figures/raft-overview.drawio.svg)
+
+[全体構成図](figures/raft-overview.drawio.svg)をダウンロードして draw.io で開くと、図形や接続線を編集できる。
 
 ### 取引の送信
+
+![VASP と両替事業者は共通 Gateway を経由し、発行体とコンソーシアムは直接送信する](figures/architecture-writes.drawio.svg)
 
 顧客が VASP に依頼すると、VASP は宛先、取引資格、利用可能残高を調べる。相手方の承認が必要な取引では、承認を得てから顧客鍵で署名する。VASP は署名した内容を自社 DB に保存してから Gateway に渡す。顧客の操作時刻、Gateway の受領時刻、Sequencer の受付通番はそれぞれ別の記録である。
 
@@ -85,6 +74,8 @@ flowchart TB
 | `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。Raft の過半数とは別の業務上の承認である。 |
 
 ## 取引を検査する箇所
+
+![Gateway での事前実行、Sequencer の検査、署名者別の取引連鎖と資産移転の検証](figures/validation-layers.drawio.svg)
 
 | 検査する時点 | 対象と条件 | 通らない場合 |
 | --- | --- | --- |
@@ -215,13 +206,7 @@ sequenceDiagram
 
 ### 資産の移転と承認
 
-```mermaid
-flowchart LR
-  A[支払者] -->|売却通貨| I[選択した事業者の自己勘定]
-  I -->|購入通貨| B[本人・指定受取人・加盟店]
-  X[ExchangeExecutor] -.->|支払者の承認を検証| A
-  X -.->|事前承認枠を検査| I
-```
+![店舗決済の例。ExchangeExecutor が海外の支払者から事業者への 100 USDC と事業者から加盟店への 16,000 tJPY を同じ取引で移転する](figures/atomic-swap.drawio.svg)
 
 両替ごとに事業者の個別承認を待たず、登録条件と在庫の範囲内で両方の移転を 1 件の取引として実行する。残高不足、承認枠不足、期限切れなどで片方が失敗した場合は、もう片方の移転も成立しない。
 
@@ -272,7 +257,7 @@ ERC-3009 の移転署名だけでは、両替後の加盟店や請求額まで�
 
 ## データの保管先と閲覧権限
 
-![本人情報は VASP、受付と確定は etcd、実行状態は MDBX、検索用履歴は Indexer に保管する](figures/data-boundaries.drawio.svg)
+![VASP の業務 DB と監査台帳、Raft ログ、確定状態と再構築可能な仮状態、検索用履歴の保管先](figures/data-boundaries.drawio.svg)
 
 VASP の PostgreSQL では更新可能な業務テーブルと追記専用の監査台帳を分ける。業務状態の更新と、それに対応する監査記録の追記は同じ DB トランザクションで行う。氏名、住所、暗号化した顧客鍵、トラベルルール電文、商品情報や返品理由はチェーンに載せない。氏名の開示には所属 VASP の承認が必要になる。
 
