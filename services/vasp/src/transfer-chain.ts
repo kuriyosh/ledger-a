@@ -2,7 +2,7 @@ import {
   exchangeExecutorAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
   travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
@@ -12,7 +12,10 @@ import {
   signForwardBatch,
   signForwardRequest,
 } from "@ledgera/shared/forward-request";
-import type { TravelRuleAttestation } from "@ledgera/shared/travel-rule";
+import {
+  encodeTravelProof,
+  type TravelRuleAttestation,
+} from "@ledgera/shared/travel-rule";
 import {
   type Address,
   encodeFunctionData,
@@ -32,9 +35,9 @@ const exchangeEvent = getAbiItem({
   abi: exchangeExecutorAbi,
   name: "Exchanged",
 });
-const transferEvent = getAbiItem({ abi: ledgerTokenAbi, name: "Transfer" });
+const transferEvent = getAbiItem({ abi: managedCurrencyAbi, name: "Transfer" });
 const travelRuleEvent = getAbiItem({
-  abi: ledgerTokenAbi,
+  abi: managedCurrencyAbi,
   name: "TravelRuleTransfer",
 });
 
@@ -98,50 +101,27 @@ export function transferChain(
     };
   }
   async function signBatch(
+    signer: LocalAccount,
     id: string,
-    calls: Array<Call & { signer: LocalAccount }>,
+    calls: Call[],
     deadline: number,
   ) {
-    const block = await client.getBlock({ blockTag: "finalized" });
-    const signers = new Map(calls.map((c) => [c.signer.address, c.signer]));
-    const heads = new Map(
-      await Promise.all(
-        [...signers.keys()].map(
-          async (from) => [from, await chainHash(from, block.hash)] as const,
-        ),
-      ),
-    );
-    const messages = calls.map(({ signer, ...call }) => {
-      const prevChainHash = heads.get(signer.address);
-      if (!prevChainHash) throw Error("Missing signer head");
-      return {
-        ...call,
-        from: signer.address,
-        prevChainHash,
-        value: 0n,
-        deadline,
-        requestId: forwardId(id),
-      };
-    });
-    const signatures = new Map(
-      await Promise.all(
-        [...signers.values()].map(
-          async (signer) =>
-            [
-              signer.address,
-              await signForwardBatch(signer, domain, messages),
-            ] as const,
-        ),
-      ),
-    );
-    return {
-      firstBlock: block.number,
-      requests: messages.map((m) => {
-        const signature = signatures.get(m.from);
-        if (!signature) throw Error("Missing signature");
-        return { ...m, value: "0", gas: String(m.gas), signature };
-      }),
-    };
+    const { prevChainHash } = await snapshot(signer.address);
+    const messages = calls.map((call) => ({
+      ...call,
+      from: signer.address,
+      prevChainHash,
+      value: 0n,
+      deadline,
+      requestId: forwardId(id),
+    }));
+    const signature = await signForwardBatch(signer, domain, messages);
+    return messages.map((m) => ({
+      ...m,
+      value: "0",
+      gas: String(m.gas),
+      signature,
+    }));
   }
 
   return {
@@ -187,23 +167,26 @@ export function transferChain(
       travel?: { attestation: TravelRuleAttestation; signature: Hex },
       base?: Snapshot,
     ) {
-      const data = travel
-        ? encodeFunctionData({
-            abi: ledgerTokenAbi,
-            functionName: "transferWithTravelRule",
-            args: [to, amount, travel.attestation, travel.signature],
-          })
-        : encodeFunctionData({
-            abi: ledgerTokenAbi,
-            functionName: "transfer",
-            args: [to, amount],
-          });
+      const state = base ?? (await snapshot(signer.address));
+      const data = encodeFunctionData({
+        abi: managedCurrencyAbi,
+        functionName: "transferWithChainHash",
+        args: [
+          signer.address,
+          to,
+          amount,
+          state.prevChainHash,
+          travel
+            ? encodeTravelProof(travel.attestation, travel.signature)
+            : "0x",
+        ],
+      });
       const gas = travel ? 300_000n : 200_000n;
       const localDeadline = Math.floor(Date.now() / 1000) + 300;
       const deadline = travel
         ? Math.min(localDeadline, Number(travel.attestation.expiry))
         : localDeadline;
-      return sign(signer, id, { to: token, data, gas }, deadline, base);
+      return sign(signer, id, { to: token, data, gas }, deadline, state);
     },
     sign,
     signBatch,
@@ -212,7 +195,7 @@ export function transferChain(
     async spendable(address: Address, token: Address, blockHash: Hex) {
       const options = {
         address: token,
-        abi: ledgerTokenAbi,
+        abi: managedCurrencyAbi,
         args: [address],
         blockHash,
         requireCanonical: true,

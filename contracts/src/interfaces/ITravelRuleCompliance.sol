@@ -30,6 +30,7 @@ interface ITravelRuleCompliance {
         uint256 amount
     );
 
+    function exchangeExecutor() external view returns (address);
     function requiresTravelRule(address from, address to) external view returns (bool);
     function canTransfer(address from, address to, uint256 amount) external view returns (bool);
     function consume(

@@ -1,4 +1,4 @@
-import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
+import { kycRegistryAbi, managedCurrencyAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
@@ -51,7 +51,7 @@ export function treasuryService(
   ) =>
     chain.client.readContract({
       address: contracts[token],
-      abi: ledgerTokenAbi,
+      abi: managedCurrencyAbi,
       functionName: "balanceOf",
       args: [address],
       blockNumber,
@@ -120,7 +120,7 @@ export function treasuryService(
       const [supply, aBalance, bBalance, totals, issues] = await Promise.all([
         chain.client.readContract({
           address: contracts[token],
-          abi: ledgerTokenAbi,
+          abi: managedCurrencyAbi,
           functionName: "totalSupply",
           blockNumber,
         }),

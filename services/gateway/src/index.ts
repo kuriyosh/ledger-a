@@ -7,7 +7,7 @@ import {
   exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
   mockUsdcAbi,
 } from "@ledgera/abis";
 import { readDeployment } from "@ledgera/config";
@@ -86,7 +86,7 @@ function reason(data?: Hex): import("@ledgera/shared/intent").RejectionCode {
     try {
       const { errorName } = decodeErrorResult({
         abi: [
-          ...ledgerTokenAbi,
+          ...managedCurrencyAbi,
           ...kycRegistryAbi,
           ...exchangeExecutorAbi,
           ...exchangeRegistryAbi,

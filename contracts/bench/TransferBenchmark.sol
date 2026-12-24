@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
-import {LedgerToken} from "../src/LedgerToken.sol";
+import {ManagedCurrency} from "../src/ManagedCurrency.sol";
 import {TravelRuleCompliance} from "../src/TravelRuleCompliance.sol";
 import {AccountKind, IKycRegistry} from "../src/interfaces/IKycRegistry.sol";
 
@@ -24,7 +24,7 @@ contract BenchmarkForwarder is LedgerForwarder {
 
 contract TransferBenchmark {
     LedgerForwarder public immutable forwarder;
-    LedgerToken public immutable token;
+    ManagedCurrency public immutable token;
     TravelRuleCompliance public immutable compliance;
 
     constructor(
@@ -52,7 +52,7 @@ contract TransferBenchmark {
 
         forwarder = new BenchmarkForwarder(address(registry));
         compliance = new TravelRuleCompliance(address(registry), address(this));
-        token = new LedgerToken(
+        token = new ManagedCurrency(
             "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)
         );
         compliance.bindToken(address(token));

@@ -17,13 +17,16 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 import {
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "../../packages/abis/src/index.ts";
 import {
   hashForwardRequest,
   signForwardRequest,
 } from "../../packages/shared/src/forward-request.ts";
-import { signTravelRuleAttestation } from "../../packages/shared/src/travel-rule.ts";
+import {
+  encodeTravelProof,
+  signTravelRuleAttestation,
+} from "../../packages/shared/src/travel-rule.ts";
 
 export const tps = 100;
 const seconds = 30;
@@ -67,7 +70,7 @@ export async function prepare(
 ) {
   const chainId = foundry.id;
   const deadline = Math.floor(Date.now() / 1000) + 600;
-  const hashes = new Map<Address, Hex>();
+  let prevChainHash = toHex(0, { size: 32 });
   const transactions = [];
   for (let i = 0; i < count; i++) {
     if (i % 25 === 0) await sleep(0);
@@ -95,12 +98,18 @@ export async function prepare(
       gas: 300_000n,
       value: 0n,
       deadline,
-      prevChainHash: hashes.get(sender.address) ?? toHex(0, { size: 32 }),
+      prevChainHash,
       requestId: toHex(i + 1, { size: 16 }),
       data: encodeFunctionData({
-        abi: ledgerTokenAbi,
-        functionName: "transferWithTravelRule",
-        args: [recipient.address, amount, attestation, approval],
+        abi: managedCurrencyAbi,
+        functionName: "transferWithChainHash",
+        args: [
+          sender.address,
+          recipient.address,
+          amount,
+          prevChainHash,
+          encodeTravelProof(attestation, approval),
+        ],
       }),
     };
     const signature = await signForwardRequest(
@@ -108,9 +117,9 @@ export async function prepare(
       { chainId, verifyingContract: forwarder },
       request,
     );
-    hashes.set(
-      sender.address,
-      hashForwardRequest({ chainId, verifyingContract: forwarder }, request),
+    prevChainHash = hashForwardRequest(
+      { chainId, verifyingContract: forwarder },
+      request,
     );
     const raw = await relayer.signTransaction({
       chainId,
@@ -273,7 +282,7 @@ export async function benchmark(url: string) {
     const elapsedMs = performance.now() - start;
     const balance = await client.readContract({
       address: token,
-      abi: ledgerTokenAbi,
+      abi: managedCurrencyAbi,
       functionName: "balanceOf",
       args: [recipient.address],
     });

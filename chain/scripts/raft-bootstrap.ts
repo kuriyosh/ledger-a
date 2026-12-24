@@ -117,7 +117,7 @@ export async function deploy(dir: string, url: string) {
       "InitializedSafeProxy",
       "LedgerForwarder",
       "TravelRuleCompliance",
-      "LedgerToken",
+      "ManagedCurrency",
       "CurrencyRegistry",
       "ExchangeRegistry",
       "ExchangeExecutor",

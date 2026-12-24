@@ -2,17 +2,17 @@ import { expect, test } from "vitest";
 import {
   consortiumSafeAbi,
   kycRegistryAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "../src/index.ts";
 
 test("exports the Forge ABI for the Registry, token, and Safe", () => {
   expect(kycRegistryAbi).toContainEqual(
     expect.objectContaining({ type: "function", name: "isActive" }),
   );
-  expect(ledgerTokenAbi).toContainEqual(
+  expect(managedCurrencyAbi).toContainEqual(
     expect.objectContaining({
       type: "function",
-      name: "transferWithTravelRule",
+      name: "transferWithChainHash",
     }),
   );
   expect(consortiumSafeAbi).toContainEqual(

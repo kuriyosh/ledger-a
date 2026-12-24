@@ -26,7 +26,7 @@ import {
 } from "../../e2e/swaps.ts";
 import {
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "../../packages/abis/src/index.ts";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
 import {
@@ -300,10 +300,10 @@ async function sendUsd(amount: string) {
 }
 const one = await sendUsd("10000");
 const two = await sendUsd("20000");
-async function confirmed(row: Movement) {
+async function confirmed(row: Movement, owner = a) {
   const movement = await waitFor(async () => {
     const current = await api<Movement>(bankA, `/v1/me/transfers/${row.id}`, {
-      token: a.token,
+      token: owner.token,
     });
     assert.notEqual(current.status, "failed", current.errorCode);
     if (current.status === "confirmed") return current;
@@ -316,7 +316,22 @@ async function confirmed(row: Movement) {
   assert(call.functionName === "execute" && transaction.to);
   const message = call.args[0];
   assert.equal(message.requestId, forwardId(row.requestId));
-  assert.equal(message.from, a.address);
+  assert.equal(message.from, owner.address);
+  const debit = decodeFunctionData({
+    abi: managedCurrencyAbi,
+    data: message.data,
+  });
+  assert(debit.functionName === "transferWithChainHash");
+  assert.equal(debit.args[0], owner.address);
+  assert.equal(debit.args[3], message.prevChainHash);
+  assert(
+    await client.readContract({
+      address: message.to,
+      abi: managedCurrencyAbi,
+      functionName: "authorizationState",
+      args: [owner.address, message.requestId],
+    }),
+  );
   return {
     previous: message.prevChainHash,
     next: hashForwardRequest(
@@ -355,7 +370,7 @@ async function freezeRecipient(freeze: boolean) {
     maxFeePerGas: 1n,
     maxPriorityFeePerGas: 1n,
     data: encodeFunctionData({
-      abi: ledgerTokenAbi,
+      abi: managedCurrencyAbi,
       functionName: "setAddressFrozen",
       args: [recipient.address, freeze],
     }),
@@ -404,6 +419,30 @@ assert.equal(
 console.log(
   "Gateway rejection, asset-free signed cancellation and resumption passed",
 );
+const back = await api<Movement>(bankA, "/v1/me/transfers", {
+  token: recipient.token,
+  status: 202,
+  body: {
+    token: "tUSD",
+    toAddress: a.address,
+    amount: "7",
+    requestId: requestId(),
+  },
+});
+const returned = await confirmed(back, recipient);
+assert.equal(returned.previous, resumed.next);
+assert.equal(
+  await client.readContract({
+    address: contracts.ledgerForwarder,
+    abi: ledgerForwarderAbi,
+    functionName: "vaspChainHashes",
+    args: [1],
+  }),
+  returned.next,
+);
+console.log(
+  "ManagedCurrency signed debits share a VASP head across customers and currencies",
+);
 await verifyExchangeTransfer(a, b);
 const rawMint = await issuer.signTransaction({
   type: "eip1559",
@@ -417,7 +456,7 @@ const rawMint = await issuer.signTransaction({
   maxFeePerGas: 1n,
   maxPriorityFeePerGas: 1n,
   data: encodeFunctionData({
-    abi: ledgerTokenAbi,
+    abi: managedCurrencyAbi,
     functionName: "mint",
     args: [a.address, 100n],
   }),

@@ -6,7 +6,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
-import { walletLock } from "./pending.ts";
+import { canSign, orderLock, walletLock } from "./pending.ts";
 import { customers, registryRequests, sessions, wallets } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
@@ -235,6 +235,7 @@ export class VaspStore {
   ): Promise<RegistryRequest | undefined> {
     return this.db.transaction(async (tx) => {
       await tx.execute(registryLock);
+      await tx.execute(orderLock);
       await tx.execute(walletLock(id));
       const customer = await loadCustomer(tx, id);
       const previous = await claim(tx, operation, "admin", action, id, [
@@ -277,6 +278,12 @@ export class VaspStore {
           409,
         );
 
+      if (!(await canSign(tx)))
+        throw new ServiceError(
+          "OPERATION_IN_PROGRESS",
+          "VASP transaction pending",
+          409,
+        );
       const validUntil = new Date(
         Math.floor(Date.now() / 1000) * 1000 + expiresInDays * 86_400_000,
       );

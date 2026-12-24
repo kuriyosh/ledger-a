@@ -7,6 +7,7 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {IKycRegistry, AccountKind} from "./interfaces/IKycRegistry.sol";
 import {ITravelRuleCompliance, TravelRuleAttestation} from "./interfaces/ITravelRuleCompliance.sol";
 import {ExchangeRegistry} from "./ExchangeRegistry.sol";
+import {ManagedCurrency} from "./ManagedCurrency.sol";
 import {CurrencyRegistry} from "./CurrencyRegistry.sol";
 
 interface IReceiveWithAuthorization {
@@ -139,8 +140,9 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
         IERC20 token = IERC20(o.tokenIn);
         uint256 beforeBalance = token.balanceOf(o.inventory);
         if (market.currencies().currencies(o.tokenIn) == CurrencyRegistry.Kind.MANAGED) {
-            if (auth.length != 0) revert InvalidApproval();
-            token.safeTransferFrom(o.payer, o.inventory, amount);
+            if (auth.length != 32) revert InvalidApproval();
+            ManagedCurrency(o.tokenIn)
+                .transferWithChainHash(o.payer, o.inventory, amount, abi.decode(auth, (bytes32)), "");
         } else {
             // Only the payee can consume this authorization; revealing calldata must not allow a standalone debit.
             if (auth.length != 65) revert InvalidApproval();

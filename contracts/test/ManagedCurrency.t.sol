@@ -3,18 +3,17 @@ pragma solidity 0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {Test} from "forge-std/Test.sol";
 
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
-import {LedgerToken} from "../src/LedgerToken.sol";
+import {ManagedCurrency} from "../src/ManagedCurrency.sol";
 import {TravelRuleCompliance} from "../src/TravelRuleCompliance.sol";
 import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegistry.sol";
 import {ITravelRuleCompliance, TravelRuleAttestation} from "../src/interfaces/ITravelRuleCompliance.sol";
 
-contract LedgerTokenTest is Test {
+contract ManagedCurrencyTest is Test {
     uint256 private constant ALICE_KEY = 1;
     uint256 private constant VASP_B_SIGNER_KEY = 2;
     address private constant VASP_A_ADMIN = address(0xA1);
@@ -28,7 +27,7 @@ contract LedgerTokenTest is Test {
     KycRegistry private registry;
     LedgerForwarder private forwarder;
     TravelRuleCompliance private compliance;
-    LedgerToken private token;
+    ManagedCurrency private token;
     address private alice;
 
     function setUp() public {
@@ -53,7 +52,7 @@ contract LedgerTokenTest is Test {
 
         forwarder = new LedgerForwarder(address(registry), address(this));
         compliance = new TravelRuleCompliance(address(registry), address(this));
-        token = new LedgerToken(
+        token = new ManagedCurrency(
             "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)
         );
         compliance.bindToken(address(token));
@@ -69,9 +68,9 @@ contract LedgerTokenTest is Test {
         assertEq(token.onchainID(), address(0));
         assertEq(token.balanceOf(alice), 1_000);
 
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountNotEligible.selector, OUTSIDER));
-        vm.prank(alice);
-        token.transfer(OUTSIDER, 1);
+        LedgerForwarder.ForwardRequestData memory req = _payment(OUTSIDER, 1, "");
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountNotEligible.selector, OUTSIDER));
+        forwarder.execute(req);
     }
 
     function testFuzzInactiveSenderCannotMoveFunds(uint8 rawCondition) public {
@@ -90,36 +89,36 @@ contract LedgerTokenTest is Test {
             registry.setVaspStatus(1, VaspStatus.SUSPENDED);
         }
 
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountNotEligible.selector, alice));
-        vm.prank(alice);
-        token.transfer(CAROL, 1);
+        LedgerForwarder.ForwardRequestData memory req = _payment(CAROL, 1, "");
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, alice));
+        forwarder.execute(req);
         assertEq(token.balanceOf(alice), 1_000);
         assertEq(token.balanceOf(CAROL), 0);
     }
 
     function testCrossVaspTransferRequiresOneFreshApproval() public {
+        LedgerForwarder.ForwardRequestData memory req = _payment(BOB, 100, "");
         _expectTravelRuleRequired();
-        vm.prank(alice);
-        token.transfer(BOB, 100);
+        forwarder.execute(req);
 
         TravelRuleAttestation memory attestation = _attestation(100);
         bytes memory signature = _signAttestation(attestation);
+        req = _payment(BOB, 100, abi.encode(attestation, signature));
         vm.expectEmit(true, true, true, true, address(token));
-        emit LedgerToken.TravelRuleTransfer(attestation.refId, alice, BOB, 100);
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
+        emit ManagedCurrency.TravelRuleTransfer(attestation.refId, alice, BOB, 100);
+        forwarder.execute(req);
         assertEq(token.balanceOf(BOB), 100);
         assertEq(token.balanceOf(alice), 900);
         assertTrue(compliance.isUsed(attestation.refId));
 
+        req = _payment(BOB, 100, abi.encode(attestation, signature));
         vm.expectRevert(
             abi.encodeWithSelector(ITravelRuleCompliance.AttestationAlreadyUsed.selector, attestation.refId)
         );
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
+        forwarder.execute(req);
+        LedgerForwarder.ForwardRequestData memory missing = _payment(BOB, 1, "");
         _expectTravelRuleRequired();
-        vm.prank(alice);
-        token.transfer(BOB, 1);
+        forwarder.execute(missing);
     }
 
     function testRejectedTransferRollsBackAttestationConsumption() public {
@@ -128,65 +127,123 @@ contract LedgerTokenTest is Test {
         vm.prank(ISSUER);
         token.pause();
 
+        LedgerForwarder.ForwardRequestData memory req = _payment(BOB, 100, abi.encode(attestation, signature));
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
+        forwarder.execute(req);
         assertFalse(compliance.isUsed(attestation.refId));
         assertEq(token.balanceOf(BOB), 0);
 
         vm.prank(ISSUER);
         token.unpause();
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
+        forwarder.execute(req);
         assertTrue(compliance.isUsed(attestation.refId));
     }
 
-    function testTreasuryTransfersAndUnregisteredSpender() public {
+    function testNoDirectOrAllowanceBypass() public {
         vm.startPrank(alice);
-        token.transfer(TREASURY, 100);
+        vm.expectRevert(ManagedCurrency.InvalidAuthorization.selector);
+        token.transfer(CAROL, 1);
+        vm.expectRevert(ManagedCurrency.InvalidAuthorization.selector);
+        token.transferWithChainHash(alice, CAROL, 1, bytes32(0), "");
         token.approve(OUTSIDER, 50);
         vm.stopPrank();
-        vm.prank(TREASURY);
-        token.transfer(alice, 40);
-
-        _expectTravelRuleRequired();
         vm.prank(OUTSIDER);
-        token.transferFrom(alice, BOB, 1);
-
-        vm.prank(OUTSIDER);
+        vm.expectRevert(ManagedCurrency.InvalidAuthorization.selector);
         token.transferFrom(alice, CAROL, 50);
-        assertEq(token.balanceOf(alice), 890);
-        assertEq(token.balanceOf(TREASURY), 60);
-        assertEq(token.balanceOf(CAROL), 50);
-        assertEq(token.allowance(alice, OUTSIDER), 0);
+        forwarder.execute(_payment(TREASURY, 100, ""));
+        assertEq(token.balanceOf(TREASURY), 100);
+        assertEq(token.balanceOf(alice), 900);
+    }
+
+    function testSignedDebitCannotSubstituteAnotherCustomerOfTheSameVasp() public {
+        LedgerForwarder.ForwardRequestData memory req =
+            _signRequest(abi.encodeCall(ManagedCurrency.transferWithChainHash, (CAROL, alice, 10, bytes32(0), "")));
+        vm.expectRevert(ManagedCurrency.InvalidAuthorization.selector);
+        forwarder.execute(req);
+        assertEq(forwarder.vaspChainHashes(1), bytes32(0));
+        assertEq(forwarder.activeRequestId(alice), bytes16(0));
+    }
+
+    function testSignedTransferChecksInnerPredecessorAndNonce() public {
+        LedgerForwarder.ForwardRequestData memory req = _signRequest(
+            abi.encodeCall(ManagedCurrency.transferWithChainHash, (alice, CAROL, 10, bytes32(uint256(1)), ""))
+        );
+        vm.expectPartialRevert(ManagedCurrency.InvalidChainHash.selector);
+        forwarder.execute(req);
+        assertFalse(token.authorizationState(alice, req.requestId));
+        req = _payment(CAROL, 10, "");
+        forwarder.execute(req);
+        assertTrue(token.authorizationState(alice, req.requestId));
+        bytes32 first = forwarder.chainHashes(alice);
+        req = _payment(CAROL, 10, "");
+        req.requestId = bytes16(uint128(1));
+        req = _signed(ALICE_KEY, req);
+        vm.expectRevert(ManagedCurrency.AuthorizationAlreadyUsed.selector);
+        forwarder.execute(req);
+        assertEq(forwarder.chainHashes(alice), first);
+    }
+
+    function testVaspOrderSpansCustomersAndCurrencies() public {
+        uint256 otherKey = 33;
+        address other = vm.addr(otherKey);
+        vm.prank(VASP_A_ADMIN);
+        registry.registerAccount(other, AccountKind.CUSTOMER, 0);
+        ManagedCurrency usd = new ManagedCurrency(
+            "Test Dollar", "tUSD", address(registry), address(compliance), address(forwarder), address(this)
+        );
+        compliance.bindToken(address(usd));
+        usd.addAgent(ISSUER);
+        vm.prank(ISSUER);
+        usd.mint(other, 100);
+        LedgerForwarder.ForwardRequestData memory first = _payment(CAROL, 10, "");
+        bytes32 predecessor = forwarder.hashRequest(first);
+        LedgerForwarder.ForwardRequestData memory second = LedgerForwarder.ForwardRequestData(
+            other,
+            address(usd),
+            0,
+            300000,
+            predecessor,
+            bytes16(uint128(2)),
+            2000,
+            abi.encodeCall(ManagedCurrency.transferWithChainHash, (other, CAROL, 25, predecessor, "")),
+            ""
+        );
+        second = _signed(otherKey, second);
+        vm.expectPartialRevert(LedgerForwarder.InvalidChainHash.selector);
+        forwarder.execute(second);
+        forwarder.execute(first);
+        assertEq(forwarder.chainHashes(other), predecessor);
+        forwarder.execute(second);
+        assertEq(usd.balanceOf(CAROL), 25);
+        assertEq(forwarder.chainHashes(alice), forwarder.hashRequest(second));
+        assertEq(forwarder.vaspChainHashes(2), bytes32(0));
     }
 
     function testPartialAndFullFreezes() public {
         vm.prank(ISSUER);
         token.freezePartialTokens(alice, 800);
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.InsufficientUnfrozenBalance.selector, alice, 200, 201));
-        vm.prank(alice);
-        token.transfer(CAROL, 201);
+        LedgerForwarder.ForwardRequestData memory req = _payment(CAROL, 201, "");
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.InsufficientUnfrozenBalance.selector, alice, 200, 201));
+        forwarder.execute(req);
+        req = _payment(CAROL, 1, "");
 
         vm.startPrank(ISSUER);
         token.unfreezePartialTokens(alice, 1);
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.InsufficientFrozenBalance.selector, alice, 799, 800));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.InsufficientFrozenBalance.selector, alice, 799, 800));
         token.unfreezePartialTokens(alice, 800);
         token.setAddressFrozen(CAROL, true);
         vm.stopPrank();
 
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountFrozen.selector, CAROL));
-        vm.prank(alice);
-        token.transfer(CAROL, 1);
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountFrozen.selector, CAROL));
+        forwarder.execute(req);
 
         vm.startPrank(ISSUER);
         token.setAddressFrozen(CAROL, false);
         token.setAddressFrozen(alice, true);
         vm.stopPrank();
         assertTrue(token.isFrozen(alice));
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountFrozen.selector, alice));
-        vm.prank(alice);
-        token.transfer(CAROL, 1);
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountFrozen.selector, alice));
+        forwarder.execute(req);
     }
 
     function testForcedTransferAndBurnReleaseFrozenShortfall() public {
@@ -197,7 +254,7 @@ contract LedgerTokenTest is Test {
         token.setAddressFrozen(BOB, true);
         token.pause();
 
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountNotEligible.selector, OUTSIDER));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountNotEligible.selector, OUTSIDER));
         token.forcedTransfer(alice, OUTSIDER, 1);
         token.forcedTransfer(alice, BOB, 250);
         assertEq(token.balanceOf(alice), 750);
@@ -213,23 +270,23 @@ contract LedgerTokenTest is Test {
         token.unfreezePartialTokens(alice, 500);
         vm.stopPrank();
         registry.unblockAccount(alice);
+        LedgerForwarder.ForwardRequestData memory missing = _payment(BOB, 1, "");
         _expectTravelRuleRequired();
-        vm.prank(alice);
-        token.transfer(BOB, 1);
+        forwarder.execute(missing);
     }
 
     function testAgentAndMintPermissions() public {
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, OUTSIDER));
         vm.prank(OUTSIDER);
         token.addAgent(OUTSIDER);
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.NotAgent.selector, address(this)));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.NotAgent.selector, address(this)));
         token.mint(BOB, 1);
 
         vm.startPrank(ISSUER);
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountNotEligible.selector, OUTSIDER));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountNotEligible.selector, OUTSIDER));
         token.mint(OUTSIDER, 1);
         token.setAddressFrozen(BOB, true);
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountFrozen.selector, BOB));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.AccountFrozen.selector, BOB));
         token.mint(BOB, 1);
         token.setAddressFrozen(BOB, false);
         token.pause();
@@ -239,14 +296,15 @@ contract LedgerTokenTest is Test {
         assertEq(token.balanceOf(BOB), 2);
         token.removeAgent(ISSUER);
         assertFalse(token.isAgent(ISSUER));
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.NotAgent.selector, ISSUER));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.NotAgent.selector, ISSUER));
         vm.prank(ISSUER);
         token.unpause();
     }
 
     function testForwarderHonorsSignerAndRefusesBlockedApprovalsAndTransfers() public {
-        LedgerForwarder.ForwardRequestData memory transfer = _signRequest(abi.encodeCall(IERC20.transfer, (CAROL, 10)));
-        LedgerForwarder.ForwardRequestData memory approval = _signRequest(abi.encodeCall(IERC20.approve, (CAROL, 20)));
+        LedgerForwarder.ForwardRequestData memory transfer = _payment(CAROL, 10, "");
+        LedgerForwarder.ForwardRequestData memory approval =
+            _signRequest(abi.encodeWithSignature("approve(address,uint256)", CAROL, 20));
         registry.blockAccount(alice, bytes32(0));
 
         bytes memory notAllowed = abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, alice);
@@ -267,7 +325,7 @@ contract LedgerTokenTest is Test {
     }
 
     function _expectTravelRuleRequired() private {
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.TravelRuleRequired.selector, alice, BOB));
+        vm.expectRevert(abi.encodeWithSelector(ManagedCurrency.TravelRuleRequired.selector, alice, BOB));
     }
 
     function _attestation(uint256 amount) private view returns (TravelRuleAttestation memory) {
@@ -288,6 +346,18 @@ contract LedgerTokenTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
+    function _payment(address to, uint256 amount, bytes memory proof)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory)
+    {
+        return _signRequest(
+            abi.encodeCall(
+                ManagedCurrency.transferWithChainHash, (alice, to, amount, forwarder.chainHashes(alice), proof)
+            )
+        );
+    }
+
     function _signRequest(bytes memory data) private view returns (LedgerForwarder.ForwardRequestData memory request) {
         uint48 deadline = 2_000;
         uint256 gasLimit = 200_000;
@@ -298,11 +368,20 @@ contract LedgerTokenTest is Test {
             gas: gasLimit,
             deadline: deadline,
             data: data,
-            requestId: bytes16(uint128(1)),
+            requestId: bytes16(uint128(forwarder.chainHashes(alice) == bytes32(0) ? 1 : 2)),
             prevChainHash: forwarder.chainHashes(alice),
             signature: ""
         });
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ALICE_KEY, forwarder.hashRequest(request));
+        return _signed(ALICE_KEY, request);
+    }
+
+    function _signed(uint256 key, LedgerForwarder.ForwardRequestData memory request)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory)
+    {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, forwarder.hashRequest(request));
         request.signature = abi.encodePacked(r, s, v);
+        return request;
     }
 }
