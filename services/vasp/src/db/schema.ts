@@ -174,12 +174,6 @@ export const travelRuleMessages = pgTable(
   ],
 );
 
-export const swapSettings = pgTable("swap_settings", {
-  id: integer("id").primaryKey(),
-  rate: text("rate").notNull(),
-  enabled: boolean("enabled").notNull(),
-});
-
 export const swaps = pgTable(
   "swaps",
   {
@@ -189,20 +183,20 @@ export const swaps = pgTable(
       .references(() => customers.id),
     quoteHash: bytes("quote_hash").notNull().unique(),
     quote: jsonb("quote").$type<QuoteWire>().notNull(),
-    makerSignature: bytes("maker_signature"),
+    settledIn: numeric("settled_in", {
+      precision: 78,
+      scale: 0,
+      mode: "bigint",
+    }),
+    settledOut: numeric("settled_out", {
+      precision: 78,
+      scale: 0,
+      mode: "bigint",
+    }),
     requestId: text("request_id").unique(),
     rate: text("rate"),
     status: text("status", {
-      enum: [
-        "quoted",
-        "pending",
-        "cancelled",
-        "rejected",
-        "submitted",
-        "confirmed",
-        "failed",
-        "expired",
-      ],
+      enum: ["quoted", "submitted", "confirmed", "failed", "expired"],
     }).notNull(),
     txHash: bytes("tx_hash"),
     submittedTxHash: bytes("gateway_tx_hash"),
@@ -227,22 +221,6 @@ export const swaps = pgTable(
     index("swaps_pending").on(row.id).where(sql`${row.status} = 'submitted'`),
   ],
 );
-
-export const quotesIssued = pgTable("quotes_issued", {
-  nonce: numeric("nonce", {
-    precision: 78,
-    scale: 0,
-    mode: "bigint",
-  }).primaryKey(),
-  quote: jsonb("quote").$type<QuoteWire>().notNull(),
-  signature: bytes("signature").notNull(),
-  quoteHash: bytes("quote_hash").notNull().unique(),
-  requestDigest: bytes("request_digest").notNull().unique(),
-  requestedByVaspId: integer("requested_by_vasp_id").notNull(),
-  expiresAt: instant("expires_at").notNull(),
-  filledTxHash: bytes("filled_tx_hash"),
-  filledBlockNumber: bigint("filled_block_number", { mode: "bigint" }),
-});
 
 export const disclosureRequests = pgTable(
   "disclosure_requests",
@@ -290,7 +268,7 @@ export const alerts = pgTable(
     address: bytes("address").notNull(),
     rule: text("rule", { enum: ["LARGE_AMOUNT", "WATCHLIST"] }).notNull(),
     detail: jsonb("detail")
-      .$type<{ token: "tUSD" | "tJPY"; amount: string }>()
+      .$type<{ token: "tUSD" | "tJPY" | "mockUsdc"; amount: string }>()
       .notNull(),
     status: text("status", {
       enum: ["open", "freeze_requested", "frozen", "closed"],

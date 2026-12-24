@@ -15,6 +15,13 @@
       "when": 1795466466697,
       "tag": "0001_derived-events",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797679969002,
+      "tag": "0002_exchange-recipient",
+      "breakpoints": true
     }
   ]
 }

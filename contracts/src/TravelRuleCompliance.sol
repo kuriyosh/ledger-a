@@ -13,6 +13,11 @@ contract TravelRuleCompliance is EIP712, Ownable, ITravelRuleCompliance {
         "TravelRuleAttestation(bytes32 refId,address originator,address beneficiary,address token,uint256 amount,uint32 originatorVaspId,uint32 beneficiaryVaspId,uint64 expiry)"
     );
 
+    bytes32 private constant EXCHANGE_TYPEHASH = keccak256(
+        "ExchangeAttestation(bytes32 refId,address originator,address beneficiary,address token,uint256 amount,uint32 originatorVaspId,uint32 beneficiaryVaspId,uint64 expiry)"
+    );
+    address public exchangeExecutor;
+    event ExecutorBound(address indexed executor);
     IKycRegistry private immutable _registry;
     mapping(bytes32 refId => bool used) public isUsed;
     mapping(address token => bool bound) public isBoundToken;
@@ -40,8 +45,40 @@ contract TravelRuleCompliance is EIP712, Ownable, ITravelRuleCompliance {
         uint256 amount
     ) external {
         if (!isBoundToken[msg.sender]) revert NotBoundToken(msg.sender);
+        _consume(attestation, signature, from, to, msg.sender, amount, ATTESTATION_TYPEHASH);
+    }
+
+    function bindExecutor(address executor) external onlyOwner {
+        if (executor.code.length == 0 || exchangeExecutor != address(0)) revert InvalidToken(executor);
+        exchangeExecutor = executor;
+        emit ExecutorBound(executor);
+    }
+
+    function consumeExchange(
+        TravelRuleAttestation calldata attestation,
+        bytes calldata signature,
+        bytes32 orderHash,
+        address from,
+        address to,
+        address token,
+        uint256 amount
+    ) external {
+        if (msg.sender != exchangeExecutor) revert NotBoundToken(msg.sender);
+        if (attestation.refId != orderHash) revert AttestationMismatch();
+        _consume(attestation, signature, from, to, token, amount, EXCHANGE_TYPEHASH);
+    }
+
+    function _consume(
+        TravelRuleAttestation calldata attestation,
+        bytes calldata signature,
+        address from,
+        address to,
+        address token,
+        uint256 amount,
+        bytes32 typeHash
+    ) private {
         if (
-            attestation.token != msg.sender || attestation.originator != from || attestation.beneficiary != to
+            attestation.token != token || attestation.originator != from || attestation.beneficiary != to
                 || attestation.amount != amount || attestation.originatorVaspId != _registry.vaspOf(from)
                 || attestation.beneficiaryVaspId != _registry.vaspOf(to)
         ) revert AttestationMismatch();
@@ -50,15 +87,19 @@ contract TravelRuleCompliance is EIP712, Ownable, ITravelRuleCompliance {
 
         address expected = _registry.travelRuleSignerOf(attestation.beneficiaryVaspId);
         (address recovered, ECDSA.RecoverError error,) =
-            ECDSA.tryRecoverCalldata(hashAttestation(attestation), signature);
+            ECDSA.tryRecoverCalldata(_hashTypedDataV4(keccak256(abi.encode(typeHash, attestation))), signature);
         if (error != ECDSA.RecoverError.NoError || expected == address(0) || recovered != expected) {
             revert InvalidAttestationSigner(recovered, expected);
         }
 
         isUsed[attestation.refId] = true;
         emit TravelRuleAttestationConsumed(
-            attestation.refId, attestation.originatorVaspId, attestation.beneficiaryVaspId, msg.sender, from, to, amount
+            attestation.refId, attestation.originatorVaspId, attestation.beneficiaryVaspId, token, from, to, amount
         );
+    }
+
+    function hashExchangeAttestation(TravelRuleAttestation calldata attestation) external view returns (bytes32) {
+        return _hashTypedDataV4(keccak256(abi.encode(EXCHANGE_TYPEHASH, attestation)));
     }
 
     function hashAttestation(TravelRuleAttestation calldata attestation) public view returns (bytes32) {

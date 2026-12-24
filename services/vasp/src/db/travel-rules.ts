@@ -18,7 +18,7 @@ import type {
   PeerReply,
   TravelMessage,
 } from "../travel-rule-model.ts";
-import { transfers, travelRuleMessages } from "./schema.ts";
+import { swaps, transfers, travelRuleMessages } from "./schema.ts";
 import {
   outgoingRequestId,
   type Transfer,
@@ -211,9 +211,26 @@ export class TravelRuleStore {
     });
   }
 
-  async advance(row: Transfer, refId: Hex, decision?: Decision) {
+  async exchange(input: TravelMessage) {
+    const [inserted] = await this.db
+      .insert(travelRuleMessages)
+      .values({
+        refId: transferBytes(input.refId),
+        direction: "out",
+        counterpartyVaspId: input.beneficiaryVaspId,
+        payload: input,
+        status: "pending",
+      })
+      .onConflictDoNothing()
+      .returning();
+    return (
+      inserted ?? this.message(input.refId, "out", input.beneficiaryVaspId)
+    );
+  }
+
+  async advance(row: Transfer | undefined, refId: Hex, decision?: Decision) {
     await this.db.transaction(async (tx) => {
-      if (decision) {
+      if (decision && row) {
         const state = {
           approved: "tr_approved",
           rejected: "tr_rejected",
@@ -250,6 +267,7 @@ export class TravelRuleStore {
           and(
             eq(travelRuleMessages.refId, transferBytes(refId)),
             eq(travelRuleMessages.direction, "out"),
+            eq(travelRuleMessages.status, "pending"),
           ),
         );
     });
@@ -273,21 +291,36 @@ export class TravelRuleStore {
       .select({
         refId: travelRuleMessages.refId,
         peer: travelRuleMessages.counterpartyVaspId,
-        hash: transfers.txHash,
+        hash: sql<Buffer>`coalesce(${transfers.txHash},${swaps.txHash})`,
       })
       .from(travelRuleMessages)
-      .innerJoin(transfers, eq(transfers.refId, travelRuleMessages.refId))
+      .leftJoin(
+        transfers,
+        and(
+          eq(transfers.refId, travelRuleMessages.refId),
+          eq(transfers.direction, "out"),
+          eq(transfers.status, "confirmed"),
+        ),
+      )
+      .leftJoin(
+        swaps,
+        and(
+          eq(swaps.quoteHash, travelRuleMessages.refId),
+          eq(swaps.status, "confirmed"),
+        ),
+      )
       .where(
         and(
           after === undefined ? undefined : gt(travelRuleMessages.refId, after),
           eq(travelRuleMessages.direction, "out"),
           eq(travelRuleMessages.status, "approved"),
-          eq(transfers.direction, "out"),
-          eq(transfers.status, "confirmed"),
-          isNotNull(transfers.txHash),
+          or(isNotNull(transfers.txHash), isNotNull(swaps.txHash)),
           or(
             isNull(travelRuleMessages.txHash),
-            ne(travelRuleMessages.txHash, transfers.txHash),
+            ne(
+              travelRuleMessages.txHash,
+              sql`coalesce(${transfers.txHash},${swaps.txHash})`,
+            ),
           ),
         ),
       )

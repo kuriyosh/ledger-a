@@ -38,9 +38,9 @@ contract LedgerTokenTest is Test {
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
-        registry.registerVasp(0, address(this), address(this), "ledgerA Network", "");
-        registry.registerVasp(1, VASP_A_ADMIN, VASP_A_ADMIN, "VASP A", "");
-        registry.registerVasp(2, VASP_B_ADMIN, vm.addr(VASP_B_SIGNER_KEY), "VASP B", "");
+        registry.registerVasp(0, address(this), address(this), "ledgerA Network", "", 1);
+        registry.registerVasp(1, VASP_A_ADMIN, VASP_A_ADMIN, "VASP A", "", 1);
+        registry.registerVasp(2, VASP_B_ADMIN, vm.addr(VASP_B_SIGNER_KEY), "VASP B", "", 1);
         registry.registerOperatorAccount(ISSUER, 0, AccountKind.OPERATOR);
         vm.startPrank(VASP_A_ADMIN);
         registry.registerAccount(alice, AccountKind.CUSTOMER, 0);

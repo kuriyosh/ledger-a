@@ -11,6 +11,7 @@ test("matches the asset threshold and normalized beneficiary, only for customer 
   } as const;
   const settings = {
     thresholds: {
+      mockUsdc: 1000n,
       tUSD: amlThreshold.parse("10.01"),
       tJPY: amlThreshold.parse("500000"),
     },

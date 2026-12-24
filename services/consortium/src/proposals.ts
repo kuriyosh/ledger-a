@@ -47,9 +47,15 @@ export const proposalInput = z.discriminatedUnion("type", [
       vaspId,
       admin: address,
       travelRuleSigner: address,
+      permissions: z.int().min(0).max(3).default(1),
       name: z.string().trim().min(1).max(120),
       endpoint: z.url({ protocol: /^https?$/ }),
     }),
+  }),
+  z.object({
+    ...common,
+    type: z.literal("SET_VASP_PERMISSIONS"),
+    params: z.object({ vaspId, permissions: z.int().min(0).max(3) }),
   }),
   z.object({
     ...common,
@@ -108,10 +114,24 @@ export function proposalCall(registry: Address, input: ProposalInput) {
       data = encodeFunctionData({
         abi,
         functionName: "registerVasp",
-        args: [vaspId, admin, travelRuleSigner, name, endpoint],
+        args: [
+          vaspId,
+          admin,
+          travelRuleSigner,
+          name,
+          endpoint,
+          input.params.permissions,
+        ],
       });
       break;
     }
+    case "SET_VASP_PERMISSIONS":
+      data = encodeFunctionData({
+        abi,
+        functionName: "setVaspPermissions",
+        args: [input.params.vaspId, input.params.permissions],
+      });
+      break;
     case "SET_VASP_STATUS":
       data = encodeFunctionData({
         abi,

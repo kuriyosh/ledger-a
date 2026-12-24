@@ -33,7 +33,13 @@ test("encodes Registry actions with the right role and status values", () => {
         endpoint: "http://vasp.invalid",
       },
       fn: "registerVasp",
-      args: [4, first, second, "Fixture", "http://vasp.invalid"],
+      args: [4, first, second, "Fixture", "http://vasp.invalid", 1],
+    },
+    {
+      type: "SET_VASP_PERMISSIONS",
+      params: { vaspId: 4, permissions: 2 },
+      fn: "setVaspPermissions",
+      args: [4, 2],
     },
     {
       type: "SET_VASP_STATUS",

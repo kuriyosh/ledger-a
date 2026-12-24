@@ -86,6 +86,7 @@ export function vaspApp(
   swaps: ReturnType<typeof quoteService>,
   alerts: ReturnType<typeof alertService>,
   intents: import("./intents.ts").IntentStore,
+  ownId: number,
 ) {
   const app = serviceApp("vasp");
   const knownAdmin = authHash(`Bearer ${adminToken}`);
@@ -97,6 +98,28 @@ export function vaspApp(
     }
     await next();
   });
+
+  for (const path of [
+    "/v1/customers",
+    "/v1/me/*",
+    "/v1/admin/customers/*",
+    "/v1/admin/travel-rule/*",
+    "/vasp/v1/travel-rule/*",
+  ]) {
+    app.use(path, async (context, next) => {
+      if (
+        (context.req.method === "POST" || path.startsWith("/vasp/")) &&
+        !(await travelRule.resolveVasp(ownId)).active
+      ) {
+        throw new ServiceError(
+          "CUSTOMER_MANAGEMENT_REQUIRED",
+          "顧客管理権限がありません。",
+          403,
+        );
+      }
+      await next();
+    });
+  }
 
   async function session(authorization: string | undefined) {
     const match = /^Bearer ([0-9a-f]{64})$/.exec(authorization ?? "");
@@ -125,7 +148,8 @@ export function vaspApp(
   );
   app.get("/v1/me/balances", async (context) => {
     const customer = await session(context.req.header("Authorization"));
-    if (!customer.address) return context.json({ tJPY: "0", tUSD: "0" });
+    if (!customer.address)
+      return context.json({ tJPY: "0", tUSD: "0", mockUsdc: "0" });
     return context.json(await chain.balances(customer.address));
   });
   app.post("/v1/me/transfers", async (context) => {
@@ -306,21 +330,8 @@ export function vaspApp(
       await swaps.get(customer.id, parse(swapId, context.req.param("id"))),
     );
   });
-  app.post("/v1/me/swaps/:id/cancel", async (context) => {
-    const customer = await session(context.req.header("Authorization"));
-    return context.json(
-      await swaps.decide(
-        parse(swapId, context.req.param("id")),
-        "cancel",
-        customer.id,
-      ),
-    );
-  });
   app.get("/v1/admin/swaps", async (context) =>
     context.json(await swaps.overview()),
-  );
-  app.get("/v1/admin/swaps/:id/balances", async (context) =>
-    context.json(await swaps.balances(parse(swapId, context.req.param("id")))),
   );
   app.post("/v1/admin/swaps/settings", async (context) =>
     context.json(
@@ -329,14 +340,6 @@ export function vaspApp(
       ),
     ),
   );
-  for (const action of ["approve", "reject"] as const) {
-    app.post(`/v1/admin/swaps/:id/${action}`, async (context) =>
-      context.json(
-        await swaps.decide(parse(swapId, context.req.param("id")), action),
-      ),
-    );
-  }
-
   const travelRoot = "/vasp/v1/travel-rule/transfers";
   const verified = (request: Request) =>
     verifyHttpRequest(request, travelRule.resolveVasp);

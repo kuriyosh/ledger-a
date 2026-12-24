@@ -4,7 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
 import { api } from "./api";
+import { browserKey } from "./browser";
 import {
+  baseAmount,
   displayAmount,
   ErrorNotice,
   formData,
@@ -14,15 +16,24 @@ import {
   Status,
   shortAddress,
 } from "./ui";
-import { type WalletToken, walletTokens } from "./wallet-balances";
+import type { ExchangeToken } from "./wallet-balances";
 
-type Balances = Record<WalletToken, string>;
+type Balances = Record<ExchangeToken, string>;
 export type SwapRow = {
   id: string;
   requestId: string;
-  sellToken: WalletToken;
-  buyToken: WalletToken;
-  quote: { takerAmount: string; makerAmount: string; expiry: number };
+  sellToken: ExchangeToken;
+  buyToken: ExchangeToken;
+  quote: {
+    takerAmount: string;
+    makerAmount: string;
+    expiry: number;
+    vaspId: number;
+    recipient: string;
+    taker: string;
+  };
+  settledIn: string | null;
+  settledOut: string | null;
   rate: string;
   createdAt: string;
   status: string;
@@ -33,124 +44,50 @@ export type SwapRow = {
   customerId?: string;
 };
 type Overview = {
-  settings: { rate: string; enabled: boolean };
+  settings: { rate: string; enabled: boolean; validUntil: number };
   balances: Balances | null;
   swaps: SwapRow[];
 };
-const swapLabels: Record<string, string> = {
-  pending: "VASP 承認待ち",
-  submitted: "決済処理中",
-  cancelled: "キャンセル済み",
-};
-
-function BalancePreview({ service, row }: { service: string; row: SwapRow }) {
-  const query = useQuery({
-    queryKey: [service, "swap-balances", row.id],
-    queryFn: () =>
-      api<{ customer: Balances; treasury: Balances }>(
-        service,
-        `/v1/admin/swaps/${row.id}/balances`,
-      ),
-    refetchInterval: 5000,
-  });
-  if (query.error) return <ErrorNotice error={query.error} />;
-  const balances = query.data;
-  if (!balances) return <p role="status">残高を確認中…</p>;
-  return (
-    <div className="table-scroll">
-      <table aria-label="交換前後の残高">
-        <thead>
-          <tr>
-            <th>口座</th>
-            <th>通貨</th>
-            <th>現在残高</th>
-            <th>交換後の見込み</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(["customer", "treasury"] as const).flatMap((party) =>
-            walletTokens.map((token) => {
-              const current = balances[party][token];
-              const delta =
-                token === row.sellToken
-                  ? -BigInt(row.quote.takerAmount)
-                  : BigInt(row.quote.makerAmount);
-              const after =
-                BigInt(current) + (party === "customer" ? delta : -delta);
-              return (
-                <tr key={`${party}-${token}`}>
-                  <th scope="row">
-                    {party === "customer" ? "顧客" : "自己勘定"}
-                  </th>
-                  <td>{token}</td>
-                  <td>{displayAmount(current)}</td>
-                  <td>
-                    {after < 0n ? "残高不足" : displayAmount(String(after))}
-                  </td>
-                </tr>
-              );
-            }),
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function SwapHistory({
-  service,
-  rows,
-  headers,
-}: {
-  service: string;
-  rows: SwapRow[];
-  headers?: HeadersInit;
-}) {
-  const cache = useQueryClient();
-  const [expanded, setExpanded] = useState<string>();
-  const decision = useMutation({
-    mutationFn: ({
-      id,
-      action,
-    }: {
-      id: string;
-      action: "approve" | "reject" | "cancel";
-    }) =>
-      api<SwapRow>(
-        service,
-        `/v1/${headers ? "me" : "admin"}/swaps/${id}/${action}`,
-        jsonPost(undefined, headers),
-      ),
-    onSettled: () => cache.invalidateQueries({ queryKey: [service] }),
-  });
+export function SwapHistory({ rows }: { rows: SwapRow[] }) {
   return (
     <>
-      <ErrorNotice error={decision.error} />
       {rows.length === 0 && (
-        <p className="notice">スワップ申請はありません。</p>
+        <p className="notice">両替・異通貨送金の履歴はありません。</p>
       )}
       <ul className="record-list">
         {rows.map((row) => (
           <li key={row.id}>
             <div className="record-title">
               <strong>
-                {displayAmount(row.quote.takerAmount)} {row.sellToken} →{" "}
-                {displayAmount(row.quote.makerAmount)} {row.buyToken}
+                {displayAmount(row.settledIn ?? row.quote.takerAmount)}{" "}
+                {row.sellToken} →{" "}
+                {displayAmount(row.settledOut ?? row.quote.makerAmount)}{" "}
+                {row.buyToken}
               </strong>
-              <Status value={row.status} label={swapLabels[row.status]} />
+              <Status
+                value={row.status}
+                label={row.status === "submitted" ? "処理中" : undefined}
+              />
             </div>
             {row.customerId && (
               <p>
                 顧客：{row.familyName} {row.givenName}（{row.customerId}）
               </p>
             )}
-            <p>1 tUSD = {row.rate} tJPY</p>
+            <p>
+              両替事業者 ID：{row.quote.vaspId} · 受取人：
+              {row.quote.recipient === row.quote.taker ? (
+                "本人"
+              ) : (
+                <code>{row.quote.recipient}</code>
+              )}
+            </p>
             <p className="small-note">
               申請日時：{new Date(row.createdAt).toLocaleString("ja-JP")}{" "}
-              {row.status === "pending" && (
+              {row.status === "submitted" && (
                 <>
                   {" "}
-                  · 承認期限：
+                  · 有効期限：
                   {new Date(row.quote.expiry * 1000).toLocaleString("ja-JP")}
                 </>
               )}
@@ -166,56 +103,6 @@ export function SwapHistory({
             {row.errorCode && (
               <p className="error-notice">{reason(row.errorCode)}</p>
             )}
-            {row.status === "pending" &&
-              (headers ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={decision.isPending}
-                  onClick={() =>
-                    decision.mutate({ id: row.id, action: "cancel" })
-                  }
-                >
-                  申請をキャンセル
-                </button>
-              ) : (
-                <>
-                  {expanded === row.id && (
-                    <BalancePreview service={service} row={row} />
-                  )}
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="secondary"
-                      aria-expanded={expanded === row.id}
-                      onClick={() =>
-                        setExpanded(expanded === row.id ? undefined : row.id)
-                      }
-                    >
-                      {expanded === row.id ? "残高を閉じる" : "交換前後の残高"}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={decision.isPending}
-                      onClick={() =>
-                        decision.mutate({ id: row.id, action: "reject" })
-                      }
-                    >
-                      却下
-                    </button>
-                    <button
-                      type="button"
-                      disabled={decision.isPending}
-                      onClick={() =>
-                        decision.mutate({ id: row.id, action: "approve" })
-                      }
-                    >
-                      承認して決済
-                    </button>
-                  </div>
-                </>
-              ))}
           </li>
         ))}
       </ul>
@@ -225,6 +112,7 @@ export function SwapHistory({
 
 export function SwapAdmin({ service }: { service: string }) {
   const cache = useQueryClient();
+  const [active, setActive] = useState<boolean>();
   const queryKey = [service, "admin-swaps"];
   const query = useQuery({
     queryKey,
@@ -232,8 +120,20 @@ export function SwapAdmin({ service }: { service: string }) {
     refetchInterval: 2000,
   });
   const save = useMutation({
-    mutationFn: (settings: Overview["settings"]) =>
-      api(service, "/v1/admin/swaps/settings", jsonPost(settings)),
+    mutationFn: (input: {
+      rate: string;
+      enabled: boolean;
+      allowance: string;
+      requestId: string;
+    }) =>
+      api(
+        service,
+        "/v1/admin/swaps/settings",
+        jsonPost({
+          ...input,
+          allowance: input.enabled ? baseAmount(input.allowance) : "0",
+        }),
+      ),
     onSuccess: () => cache.invalidateQueries({ queryKey }),
   });
   const data = query.data;
@@ -241,11 +141,11 @@ export function SwapAdmin({ service }: { service: string }) {
     return query.error ? (
       <ErrorNotice error={query.error} />
     ) : (
-      <p role="status">スワップを取得中…</p>
+      <p role="status">両替を取得中…</p>
     );
   return (
     <>
-      <Section title="スワップ設定">
+      <Section title="両替設定">
         <form
           className="form-grid"
           key={`${data.settings.rate}-${data.settings.enabled}`}
@@ -254,6 +154,8 @@ export function SwapAdmin({ service }: { service: string }) {
             const form = formData(event);
             save.mutate({
               rate: String(form.get("rate")).trim(),
+              requestId: browserKey(),
+              allowance: String(form.get("allowance") || "0"),
               enabled: form.get("enabled") === "true",
             });
           }}
@@ -262,7 +164,8 @@ export function SwapAdmin({ service }: { service: string }) {
             新規申請の受付
             <select
               name="enabled"
-              defaultValue={String(data.settings.enabled)}
+              value={String(active ?? data.settings.enabled)}
+              onChange={(event) => setActive(event.target.value === "true")}
               disabled={save.isPending}
             >
               <option value="true">受付中</option>
@@ -279,12 +182,30 @@ export function SwapAdmin({ service }: { service: string }) {
               disabled={save.isPending}
             />
           </label>
+          <label>
+            各通貨の在庫承認枠（通貨単位）
+            <input
+              name="allowance"
+              inputMode="decimal"
+              disabled={save.isPending || !(active ?? data.settings.enabled)}
+              required
+            />
+          </label>
           <p className="small-note full">
-            変更は新規申請にのみ適用されます。承認待ちの間は残高を拘束しません。
+            登録すると24時間、設定レートと承認枠の範囲で自動約定します。1 Mock
+            USDC は 1 tUSD として扱います。停止時は承認枠をゼロにします。
+            {data.settings.enabled && (
+              <>
+                有効期限：
+                {new Date(data.settings.validUntil * 1000).toLocaleString(
+                  "ja-JP",
+                )}
+              </>
+            )}
           </p>
           <div className="button-row full">
             <button type="submit" disabled={save.isPending}>
-              設定を保存
+              交換条件を登録
             </button>
             {save.isSuccess && <span role="status">保存しました。</span>}
           </div>
@@ -293,13 +214,14 @@ export function SwapAdmin({ service }: { service: string }) {
         {data.balances && (
           <p>
             自己勘定残高：{displayAmount(data.balances.tJPY)} tJPY ·{" "}
-            {displayAmount(data.balances.tUSD)} tUSD
+            {displayAmount(data.balances.tUSD)} tUSD ·{" "}
+            {displayAmount(data.balances.mockUsdc)} Mock USDC
           </p>
         )}
       </Section>
-      <Section title="スワップ申請・履歴">
-        <p className="small-note">顧客が支払う金額 → 顧客が受け取る金額</p>
-        <SwapHistory service={service} rows={data.swaps} />
+      <Section title="顧客の両替・異通貨送金履歴">
+        <p className="small-note">顧客が支払う金額 → 受取人が受け取る金額</p>
+        <SwapHistory rows={data.swaps} />
       </Section>
     </>
   );

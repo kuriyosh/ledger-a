@@ -98,11 +98,16 @@ export function registryChain(
           functionName: "balanceOf",
           args: [address],
         });
-      const [jpy, usd] = await Promise.all([
+      const [jpy, usd, usdc] = await Promise.all([
         read(deployment.contracts.tJPY),
         read(deployment.contracts.tUSD),
+        read(deployment.contracts.mockUsdc),
       ]);
-      return { tJPY: jpy.toString(), tUSD: usd.toString() };
+      return {
+        tJPY: jpy.toString(),
+        tUSD: usd.toString(),
+        mockUsdc: usdc.toString(),
+      };
     },
   };
 }

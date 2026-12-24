@@ -33,7 +33,7 @@ export function transferService(
   sequencer: Sequencer,
   travelRule: Travel,
   exclusive: Awaited<ReturnType<typeof openDatabase>>["exclusive"],
-  swaps?: Pick<ReturnType<typeof swapService>, "fills" | "sweep">,
+  swaps?: Pick<ReturnType<typeof swapService>, "sweep">,
 ) {
   const batchSize = 50;
   let cursor: string | undefined;
@@ -57,6 +57,7 @@ export function transferService(
 
   function tokenSymbol(row: Transfer) {
     const token = bytesToHex(row.token).toLowerCase();
+    if (chain.mockUsdc?.toLowerCase() === token) return "mockUsdc";
     return Object.entries(chain.tokens).find(
       ([, address]) => address.toLowerCase() === token,
     )?.[0];
@@ -285,11 +286,7 @@ export function transferService(
           : await chain.block({ blockNumber: number });
       if (parent && block.parentHash !== parent)
         throw new Error("L2 changed while scanning transfers");
-      const [incoming, fills] = await Promise.all([
-        chain.events(block.hash),
-        swaps?.fills(block.hash),
-      ]);
-      await store.saveBlock(block, incoming, fills);
+      await store.saveBlock(block, await chain.events(block.hash));
       parent = block.hash;
     }
     await store.prune(end);

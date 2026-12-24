@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {AccountKind, IKycRegistry} from "./interfaces/IKycRegistry.sol";
+import {CurrencyRegistry} from "./CurrencyRegistry.sol";
+
+contract ExchangeRegistry is ERC2771Context {
+    struct Terms {
+        uint256 rateNumerator;
+        uint256 rateDenominator;
+        uint64 validUntil;
+        bool isActive;
+        address inventoryAddress;
+    }
+
+    struct Offer {
+        address tokenIn;
+        address tokenOut;
+        uint256 rateNumerator;
+        uint256 rateDenominator;
+        uint64 validUntil;
+        bool isActive;
+    }
+
+    CurrencyRegistry public immutable currencies;
+    IKycRegistry public immutable registry;
+    mapping(uint32 vaspId => mapping(address tokenIn => mapping(address tokenOut => Terms))) private _terms;
+
+    event TermsChanged(uint32 indexed vaspId, address indexed tokenIn, address indexed tokenOut, Terms terms);
+    error InvalidInventory(address inventory);
+    error InvalidTerms();
+    error Unavailable();
+    error InvalidAmount();
+
+    constructor(CurrencyRegistry currencies_, address forwarder) ERC2771Context(forwarder) {
+        currencies = currencies_;
+        registry = currencies_.registry();
+    }
+
+    function _check(uint32 id, address inventory) private view {
+        if (
+            !registry.canExchange(id) || !registry.isHolder(inventory)
+                || registry.kindOf(inventory) != AccountKind.VASP_TREASURY || registry.vaspOf(inventory) != id
+        ) {
+            revert InvalidInventory(inventory);
+        }
+    }
+
+    function setTerms(Offer[] calldata offers) external {
+        address inventory = _msgSender();
+        uint32 id = registry.vaspOf(inventory);
+        _check(id, inventory);
+        if (offers.length == 0) revert InvalidTerms();
+        for (uint256 i; i < offers.length; ++i) {
+            Offer calldata o = offers[i];
+            if (o.isActive) {
+                currencies.requirePair(o.tokenIn, o.tokenOut);
+                if (o.validUntil <= block.timestamp || o.rateNumerator == 0 || o.rateDenominator == 0) {
+                    revert InvalidTerms();
+                }
+            }
+            Terms memory value = Terms(o.rateNumerator, o.rateDenominator, o.validUntil, o.isActive, inventory);
+            _terms[id][o.tokenIn][o.tokenOut] = value;
+            emit TermsChanged(id, o.tokenIn, o.tokenOut, value);
+        }
+    }
+
+    function terms(uint32 id, address tokenIn, address tokenOut) external view returns (Terms memory) {
+        return _terms[id][tokenIn][tokenOut];
+    }
+
+    function quote(uint32 id, address tokenIn, address tokenOut, bool exactOutput, uint256 amount)
+        external
+        view
+        returns (address inventory, uint256 amountIn, uint256 amountOut)
+    {
+        currencies.requirePair(tokenIn, tokenOut);
+        Terms storage t = _terms[id][tokenIn][tokenOut];
+        if (!t.isActive || block.timestamp > t.validUntil) revert Unavailable();
+        inventory = t.inventoryAddress;
+        _check(id, inventory);
+        if (exactOutput) {
+            amountOut = amount;
+            amountIn = Math.mulDiv(amount, t.rateDenominator, t.rateNumerator, Math.Rounding.Ceil);
+        } else {
+            amountIn = amount;
+            amountOut = Math.mulDiv(amount, t.rateNumerator, t.rateDenominator);
+        }
+        if (amountIn == 0 || amountOut == 0) revert InvalidAmount();
+    }
+}

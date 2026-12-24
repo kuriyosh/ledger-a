@@ -39,6 +39,15 @@ interface ITravelRuleCompliance {
         address to,
         uint256 amount
     ) external;
+    function consumeExchange(
+        TravelRuleAttestation calldata attestation,
+        bytes calldata signature,
+        bytes32 orderHash,
+        address from,
+        address to,
+        address token,
+        uint256 amount
+    ) external;
     function isUsed(bytes32 refId) external view returns (bool);
     function hashAttestation(TravelRuleAttestation calldata attestation) external view returns (bytes32);
     function bindToken(address token) external;

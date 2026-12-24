@@ -57,7 +57,7 @@ const transfersReply = z.object({
 const balancesReply = z.object({
   address,
   blockNumber: height,
-  balances: z.object({ tJPY: unsigned, tUSD: unsigned }),
+  balances: z.object({ tJPY: unsigned, tUSD: unsigned, mockUsdc: unsigned }),
 });
 const peersReply = z.object({
   vasps: z.array(

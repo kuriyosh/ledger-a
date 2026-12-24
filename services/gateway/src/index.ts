@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  atomicSwapAbi,
+  currencyRegistryAbi,
+  exchangeExecutorAbi,
+  exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
+  mockUsdcAbi,
 } from "@ledgera/abis";
 import { readDeployment } from "@ledgera/config";
 import { databaseUrl, openDatabase } from "@ledgera/shared/db";
@@ -78,14 +81,17 @@ function authenticate(header: string | undefined, id: number) {
   if (!key || header !== `Bearer ${key}`)
     throw new ServiceError("UNAUTHORIZED", "Invalid VASP", 401);
 }
-function reason(data?: Hex) {
+function reason(data?: Hex): import("@ledgera/shared/intent").RejectionCode {
   if (data)
     try {
       const { errorName } = decodeErrorResult({
         abi: [
           ...ledgerTokenAbi,
           ...kycRegistryAbi,
-          ...atomicSwapAbi,
+          ...exchangeExecutorAbi,
+          ...exchangeRegistryAbi,
+          ...currencyRegistryAbi,
+          ...mockUsdcAbi,
           ...ledgerForwarderAbi,
         ],
         data,
@@ -102,8 +108,12 @@ function reason(data?: Hex) {
           return "ACCOUNT_NOT_ELIGIBLE";
         case "TravelRuleRequired":
           return "TRAVEL_RULE_REQUIRED";
-        case "QuoteExpired":
-          return "QUOTE_EXPIRED";
+        case "Unavailable":
+          return "SWAP_UNAVAILABLE";
+        case "LimitExceeded":
+          return "QUOTE_CHANGED";
+        case "ERC20InsufficientAllowance":
+          return "INSUFFICIENT_ALLOWANCE";
         case "InvalidChainHash":
           return "INVALID_CHAIN_HASH";
       }

@@ -5,7 +5,10 @@ const artifacts = {
   ledgerTokenAbi: "LedgerToken",
   travelRuleComplianceAbi: "TravelRuleCompliance",
   ledgerForwarderAbi: "LedgerForwarder",
-  atomicSwapAbi: "AtomicSwap",
+  exchangeExecutorAbi: "ExchangeExecutor",
+  exchangeRegistryAbi: "ExchangeRegistry",
+  currencyRegistryAbi: "CurrencyRegistry",
+  mockUsdcAbi: "MockUSDC",
   consortiumSafeAbi: "GnosisSafeL2",
 } as const;
 

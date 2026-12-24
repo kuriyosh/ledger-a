@@ -1,6 +1,6 @@
 import { logService } from "@ledgera/shared/server";
 import { bytesToHex, type Hex } from "viem";
-import type { Swap, SwapStore } from "./db/swaps.ts";
+import type { Swap, SwapQueue, SwapStore } from "./db/swaps.ts";
 import { type TransferStore, transferBytes } from "./db/transfers.ts";
 import type { sequencerRelay } from "./sequencer-relay.ts";
 import type { swapChain } from "./swap-chain.ts";
@@ -11,11 +11,18 @@ type Position = { blockNumber: bigint; blockHash: Hex };
 const now = () => Math.floor(Date.now() / 1000);
 
 export function swapService(
-  store: Pick<SwapStore, "recordExpired" | "pending" | "update">,
+  store: Pick<SwapStore, "recordExpired" | "pending" | "update" | "prepare">,
   wallets: Pick<TransferStore, "signer">,
   chain: Chain,
   sequencer: Sequencer,
+  travel: Pick<
+    ReturnType<typeof import("./travel-rules.ts").travelRuleService>,
+    "exchangeProof"
+  >,
+  ownId: number,
 ) {
+  const cursors: Partial<Record<SwapQueue, string>> = {};
+  const unsigned: SwapQueue[] = ["local", "remote"];
   async function settle(
     row: Swap,
     tracked: (position: Position) => Promise<boolean>,
@@ -30,13 +37,19 @@ export function swapService(
       receipt: NonNullable<Awaited<ReturnType<typeof lookup>>>,
     ) {
       if (!(await tracked(receipt))) return;
-      await store.update(row, {
-        status: receipt.filled ? "confirmed" : "failed",
-        txHash: transferBytes(receipt.transactionHash),
-        blockNumber: receipt.blockNumber,
-        blockHash: transferBytes(receipt.blockHash),
-        errorCode: receipt.filled ? null : "SWAP_EFFECT_MISSING",
-      });
+      await store.update(
+        row,
+        {
+          status: receipt.filled ? "confirmed" : "failed",
+          settledIn: receipt.settledIn,
+          settledOut: receipt.settledOut,
+          txHash: transferBytes(receipt.transactionHash),
+          blockNumber: receipt.blockNumber,
+          blockHash: transferBytes(receipt.blockHash),
+          errorCode: receipt.filled ? null : "SWAP_EFFECT_MISSING",
+        },
+        receipt,
+      );
     }
 
     const receipt = row.txHash
@@ -53,12 +66,16 @@ export function swapService(
       row.blockNumber === null &&
       (await tracked(receipt))
     ) {
-      await store.update(row, {
-        status: "failed",
-        blockNumber: receipt.blockNumber,
-        blockHash: transferBytes(receipt.blockHash),
-        errorCode: row.simulationError ?? "REVERTED",
-      });
+      await store.update(
+        row,
+        {
+          status: "failed",
+          blockNumber: receipt.blockNumber,
+          blockHash: transferBytes(receipt.blockHash),
+          errorCode: row.simulationError ?? "REVERTED",
+        },
+        receipt,
+      );
       return "observed";
     }
 
@@ -107,24 +124,52 @@ export function swapService(
         });
         return;
       }
-      if (!row.rate || !row.requestId) {
-        await store.update(row, {
-          status: "failed",
-          errorCode: "SWAP_NOT_APPROVED",
-        });
+      const requestId = row.requestId;
+      if (!requestId) throw Error("Missing exchange request ID");
+      const requiresProof = row.quote.beneficiaryVaspId !== ownId;
+      const proof = requiresProof ? await travel.exchangeProof(row) : undefined;
+      if (requiresProof && !proof) {
+        if (proof === null)
+          await store.update(row, {
+            status: "failed",
+            errorCode: "TRAVEL_RULE_REJECTED",
+          });
         return;
       }
       const signer = await wallets.signer(row.customerId);
-      const plan = await chain.plan(signer, row.quote, row.requestId);
-      const retained = await store.update(row, {
-        forwardRequests: plan.requests,
-        makerSignature: transferBytes(plan.signature),
-        forwardFirstBlock: plan.firstBlock,
-        firstReceiptSeq: (await sequencer.head()) + 1n,
+      const retained = await store.prepare(row, async () => {
+        const funding = await chain.funding(row.quote);
+        if (!funding.eligible)
+          return {
+            status: "failed",
+            errorCode: "ACCOUNT_NOT_ELIGIBLE",
+            funding,
+          };
+        if (funding.blocked)
+          return { status: "failed", errorCode: "ACCOUNT_FROZEN", funding };
+        if (funding.balance - funding.frozen < BigInt(row.quote.takerAmount))
+          return {
+            status: "failed",
+            errorCode: "INSUFFICIENT_AVAILABLE_BALANCE",
+            funding,
+          };
+        const plan = await chain.plan(
+          signer,
+          row.quote,
+          requestId,
+          proof ?? undefined,
+        );
+        return {
+          funding,
+          forwardRequests: plan.requests,
+          forwardFirstBlock: plan.firstBlock,
+          firstReceiptSeq: (await sequencer.head()) + 1n,
+        };
       });
       if (!retained || retained.firstReceiptSeq === null) return;
       row = retained;
-      requests = plan.requests;
+      requests = retained.forwardRequests;
+      if (!requests) return;
       first = retained.firstReceiptSeq;
       fresh = true;
     }
@@ -149,14 +194,12 @@ export function swapService(
   }
 
   return {
-    fills: chain.fills,
     async sweep(
       tracked: (position: Position) => Promise<boolean>,
       signal: AbortSignal,
     ) {
       await store.recordExpired(now());
-      const pending = await store.pending();
-      for (const row of pending) {
+      async function advance(row: Swap) {
         signal.throwIfAborted();
         try {
           await process(row, tracked);
@@ -167,6 +210,16 @@ export function swapService(
           });
         }
       }
+
+      // Pending peer approvals do not change the swap row. Give each queue its own turn and cursor.
+      for (const queue of ["signed", ...unsigned] as const) {
+        const limit = queue === "remote" ? 8 : 100;
+        const rows = await store.pending(queue, ownId, cursors[queue], limit);
+        cursors[queue] = rows.length === limit ? rows.at(-1)?.id : undefined;
+        if (queue === "remote") await Promise.all(rows.map(advance));
+        else for (const row of rows) await advance(row);
+      }
+      unsigned.reverse();
     },
   };
 }

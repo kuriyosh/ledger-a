@@ -6,7 +6,10 @@ test("sends the exact canonical block hash with contract state requests", async 
   const address = "0x0000000000000000000000000000000000000001" as Address;
   const blockHash = `0x${"ab".repeat(32)}` as Hex;
   const contracts = {
-    atomicSwap: address,
+    exchangeExecutor: address,
+    exchangeRegistry: address,
+    currencyRegistry: address,
+    mockUsdc: address,
     consortiumSafe: address,
     kycRegistry: address,
     ledgerForwarder: address,

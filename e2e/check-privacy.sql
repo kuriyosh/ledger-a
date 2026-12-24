@@ -10,6 +10,13 @@ BEGIN
         WHERE a.stage='CONFIRMED' AND r.receipt IS NOT NULL AND r.ack IS NOT NULL) < 5 THEN
     RAISE EXCEPTION 'Incomplete transfer reconciliation or evidence';
   END IF;
+  IF EXISTS (SELECT 1 FROM vasp_a.swaps s WHERE s.status='confirmed'
+    AND (s.settled_in IS NULL OR s.settled_out IS NULL OR
+      (SELECT count(*) FROM vasp_a.transfer_audit a WHERE a.request_id=s.request_id::uuid
+        AND a.stage IN ('REQUESTED','SIGNED','SUBMITTED','ACCEPTED','CONFIRMED')) <> 5))
+    OR (SELECT count(*) FROM indexer.swaps) < 5 THEN
+    RAISE EXCEPTION 'Incomplete exchange settlement or evidence';
+  END IF;
   FOR relation IN
     SELECT schemaname, tablename
     FROM pg_tables

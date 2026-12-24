@@ -140,8 +140,8 @@ contract LedgerForwarder is EIP712 {
 
     function executeAll(ForwardRequestData[] calldata requests) external {
         _requireGateway();
-        if (requests.length < 2 || requests.length > 3) revert InvalidRequest();
-        // Bind both approvals and the fill to the same instruction, so none can be submitted separately.
+        if (requests.length < 2 || requests.length > 4) revert InvalidRequest();
+        // The temporary allowance and its reset must not be executable outside the signed batch.
         for (uint256 i; i < requests.length; ++i) {
             ForwardRequestData calldata r = requests[i];
             if (

@@ -25,6 +25,7 @@ export const proposals = consortium.table("proposals", {
       "UNBLOCK_ACCOUNT",
       "REGISTER_VASP",
       "SET_VASP_STATUS",
+      "SET_VASP_PERMISSIONS",
       "REGISTER_OPERATOR_ACCOUNT",
       "RAW",
     ],

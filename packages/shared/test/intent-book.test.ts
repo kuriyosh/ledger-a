@@ -20,7 +20,9 @@ function fixture() {
     relay: {
       gateway: gateway.address,
       registry: zeroAddress,
-      swap: zeroAddress,
+      exchangeExecutor: zeroAddress,
+      exchangeRegistry: zeroAddress,
+      mockUsdc: zeroAddress,
       tokens: [],
       signers: { 1: order[1].address, 2: order[2].address },
       forwarder: zeroAddress,

@@ -42,6 +42,10 @@ const kinds: Record<string, [string, string]> = {
 };
 
 const registryOperations: Record<string, [string, string, string?]> = {
+  setVaspPermissions: [
+    "事業者権限の設定",
+    "顧客管理と両替の権限を事業者ごとに設定します。",
+  ],
   registerAccount: [
     "アカウントの登録",
     "対象アドレスを自社のアカウントとして有効にする操作です。",
@@ -167,6 +171,19 @@ export function transactionOperation(tx: Transaction): Operation {
     };
   }
 
+  if (calls.some((c) => c.function === "setTerms"))
+    return {
+      title: "交換条件の登録",
+      description:
+        "事業者が通貨ペアごとのレートと在庫の承認枠を設定する操作です。",
+      fields: [],
+    };
+  if (calls.some((c) => c.function === "exchangeTransfer"))
+    return {
+      title: "異通貨送金",
+      description: "両替した通貨を指定した受取人に送る操作です。",
+      fields: [],
+    };
   const [title, description] = kinds[tx.kind] ?? [
     tx.call ? `${tx.call.contract}.${tx.call.function}` : "その他の取引",
     "実行内容は、呼び出しデータとイベントで確認できます。",

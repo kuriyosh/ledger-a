@@ -56,7 +56,7 @@ contract LedgerForwarderTest is Test {
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
-        registry.registerVasp(1, VASP_ADMIN, VASP_ADMIN, "VASP A", "");
+        registry.registerVasp(1, VASP_ADMIN, VASP_ADMIN, "VASP A", "", 1);
         vm.prank(VASP_ADMIN);
         registry.registerAccount(signer, AccountKind.CUSTOMER, 0);
         forwarder = new LedgerForwarder(address(registry), address(this));

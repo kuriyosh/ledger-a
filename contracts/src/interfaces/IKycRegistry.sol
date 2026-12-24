@@ -33,6 +33,7 @@ struct AccountView {
 
 struct VaspView {
     VaspStatus status;
+    uint8 permissions;
     address admin;
     address travelRuleSigner;
     string name;
@@ -41,6 +42,12 @@ struct VaspView {
 }
 
 interface IKycRegistry {
+    event VaspPermissionsChanged(uint32 indexed vaspId, uint8 permissions, uint64 version);
+    error InvalidPermissions(uint8 permissions);
+    error MissingPermission(uint32 vaspId);
+    function setVaspPermissions(uint32 vaspId, uint8 permissions) external;
+    function permissionsOf(uint32 vaspId) external view returns (uint8);
+    function canExchange(uint32 vaspId) external view returns (bool);
     event VaspRegistered(
         uint32 indexed vaspId, address admin, address travelRuleSigner, string name, string endpoint, uint64 version
     );
@@ -80,7 +87,8 @@ interface IKycRegistry {
         address admin,
         address travelRuleSigner,
         string calldata name,
-        string calldata endpoint
+        string calldata endpoint,
+        uint8 permissions
     ) external;
     function setVaspStatus(uint32 vaspId, VaspStatus status) external;
     function setVaspKeys(uint32 vaspId, address admin, address travelRuleSigner) external;

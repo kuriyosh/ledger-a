@@ -30,6 +30,11 @@ const labels: Record<string, string> = {
 };
 
 const reasons: Record<string, string> = {
+  SWAP_UNAVAILABLE: "この事業者の交換条件は有効ではありません。",
+  QUOTE_CHANGED:
+    "交換レートが指定条件を外れました。見積もりを取り直してください。",
+  INSUFFICIENT_ALLOWANCE: "事業者の在庫の承認枠が不足しています。",
+  TRAVEL_RULE_REJECTED: "受取側の承認を取得できませんでした。",
   INSUFFICIENT_BALANCE: "残高が不足しています。",
   INSUFFICIENT_TREASURY_BALANCE: "VASP の自己勘定残高が不足しています。",
   TREASURY_UNAVAILABLE: "VASP の自己勘定が有効ではありません。",

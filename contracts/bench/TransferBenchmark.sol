@@ -41,8 +41,8 @@ contract TransferBenchmark {
             )
         );
         BenchmarkVasp receiver = new BenchmarkVasp();
-        registry.registerVasp(1, address(this), address(this), "A", "");
-        registry.registerVasp(2, address(receiver), signer, "B", "");
+        registry.registerVasp(1, address(this), address(this), "A", "", 1);
+        registry.registerVasp(2, address(receiver), signer, "B", "", 1);
         for (uint256 i; i < senders.length; ++i) {
             registry.registerOperatorAccount(relayers[i], 1, AccountKind.RELAYER);
             registry.registerAccount(senders[i], AccountKind.CUSTOMER, 0);

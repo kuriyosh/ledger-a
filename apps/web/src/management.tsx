@@ -105,7 +105,7 @@ const registryAccountStatus = { active: 1, suspended: 2 } as const;
 const adminTabs = [
   ["customers", "顧客"],
   ["transfers", "送金履歴"],
-  ["swaps", "スワップ"],
+  ["swaps", "両替"],
   ["received", "トラベルルール（受信）"],
   ["sent", "トラベルルール（送信）"],
   ["alerts", "アラート"],

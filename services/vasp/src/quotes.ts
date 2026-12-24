@@ -1,42 +1,63 @@
 import { randomBytes } from "node:crypto";
-import { ledgerTokenAbi } from "@ledgera/abis";
-import type { Deployment } from "@ledgera/config";
-import { ServiceError } from "@ledgera/shared/errors";
-import { hashQuote } from "@ledgera/shared/quote";
-import { type Address, bytesToHex } from "viem";
-import type { registryChain } from "./chain.ts";
-import { approvalWindow, type Swap, type SwapStore } from "./db/swaps.ts";
 import {
-  priceTrade,
+  exchangeRegistryAbi,
+  kycRegistryAbi,
+  ledgerTokenAbi,
+} from "@ledgera/abis";
+import type { Deployment } from "@ledgera/config";
+import type { openDatabase } from "@ledgera/shared/db";
+import { ServiceError } from "@ledgera/shared/errors";
+import { hashOrder } from "@ledgera/shared/quote";
+import {
+  type Address,
+  bytesToHex,
+  encodeFunctionData,
+  formatUnits,
+  type LocalAccount,
+  maxUint256,
+} from "viem";
+import type { z } from "zod";
+import type { registryChain } from "./chain.ts";
+import { quoteLifetime, type Swap, type SwapStore } from "./db/swaps.ts";
+import { claim, type IntentStore } from "./intents.ts";
+import {
   type QuoteInput,
   type QuoteWire,
   quoteTyped,
   rfqRate,
+  type swapSettingsInput,
 } from "./quote-model.ts";
 
 const now = () => Math.floor(Date.now() / 1000);
 const unavailable = () =>
   new ServiceError(
     "SWAP_UNAVAILABLE",
-    "この VASP は現在スワップを受け付けていません。",
+    "指定した事業者の交換条件を利用できません。",
     409,
   );
+const symbols = ["tJPY", "tUSD", "mockUsdc"] as const;
 
 export function quoteService(
   store: SwapStore,
   chain: ReturnType<typeof registryChain>,
   deployment: Deployment,
   ownId: number,
-  maker?: Address,
+  maker: LocalAccount | undefined,
+  intents: IntentStore,
+  db: Awaited<ReturnType<typeof openDatabase>>["db"],
+  defaultRate: string,
 ) {
   const { contracts } = deployment;
+  const market = {
+    abi: exchangeRegistryAbi,
+    address: contracts.exchangeRegistry,
+  } as const;
   const domain = {
     chainId: deployment.chainId,
-    verifyingContract: contracts.atomicSwap,
+    verifyingContract: contracts.exchangeExecutor,
   };
-  const hash = (quote: QuoteWire) => hashQuote(domain, quoteTyped(quote));
-  const symbol = (token: Address) =>
-    token === contracts.tJPY ? "tJPY" : "tUSD";
+  const symbol = (address: Address) =>
+    symbols.find((key) => contracts[key] === address);
   function view(row: Swap) {
     return {
       id: row.id,
@@ -45,10 +66,9 @@ export function quoteService(
       rate: row.rate,
       sellToken: symbol(row.quote.takerToken),
       buyToken: symbol(row.quote.makerToken),
-      status:
-        row.status === "pending" && row.quote.expiry <= now()
-          ? "expired"
-          : row.status,
+      settledIn: row.settledIn?.toString() ?? null,
+      settledOut: row.settledOut?.toString() ?? null,
+      status: row.status,
       txHash: row.txHash && bytesToHex(row.txHash),
       submittedTxHash: row.submittedTxHash && bytesToHex(row.submittedTxHash),
       receiptSeq: row.receiptSeq?.toString() ?? null,
@@ -59,91 +79,187 @@ export function quoteService(
       updatedAt: row.updatedAt,
     };
   }
-  async function check(quote: QuoteWire) {
-    if (!maker || quote.maker !== maker) throw unavailable();
-    const block = await chain.client.getBlock({ blockTag: "latest" });
-    async function available(token: Address, owner: Address) {
-      const config = {
-        address: token,
+
+  async function settings() {
+    const t = await chain.client.readContract({
+      ...market,
+      functionName: "terms",
+      args: [ownId, contracts.tJPY, contracts.tUSD],
+    });
+    return {
+      enabled: t.isActive && Number(t.validUntil) > now(),
+      rate: t.rateNumerator
+        ? formatUnits((t.rateDenominator * 10n ** 12n) / t.rateNumerator, 12)
+        : defaultRate,
+      validUntil: Number(t.validUntil),
+    };
+  }
+
+  async function configure(input: z.infer<typeof swapSettingsInput>) {
+    if (!maker || BigInt(input.allowance) >= maxUint256) throw unavailable();
+    const id = input.requestId;
+    await db.transaction((tx) =>
+      claim(tx, id, "inventory", "terms", id, input),
+    );
+    const previous = await intents.load(id);
+    const { yen, usd } = rfqRate.parse(input.rate);
+    const validUntil = BigInt(now() + 86400);
+    const offers = symbols.flatMap((sell) =>
+      symbols
+        .filter((buy) => sell !== buy)
+        .map((buy) => ({
+          tokenIn: contracts[sell],
+          tokenOut: contracts[buy],
+          rateNumerator: buy === "tJPY" ? yen : usd,
+          rateDenominator: sell === "tJPY" ? yen : usd,
+          isActive: input.enabled,
+          validUntil,
+        })),
+    );
+    const calls = symbols.map((token) => ({
+      signer: maker,
+      to: contracts[token],
+      gas: 100000n,
+      data: encodeFunctionData({
         abi: ledgerTokenAbi,
-        args: [owner],
+        functionName: "approve",
+        args: [
+          contracts.exchangeExecutor,
+          input.enabled ? BigInt(input.allowance) : 0n,
+        ],
+      }),
+    }));
+    calls.push({
+      signer: maker,
+      to: market.address,
+      gas: 1200000n,
+      data: encodeFunctionData({
+        abi: market.abi,
+        functionName: "setTerms",
+        args: [offers],
+      }),
+    });
+    const result = previous
+      ? await intents.resolve(previous)
+      : await intents.forward(
+          (await chain.reader.signBatch(id, calls, now() + 300)).requests,
+          id,
+        );
+    if (result.status === "rejected")
+      throw new ServiceError(
+        result.code,
+        "交換条件を登録できません。自己勘定の登録と権限を確認してください。",
+        422,
+      );
+    const receipt =
+      result.status === "accepted"
+        ? await intents.finality(result.txHash, 8000)
+        : undefined;
+    if (!receipt)
+      throw new ServiceError(
+        "PENDING",
+        "交換条件の登録を確認しています。",
+        503,
+      );
+    if (receipt.status !== "0x1") throw unavailable();
+    return settings();
+  }
+
+  return {
+    configure,
+    async acquire(customerId: string, taker: Address, input: QuoteInput) {
+      const id = input.vaspId ?? ownId;
+      const tokenIn = contracts[input.sellToken],
+        tokenOut = contracts[input.buyToken];
+      if (input.recipient === taker)
+        throw new ServiceError(
+          "INVALID_RECIPIENT",
+          "本人宛ての両替では受取人を指定しないでください。",
+          422,
+        );
+      const recipient = input.recipient ?? taker;
+      const exactOutput = input.buyAmount !== undefined;
+      const block = await chain.client.getBlock({ blockTag: "finalized" });
+      const at = {
+        ...market,
         blockHash: block.hash,
         requireCanonical: true,
       } as const;
-      const [balance, frozen, blocked] = await Promise.all([
-        chain.client.readContract({ ...config, functionName: "balanceOf" }),
+      const [terms, beneficiary, eligible] = await Promise.all([
         chain.client.readContract({
-          ...config,
-          functionName: "getFrozenTokens",
+          ...at,
+          functionName: "terms",
+          args: [id, tokenIn, tokenOut],
         }),
-        chain.client.readContract({ ...config, functionName: "isFrozen" }),
+        chain.account(recipient, block.hash),
+        chain.client.readContract({
+          abi: kycRegistryAbi,
+          address: contracts.kycRegistry,
+          blockHash: block.hash,
+          requireCanonical: true,
+          functionName: "isHolder",
+          args: [recipient],
+        }),
       ]);
-      if (blocked)
+      if (!terms.isActive || Number(terms.validUntil) <= now())
+        throw unavailable();
+      if (!eligible || beneficiary.kind !== 1)
         throw new ServiceError(
-          "ACCOUNT_FROZEN",
-          "口座が凍結されています。",
+          "ACCOUNT_NOT_ELIGIBLE",
+          "受取人の顧客口座が有効ではありません。",
           409,
         );
-      return balance - frozen;
-    }
-    const [customer, treasury, sell, buy] = await Promise.all([
-      chain.account(quote.taker, block.hash),
-      chain.account(maker, block.hash),
-      available(quote.takerToken, quote.taker),
-      available(quote.makerToken, maker),
-    ]);
-    if (
-      customer.vaspId !== ownId ||
-      customer.kind !== 1 ||
-      customer.status !== 1
-    )
-      throw new ServiceError(
-        "ACCOUNT_NOT_ELIGIBLE",
-        "顧客口座が有効ではありません。",
-        409,
-      );
-    if (
-      treasury.vaspId !== ownId ||
-      treasury.kind !== 2 ||
-      treasury.status !== 1
-    )
-      throw new ServiceError(
-        "TREASURY_UNAVAILABLE",
-        "自社の自己勘定が有効ではありません。",
-        409,
-      );
-    if (sell < BigInt(quote.takerAmount))
-      throw new ServiceError(
-        "INSUFFICIENT_AVAILABLE_BALANCE",
-        "顧客の残高が不足しています。",
-        409,
-      );
-    if (buy < BigInt(quote.makerAmount))
-      throw new ServiceError(
-        "INSUFFICIENT_TREASURY_BALANCE",
-        "自己勘定の残高が不足しています。",
-        409,
-      );
-  }
-  return {
-    async acquire(customerId: string, taker: Address, input: QuoteInput) {
-      const { rate, enabled } = await store.settings();
-      if (!enabled || !maker) throw unavailable();
+      if (beneficiary.vaspId !== ownId && !input.beneficiaryName)
+        throw new ServiceError(
+          "BENEFICIARY_NAME_REQUIRED",
+          "受取人の氏名を指定してください。",
+          422,
+        );
+      const [inventory, cost, received] = await chain.client
+        .readContract({
+          ...at,
+          functionName: "quote",
+          args: [
+            id,
+            tokenIn,
+            tokenOut,
+            exactOutput,
+            BigInt(input.buyAmount ?? input.sellAmount ?? 0),
+          ],
+        })
+        .catch(() => {
+          throw unavailable();
+        });
+      if (cost >= maxUint256 || received >= maxUint256) throw unavailable();
       const quote: QuoteWire = {
-        maker,
+        vaspId: id,
+        exactOutput,
+        recipient,
+        beneficiaryVaspId: beneficiary.vaspId,
+        beneficiaryName: input.beneficiaryName,
+        maker: inventory,
         taker,
-        takerToken: contracts[input.sellToken],
-        makerToken: contracts[input.buyToken],
-        ...priceTrade(rfqRate.parse(rate), input.buyToken, {
-          takerAmount: input.sellAmount,
-          makerAmount: input.buyAmount,
-        }),
+        takerToken: tokenIn,
+        makerToken: tokenOut,
+        makerAmount: String(received),
+        takerAmount: String(cost),
         nonce: bytesToHex(randomBytes(32)),
-        expiry: now() + approvalWindow,
+        expiry: Math.min(now() + quoteLifetime, Number(terms.validUntil)),
       };
-      const quoteId = await store.quote(customerId, quote, rate, hash(quote));
+      const rate = formatUnits(
+        (terms.rateNumerator * 10n ** 18n) / terms.rateDenominator,
+        18,
+      );
+      const quoteId = await store.quote(
+        customerId,
+        quote,
+        rate,
+        hashOrder(domain, quoteTyped(quote)),
+      );
       return {
         quoteId,
+        vaspId: id,
+        recipient,
         rate,
         sellAmount: quote.takerAmount,
         buyAmount: quote.makerAmount,
@@ -151,44 +267,7 @@ export function quoteService(
       };
     },
     async submit(customerId: string, id: string, requestId: string) {
-      const row = await store.get(id, customerId);
-      if (row.requestId === requestId) return view(row);
-      if (row.status !== "quoted" || row.quote.expiry <= now())
-        throw new ServiceError(
-          "QUOTE_EXPIRED",
-          "見積もりを取り直してください。",
-          409,
-        );
-      await check(row.quote);
-      return view(await store.submit(customerId, id, requestId, hash));
-    },
-    async decide(
-      id: string,
-      action: "approve" | "reject" | "cancel",
-      customerId?: string,
-    ) {
-      const row = await store.get(id, customerId);
-      if (row.status !== "pending" || row.quote.expiry <= now())
-        throw new ServiceError(
-          "SWAP_CONFLICT",
-          "この申請は承認待ちではありません。",
-          409,
-        );
-      if (action !== "approve")
-        return view(
-          await store.decide(row, {
-            status: action === "cancel" ? "cancelled" : "rejected",
-          }),
-        );
-      try {
-        await check(row.quote);
-      } catch (error) {
-        if (!(error instanceof ServiceError)) throw error;
-        return view(
-          await store.decide(row, { status: "failed", errorCode: error.code }),
-        );
-      }
-      return view(await store.decide(row, { status: "submitted" }));
+      return view(await store.submit(customerId, id, requestId));
     },
     async get(customerId: string, id: string) {
       return view(await store.get(id, customerId));
@@ -197,13 +276,13 @@ export function quoteService(
       return (await store.list(customerId, limit)).map(view);
     },
     async overview() {
-      const [settings, rows, balances] = await Promise.all([
-        store.settings(),
+      const [config, rows, balances] = await Promise.all([
+        settings(),
         store.history(),
-        maker ? chain.balances(maker) : null,
+        maker ? chain.balances(maker.address) : null,
       ]);
       return {
-        settings,
+        settings: config,
         balances,
         swaps: rows.map(({ row, familyName, givenName }) => ({
           ...view(row),
@@ -213,15 +292,5 @@ export function quoteService(
         })),
       };
     },
-    async balances(id: string) {
-      const { quote } = await store.get(id);
-      const [customer, treasury] = await Promise.all([
-        chain.balances(quote.taker),
-        chain.balances(quote.maker),
-      ]);
-      return { customer, treasury };
-    },
-    configure: (input: { rate: string; enabled: boolean }) =>
-      store.configure(input),
   };
 }

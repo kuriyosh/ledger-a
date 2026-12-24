@@ -1,4 +1,5 @@
 import {
+  exchangeExecutorAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
@@ -27,6 +28,10 @@ import type { ForwardPayload, IncomingTransfer } from "./db/transfers.ts";
 import { matchesForwardCall } from "./sequencer-relay.ts";
 import type { AttestationWire } from "./travel-rule-model.ts";
 
+const exchangeEvent = getAbiItem({
+  abi: exchangeExecutorAbi,
+  name: "Exchanged",
+});
 const transferEvent = getAbiItem({ abi: ledgerTokenAbi, name: "Transfer" });
 const travelRuleEvent = getAbiItem({
   abi: ledgerTokenAbi,
@@ -141,6 +146,7 @@ export function transferChain(
 
   return {
     tokens,
+    mockUsdc: contracts.mockUsdc,
     forwarder: contracts.ledgerForwarder,
     chainId: deployment.chainId,
     startBlock: BigInt(deployment.auditStartBlock),
@@ -341,6 +347,23 @@ export function transferChain(
           blockNumber: receipt.blockNumber,
         });
         if (canonical.hash !== receipt.blockHash) return false;
+        if (proof.exchange)
+          return parseEventLogs({
+            abi: [exchangeEvent],
+            logs: receipt.logs.filter(
+              (log) =>
+                log.address.toLowerCase() ===
+                contracts.exchangeExecutor.toLowerCase(),
+            ),
+            strict: true,
+          }).some(
+            ({ args }) =>
+              args.orderHash === proof.refId &&
+              args.payer === proof.originator &&
+              args.recipient === proof.beneficiary &&
+              args.tokenOut === proof.token &&
+              args.amountOut === BigInt(proof.amount),
+          );
         return parseEventLogs({
           abi: [travelRuleEvent],
           eventName: "TravelRuleTransfer",
@@ -362,16 +385,49 @@ export function transferChain(
     },
     async events(blockHash: Hex): Promise<IncomingTransfer[]> {
       const logs = await client.getLogs({
-        address: Object.values(tokens),
+        address: [
+          ...Object.values(tokens),
+          contracts.exchangeExecutor,
+          contracts.mockUsdc,
+        ],
         blockHash,
-        events: [transferEvent, travelRuleEvent],
+        events: [transferEvent, travelRuleEvent, exchangeEvent],
         strict: true,
       });
       const entries: IncomingTransfer[] = [];
       const latest = new Map<string, IncomingTransfer>();
       for (const log of logs.sort((a, b) => a.logIndex - b.logIndex)) {
         const identity = `${log.transactionHash}:${log.address.toLowerCase()}`;
-        if (log.eventName === "Transfer") {
+        if (log.eventName === "Exchanged") {
+          if (
+            log.address.toLowerCase() !==
+            contracts.exchangeExecutor.toLowerCase()
+          )
+            continue;
+          const {
+            orderHash,
+            payer,
+            recipient,
+            tokenOut,
+            inventory,
+            amountOut,
+          } = log.args;
+          const entry = latest.get(
+            `${log.transactionHash}:${tokenOut.toLowerCase()}`,
+          );
+          if (
+            !entry ||
+            entry.from !== inventory ||
+            entry.to !== recipient ||
+            entry.amount !== amountOut
+          )
+            throw Error("Exchange output log mismatch");
+          if (payer !== recipient) {
+            entry.from = payer;
+            entry.refId = orderHash;
+          }
+          if (tokenOut === contracts.mockUsdc) entries.push(entry);
+        } else if (log.eventName === "Transfer") {
           const entry = {
             from: log.args.from,
             to: log.args.to,
@@ -380,7 +436,8 @@ export function transferChain(
             txHash: log.transactionHash,
             logIndex: log.logIndex,
           };
-          entries.push(entry);
+          if (log.address.toLowerCase() !== contracts.mockUsdc.toLowerCase())
+            entries.push(entry);
           latest.set(identity, entry);
         } else {
           const entry = latest.get(identity);

@@ -390,7 +390,11 @@ export function chainQuery(
         .from(swaps)
         .where(
           address
-            ? or(eq(swaps.maker, address), eq(swaps.taker, address))
+            ? or(
+                eq(swaps.maker, address),
+                eq(swaps.taker, address),
+                eq(swaps.recipient, address),
+              )
             : undefined,
         )
         .orderBy(desc(swaps.blockNumber), desc(swaps.logIndex))

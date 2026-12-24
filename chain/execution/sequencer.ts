@@ -524,17 +524,6 @@ export async function openSequencer(
       }
       if (!(await validHead(intent.sender, policy.prevChainHash)))
         return deny("INVALID_CHAIN_HASH");
-      if (policy.role === "swap") {
-        if (!(await validHead(policy.maker, policy.makerPrevChainHash)))
-          return deny("INVALID_CHAIN_HASH");
-        const maker = await membership(policy.maker);
-        if (
-          maker.kind !== 2 ||
-          maker.status !== 1 ||
-          maker.vaspId !== intent.vaspId
-        )
-          return deny("SENDER_NOT_ALLOWED");
-      }
       const owner = await membership(intent.sender);
       if (
         owner.vaspId !== intent.vaspId ||
@@ -551,7 +540,8 @@ export async function openSequencer(
           return deny("SENDER_NOT_ALLOWED");
       } else if (
         policy.role !== "cancel" &&
-        owner.kind !== (policy.role === "admin" ? 4 : 1)
+        owner.kind !==
+          (policy.role === "admin" ? 4 : policy.role === "inventory" ? 2 : 1)
       )
         return deny("SENDER_NOT_ALLOWED");
       const [result] = await admit(

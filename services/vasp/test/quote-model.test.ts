@@ -1,34 +1,29 @@
 import { expect, test } from "vitest";
-import { priceTrade, quoteInput, rfqRate } from "../src/quote-model.ts";
+import { quoteInput, rfqRate, swapSettingsInput } from "../src/quote-model.ts";
 
-const fixed = rfqRate.parse("155.20");
-
-test("rounds transfers toward the taker payment in both currency directions", () => {
-  expect(priceTrade(fixed, "tUSD", { makerAmount: "1000000" })).toEqual({
-    makerAmount: "1000000",
-    takerAmount: "155200000",
+test("represents exchange rates as exact integer ratios", () => {
+  expect(rfqRate.parse("155.20")).toEqual({ yen: 15520n, usd: 100n });
+  expect(rfqRate.parse("0.000000000001")).toEqual({
+    yen: 1n,
+    usd: 1000000000000n,
   });
-  expect(priceTrade(fixed, "tUSD", { makerAmount: "1" })).toEqual({
-    makerAmount: "1",
-    takerAmount: "156",
-  });
-  expect(priceTrade(fixed, "tUSD", { takerAmount: "156" })).toEqual({
-    makerAmount: "1",
-    takerAmount: "156",
-  });
-  expect(priceTrade(fixed, "tJPY", { takerAmount: "1" })).toEqual({
-    makerAmount: "155",
-    takerAmount: "1",
-  });
-  expect(priceTrade(fixed, "tJPY", { makerAmount: "156" })).toEqual({
-    makerAmount: "156",
-    takerAmount: "2",
-  });
-  expect(() => priceTrade(fixed, "tUSD", { takerAmount: "155" })).toThrow(
-    "outside the supported range",
-  );
+  expect(
+    swapSettingsInput.safeParse({ enabled: true, rate: "150" }).success,
+  ).toBe(false);
 });
-
+test("accepts an explicit exchange provider and external currency without enabling standalone USDC transfers", () => {
+  const order = {
+    vaspId: 2,
+    sellToken: "mockUsdc",
+    buyToken: "tUSD",
+    buyAmount: "5000",
+  };
+  expect(quoteInput.parse(order)).toEqual(order);
+  expect(quoteInput.safeParse({ ...order, recipient: "invalid" }).success).toBe(
+    false,
+  );
+  expect(quoteInput.safeParse({ ...order, vaspId: 0 }).success).toBe(false);
+});
 test("rejects invalid amounts, token pairs and nonpositive rates", () => {
   expect(
     quoteInput.safeParse({
