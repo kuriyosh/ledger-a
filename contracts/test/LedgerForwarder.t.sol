@@ -5,7 +5,6 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {Context} from "@openzeppelin/contracts/utils/Context.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
-import {ERC2771Forwarder} from "@openzeppelin/contracts/metatx/ERC2771Forwarder.sol";
 import {Test} from "forge-std/Test.sol";
 
 import {KycRegistry} from "../src/KycRegistry.sol";
@@ -41,11 +40,6 @@ contract ForwardedToken is ERC20, ERC2771Context {
 }
 
 contract LedgerForwarderTest is Test {
-    bytes32 private constant REQUEST_TYPE_HASH = keccak256(
-        "ForwardRequest(address from,address to,uint256 value,uint256 gas,uint256 nonce,uint48 deadline,bytes data)"
-    );
-    bytes32 private constant DOMAIN_TYPE_HASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     uint256 private constant SIGNER_KEY = 3;
     address private constant VASP_ADMIN = address(0xA1);
     address private constant SPENDER = address(0xB2);
@@ -69,63 +63,65 @@ contract LedgerForwarderTest is Test {
         token = new ForwardedToken(address(forwarder));
     }
 
-    function testUsesTheSignerAsSenderAndIncrementsNonce() public {
-        ERC2771Forwarder.ForwardRequestData memory request =
+    function testUsesTheSignerAsSenderAndAdvancesChainHash() public {
+        LedgerForwarder.ForwardRequestData memory request =
             _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, uint48(block.timestamp));
         assertTrue(forwarder.verify(request));
         forwarder.execute(request);
         assertEq(token.lastSender(), signer);
-        assertEq(forwarder.nonces(signer), 1);
+        assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(request));
         assertFalse(forwarder.verify(request));
     }
 
-    function testReportsTargetRevertAndRetainsNonce() public {
-        ERC2771Forwarder.ForwardRequestData memory request =
+    function testReportsTargetRevertAndRetainsChainHash() public {
+        LedgerForwarder.ForwardRequestData memory request =
             _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.fail, ()), 0, uint48(block.timestamp + 100));
         vm.expectRevert(abi.encodeWithSelector(ForwardedToken.TargetRejected.selector, 42));
         forwarder.execute(request);
-        assertEq(forwarder.nonces(signer), 0);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
     }
 
-    function testExecuteAllRevertsEarlierWritesAndNonces() public {
+    function testExecuteAllRevertsEarlierWritesAndHashes() public {
         uint48 deadline = uint48(block.timestamp + 100);
-        ERC2771Forwarder.ForwardRequestData[] memory requests = new ERC2771Forwarder.ForwardRequestData[](2);
+        LedgerForwarder.ForwardRequestData[] memory requests = new LedgerForwarder.ForwardRequestData[](2);
         requests[0] = _request(SIGNER_KEY, abi.encodeCall(ERC20.approve, (SPENDER, 10)), 0, deadline);
-        requests[1] = _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.fail, ()), 1, deadline);
+        requests[1] = _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.fail, ()), 0, deadline);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_KEY, forwarder.hashBatch(requests, signer));
+        requests[0].signature = abi.encodePacked(r, s, v);
+        requests[1].signature = requests[0].signature;
+        vm.expectRevert(LedgerForwarder.InvalidSignature.selector);
+        forwarder.execute(requests[0]);
 
         vm.expectRevert(abi.encodeWithSelector(ForwardedToken.TargetRejected.selector, 42));
         forwarder.executeAll(requests);
         assertEq(token.allowance(signer, SPENDER), 0);
-        assertEq(forwarder.nonces(signer), 0);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
     }
 
-    function testRejectsTamperingWrongNonceAndExpiry() public {
+    function testRejectsTamperingWrongPredecessorAndExpiry() public {
         bytes memory data = abi.encodeCall(ForwardedToken.record, ());
         uint48 deadline = uint48(block.timestamp + 100);
-        ERC2771Forwarder.ForwardRequestData memory mismatched = _request(SIGNER_KEY, data, 1, deadline);
-        vm.expectPartialRevert(ERC2771Forwarder.ERC2771ForwarderInvalidSigner.selector);
+        LedgerForwarder.ForwardRequestData memory mismatched = _request(SIGNER_KEY, data, 1, deadline);
+        vm.expectPartialRevert(LedgerForwarder.InvalidChainHash.selector);
         forwarder.execute(mismatched);
 
-        ERC2771Forwarder.ForwardRequestData memory valid = _request(SIGNER_KEY, data, 0, deadline);
+        LedgerForwarder.ForwardRequestData memory valid = _request(SIGNER_KEY, data, 0, deadline);
         bytes memory original = valid.data;
         valid.data = abi.encodeCall(ERC20.approve, (SPENDER, 1));
-        vm.expectPartialRevert(ERC2771Forwarder.ERC2771ForwarderInvalidSigner.selector);
+        vm.expectPartialRevert(LedgerForwarder.InvalidSignature.selector);
         forwarder.execute(valid);
 
         valid.data = original;
         valid.to = address(registry);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ERC2771Forwarder.ERC2771UntrustfulTarget.selector, address(registry), address(forwarder)
-            )
-        );
+        valid = _signed(SIGNER_KEY, valid);
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.UntrustedTarget.selector, address(registry)));
         forwarder.execute(valid);
 
         valid.to = address(token);
         vm.warp(deadline + 1);
-        vm.expectRevert(abi.encodeWithSelector(ERC2771Forwarder.ERC2771ForwarderExpiredRequest.selector, deadline));
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.ExpiredRequest.selector, deadline));
         forwarder.execute(valid);
-        assertEq(forwarder.nonces(signer), 0);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
     }
 
     function testFuzzKycGuardAppliesToAllExecutionEntries(uint8 rawCondition) public {
@@ -147,57 +143,46 @@ contract LedgerForwarderTest is Test {
             registry.setVaspStatus(1, VaspStatus.SUSPENDED);
         }
 
-        ERC2771Forwarder.ForwardRequestData memory request =
+        LedgerForwarder.ForwardRequestData memory request =
             _request(key, abi.encodeCall(ERC20.approve, (SPENDER, 10)), 0, uint48(block.timestamp + 100));
-        ERC2771Forwarder.ForwardRequestData[] memory requests = new ERC2771Forwarder.ForwardRequestData[](1);
-        requests[0] = request;
         bytes memory expected = abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, request.from);
         assertFalse(forwarder.verify(request));
         vm.expectRevert(expected);
         forwarder.execute(request);
-        vm.expectRevert(expected);
-        forwarder.executeAll(requests);
-        vm.expectRevert(LedgerForwarder.UnsupportedBatch.selector);
-        forwarder.executeBatch(requests, payable(address(0)));
-        assertEq(forwarder.nonces(request.from), 0);
+        assertEq(forwarder.chainHashes(request.from), bytes32(0));
         assertEq(token.allowance(request.from, SPENDER), 0);
     }
 
     function testUnblockingAllowsTheOriginalApproval() public {
-        ERC2771Forwarder.ForwardRequestData memory approval =
+        LedgerForwarder.ForwardRequestData memory approval =
             _request(SIGNER_KEY, abi.encodeCall(ERC20.approve, (SPENDER, 15)), 0, uint48(block.timestamp + 100));
         registry.blockAccount(signer, bytes32(0));
         vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, signer));
         forwarder.execute(approval);
-        assertEq(forwarder.nonces(signer), 0);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
 
         registry.unblockAccount(signer);
         forwarder.execute(approval);
         assertEq(token.allowance(signer, SPENDER), 15);
-        assertEq(forwarder.nonces(signer), 1);
+        assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(approval));
     }
 
     function testRejectsNonzeroRequestValue() public {
-        ERC2771Forwarder.ForwardRequestData memory request =
+        LedgerForwarder.ForwardRequestData memory request =
             _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, uint48(block.timestamp + 100));
         request.value = 1;
-        bytes memory expected = abi.encodeWithSelector(ERC2771Forwarder.ERC2771ForwarderMismatchedValue.selector, 1, 0);
+        bytes memory expected = abi.encodeWithSelector(LedgerForwarder.InvalidRequest.selector);
         vm.expectRevert(expected);
         forwarder.execute(request);
-
-        ERC2771Forwarder.ForwardRequestData[] memory requests = new ERC2771Forwarder.ForwardRequestData[](1);
-        requests[0] = request;
-        vm.expectRevert(LedgerForwarder.UnsupportedBatch.selector);
-        forwarder.executeBatch(requests, payable(address(0)));
     }
 
     function testOnlyGatewayCanSubmit() public {
-        ERC2771Forwarder.ForwardRequestData memory request =
+        LedgerForwarder.ForwardRequestData memory request =
             _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, uint48(block.timestamp));
         vm.prank(SPENDER);
         vm.expectRevert(LedgerForwarder.UnauthorizedGateway.selector);
         forwarder.execute(request);
-        assertEq(forwarder.nonces(signer), 0);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
     }
 
     function testAcceptsTypeScriptVector() public {
@@ -209,59 +194,79 @@ contract LedgerForwarderTest is Test {
 
         address target = vm.parseJsonAddress(json, ".message.to");
         vm.etch(target, address(new ForwardedToken(verifier)).code);
-        ERC2771Forwarder.ForwardRequestData memory request = ERC2771Forwarder.ForwardRequestData({
+        LedgerForwarder.ForwardRequestData memory request = LedgerForwarder.ForwardRequestData({
             from: vm.parseJsonAddress(json, ".message.from"),
             to: target,
+            requestId: bytes16(vm.parseJsonBytes(json, ".message.requestId")),
+            prevChainHash: vm.parseJsonBytes32(json, ".message.prevChainHash"),
             value: vm.parseUint(vm.parseJsonString(json, ".message.value")),
             gas: vm.parseUint(vm.parseJsonString(json, ".message.gas")),
             deadline: uint48(vm.parseJsonUint(json, ".message.deadline")),
             data: vm.parseJsonBytes(json, ".message.data"),
             signature: vm.parseJsonBytes(json, ".signature")
         });
-        assertEq(forwarder.nonces(request.from), vm.parseUint(vm.parseJsonString(json, ".message.nonce")));
-        assertEq(_digest(request, 0), vm.parseJsonBytes32(json, ".hash"));
+        assertEq(forwarder.hashRequest(request), vm.parseJsonBytes32(json, ".hash"));
         assertTrue(forwarder.verify(request));
         forwarder.execute(request);
         assertEq(ForwardedToken(target).lastSender(), request.from);
     }
 
-    function _request(uint256 key, bytes memory data, uint256 nonce, uint48 deadline)
-        private
-        view
-        returns (ERC2771Forwarder.ForwardRequestData memory)
-    {
-        ERC2771Forwarder.ForwardRequestData memory request = ERC2771Forwarder.ForwardRequestData({
-            from: vm.addr(key),
-            to: address(token),
-            value: 0,
-            gas: 100_000,
-            deadline: deadline,
-            data: data,
-            signature: ""
-        });
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, _digest(request, nonce));
-        request.signature = abi.encodePacked(r, s, v);
-        return request;
+    function testPreSignedCrossTargetSequenceAndSuspendedCancellation() public {
+        uint48 deadline = uint48(block.timestamp + 100);
+        bytes memory data = abi.encodeCall(ForwardedToken.record, ());
+        LedgerForwarder.ForwardRequestData memory first = _request(SIGNER_KEY, data, 0, deadline);
+        LedgerForwarder.ForwardRequestData memory second =
+            _request(SIGNER_KEY, data, uint256(forwarder.hashRequest(first)), deadline);
+        second.to = address(new ForwardedToken(address(forwarder)));
+        second.requestId = bytes16(uint128(2));
+        second = _signed(SIGNER_KEY, second);
+        vm.expectPartialRevert(LedgerForwarder.InvalidChainHash.selector);
+        forwarder.execute(second);
+        forwarder.execute(first);
+        assertTrue(forwarder.verify(second));
+        uint256 snap = vm.snapshotState();
+        forwarder.execute(second);
+        assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(second));
+        assertTrue(vm.revertToState(snap));
+        vm.prank(VASP_ADMIN);
+        registry.suspendAccount(signer, bytes32(0));
+        LedgerForwarder.ForwardRequestData memory cancel =
+            _request(SIGNER_KEY, "", uint256(forwarder.hashRequest(first)), deadline);
+        cancel.requestId = bytes16(uint128(3));
+        cancel.to = address(0);
+        cancel.gas = 0;
+        cancel = _signed(SIGNER_KEY, cancel);
+        assertTrue(forwarder.verify(cancel));
+        forwarder.execute(cancel);
+        assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(cancel));
+        vm.prank(VASP_ADMIN);
+        registry.reinstateAccount(signer);
+        assertFalse(forwarder.verify(second));
+        assertFalse(forwarder.verify(cancel));
+        vm.expectPartialRevert(LedgerForwarder.InvalidChainHash.selector);
+        forwarder.execute(second);
     }
 
-    function _digest(ERC2771Forwarder.ForwardRequestData memory request, uint256 nonce) private view returns (bytes32) {
-        bytes32 domainSeparator = keccak256(
-            abi.encode(
-                DOMAIN_TYPE_HASH, keccak256("ledgerA Forwarder"), keccak256("1"), block.chainid, address(forwarder)
+    function _request(uint256 key, bytes memory data, uint256 previous, uint48 deadline)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory)
+    {
+        return _signed(
+            key,
+            LedgerForwarder.ForwardRequestData(
+                vm.addr(key), address(token), 0, 100000, bytes32(previous), bytes16(uint128(1)), deadline, data, ""
             )
         );
-        bytes32 structHash = keccak256(
-            abi.encode(
-                REQUEST_TYPE_HASH,
-                request.from,
-                request.to,
-                request.value,
-                request.gas,
-                nonce,
-                request.deadline,
-                keccak256(request.data)
-            )
-        );
-        return keccak256(abi.encodePacked(hex"1901", domainSeparator, structHash));
+    }
+
+    function _signed(uint256 key, LedgerForwarder.ForwardRequestData memory request)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory)
+    {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, forwarder.hashRequest(request));
+        request.signature = abi.encodePacked(r, s, v);
+        return request;
     }
 }

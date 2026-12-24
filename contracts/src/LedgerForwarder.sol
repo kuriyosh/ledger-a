@@ -1,19 +1,47 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {ERC2771Forwarder} from "@openzeppelin/contracts/metatx/ERC2771Forwarder.sol";
-import {IKycRegistry} from "./interfaces/IKycRegistry.sol";
+import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {IKycRegistry, AccountStatus} from "./interfaces/IKycRegistry.sol";
 
-contract LedgerForwarder is ERC2771Forwarder {
+contract LedgerForwarder is EIP712 {
+    struct ForwardRequestData {
+        address from;
+        address to;
+        uint256 value;
+        uint256 gas;
+        bytes32 prevChainHash;
+        bytes16 requestId;
+        uint48 deadline;
+        bytes data;
+        bytes signature;
+    }
+
+    bytes32 private constant REQUEST_TYPEHASH = keccak256(
+        "ForwardRequest(address from,address to,uint256 value,uint256 gas,bytes32 prevChainHash,bytes16 requestId,uint48 deadline,bytes data)"
+    );
+    bytes32 private constant BATCH_TYPEHASH = keccak256("ForwardBatch(address from,bytes32 requestsHash)");
+
     IKycRegistry public immutable registry;
+    address public immutable gateway;
+    mapping(address signer => bytes32) public chainHashes;
 
     error SignerNotAllowed(address signer);
-
     error UnauthorizedGateway();
-    error UnsupportedBatch();
-    address public immutable gateway;
+    error InvalidSignature();
+    error InvalidChainHash(bytes32 expected, bytes32 provided);
+    error InvalidRequest();
+    error ExpiredRequest(uint48 deadline);
+    error UntrustedTarget(address target);
+    error InsufficientGas();
 
-    constructor(address registry_, address gateway_) ERC2771Forwarder("ledgerA Forwarder") {
+    event ChainHashUpdated(
+        address indexed signer, bytes32 indexed prevChainHash, bytes16 indexed requestId, bytes32 chainHash
+    );
+
+    constructor(address registry_, address gateway_) EIP712("ledgerA Forwarder", "2") {
         registry = IKycRegistry(registry_);
         gateway = gateway_;
     }
@@ -22,41 +50,116 @@ contract LedgerForwarder is ERC2771Forwarder {
         if (msg.sender != gateway) revert UnauthorizedGateway();
     }
 
-    function executeBatch(ForwardRequestData[] calldata, address payable) public payable override {
-        revert UnsupportedBatch();
+    function hashRequest(ForwardRequestData calldata request) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    REQUEST_TYPEHASH,
+                    request.from,
+                    request.to,
+                    request.value,
+                    request.gas,
+                    request.prevChainHash,
+                    request.requestId,
+                    request.deadline,
+                    keccak256(request.data)
+                )
+            )
+        );
     }
 
-    function verify(ForwardRequestData calldata request) public view override returns (bool) {
-        return request.value == 0 && registry.isActive(request.from) && super.verify(request);
+    function _trusted(address target) private view returns (bool) {
+        (bool ok, bytes memory result) =
+            target.staticcall(abi.encodeCall(ERC2771Context.isTrustedForwarder, (address(this))));
+        return ok && result.length >= 32 && abi.decode(result, (uint256)) == 1;
     }
 
-    function execute(ForwardRequestData calldata request) public payable override {
-        _requireGateway();
-        if (msg.value != 0) revert ERC2771ForwarderMismatchedValue(0, msg.value);
-        if (!_execute(request, true)) _revertWithReturnData();
-    }
-
-    function executeAll(ForwardRequestData[] calldata requests) external payable {
-        _requireGateway();
-        if (msg.value != 0) revert ERC2771ForwarderMismatchedValue(0, msg.value);
-        for (uint256 i; i < requests.length; ++i) {
-            if (!_execute(requests[i], true)) _revertWithReturnData();
+    function _eligible(ForwardRequestData calldata request) private view returns (bool) {
+        if (request.to == address(0)) {
+            return request.gas == 0 && request.data.length == 0
+                && registry.getAccount(request.from).status != AccountStatus.NONE;
         }
+        return registry.isActive(request.from);
     }
 
-    function _execute(ForwardRequestData calldata request, bool requireValidRequest) internal override returns (bool) {
-        if (!registry.isActive(request.from)) revert SignerNotAllowed(request.from);
-        if (request.value != 0) revert ERC2771ForwarderMismatchedValue(request.value, 0);
-        return super._execute(request, requireValidRequest);
+    function _signed(ForwardRequestData calldata request, bytes32 digest) private pure returns (bool) {
+        (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, request.signature);
+        return err == ECDSA.RecoverError.NoError && signer == request.from;
     }
 
-    function _revertWithReturnData() private pure {
-        // OZ leaves the target's return data available after its internal gas check and event.
+    function verify(ForwardRequestData calldata request) external view returns (bool) {
+        return request.value == 0 && request.requestId != 0 && request.deadline >= block.timestamp
+            && request.prevChainHash == chainHashes[request.from] && _eligible(request)
+            && (request.to == address(0) || _trusted(request.to)) && _signed(request, hashRequest(request));
+    }
+
+    function _advance(ForwardRequestData calldata request, bytes32 digest) private {
+        if (request.value != 0 || request.requestId == 0) revert InvalidRequest();
+        if (request.deadline < block.timestamp) revert ExpiredRequest(request.deadline);
+        if (!_eligible(request)) revert SignerNotAllowed(request.from);
+        bytes32 expected = chainHashes[request.from];
+        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash);
+        if (!_signed(request, digest)) revert InvalidSignature();
+        chainHashes[request.from] = digest;
+    }
+
+    function _call(ForwardRequestData calldata request) private {
+        if (!_trusted(request.to)) revert UntrustedTarget(request.to);
+        bytes memory input = abi.encodePacked(request.data, request.from);
+        uint256 gasLimit = request.gas;
+        address target = request.to;
+        // A relayer must not be able to silently reduce the signed gas budget under EIP-150.
         assembly ("memory-safe") {
-            let start := mload(0x40)
-            let size := returndatasize()
-            returndatacopy(start, 0, size)
-            revert(start, size)
+            let ok := call(gasLimit, target, 0, add(input, 32), mload(input), 0, 0)
+            if iszero(ok) {
+                let p := mload(0x40)
+                returndatacopy(p, 0, returndatasize())
+                revert(p, returndatasize())
+            }
         }
+        if (gasleft() < gasLimit / 63) revert InsufficientGas();
+    }
+
+    function _emit(ForwardRequestData calldata request) private {
+        emit ChainHashUpdated(request.from, request.prevChainHash, request.requestId, chainHashes[request.from]);
+    }
+
+    function execute(ForwardRequestData calldata request) external {
+        _requireGateway();
+        _advance(request, hashRequest(request));
+        // The zero target is reserved for a signed, asset-free invalidation.
+        if (request.to != address(0)) _call(request);
+        _emit(request);
+    }
+
+    function hashBatch(ForwardRequestData[] calldata requests, address signer) public view returns (bytes32) {
+        bytes32[] memory digests = new bytes32[](requests.length);
+        for (uint256 i; i < requests.length; ++i) digests[i] = hashRequest(requests[i]);
+        return _hashTypedDataV4(keccak256(abi.encode(BATCH_TYPEHASH, signer, keccak256(abi.encodePacked(digests)))));
+    }
+
+    function executeAll(ForwardRequestData[] calldata requests) external {
+        _requireGateway();
+        if (requests.length < 2 || requests.length > 3) revert InvalidRequest();
+        // Bind both approvals and the fill to the same instruction, so none can be submitted separately.
+        for (uint256 i; i < requests.length; ++i) {
+            ForwardRequestData calldata r = requests[i];
+            if (
+                r.value != 0 || r.to == address(0) || r.requestId != requests[0].requestId
+                    || r.deadline != requests[0].deadline
+            ) revert InvalidRequest();
+            uint256 first;
+            while (requests[first].from != r.from) ++first;
+            if (first == i) {
+                _advance(r, hashBatch(requests, r.from));
+                _emit(r);
+            } else if (
+                r.prevChainHash != requests[first].prevChainHash
+                    || keccak256(r.signature) != keccak256(requests[first].signature)
+            ) {
+                revert InvalidRequest();
+            }
+        }
+        for (uint256 i; i < requests.length; ++i) _call(requests[i]);
     }
 }

@@ -5,7 +5,12 @@ import {
   travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
-import { signForwardRequest } from "@ledgera/shared/forward-request";
+import {
+  forwardId,
+  hashForwardRequest,
+  signForwardBatch,
+  signForwardRequest,
+} from "@ledgera/shared/forward-request";
 import type { TravelRuleAttestation } from "@ledgera/shared/travel-rule";
 import {
   type Address,
@@ -30,67 +35,107 @@ const travelRuleEvent = getAbiItem({
 
 const forwardEvent = getAbiItem({
   abi: ledgerForwarderAbi,
-  name: "ExecutedForwardRequest",
+  name: "ChainHashUpdated",
 });
 const recoverySpan = 1_000n;
 
 export function transferChain(
   client: ReturnType<typeof registryChain>["client"],
   deployment: Deployment,
-  signingDeadline?: import("./intents.ts").IntentStore["signingDeadline"],
 ) {
   const contracts = deployment.contracts;
   const tokens = { tJPY: contracts.tJPY, tUSD: contracts.tUSD };
-  function nonce(address: Address, blockHash?: Hex) {
+  function chainHash(address: Address, blockHash?: Hex) {
     return client.readContract({
       address: contracts.ledgerForwarder,
       abi: ledgerForwarderAbi,
-      functionName: "nonces",
+      functionName: "chainHashes",
       args: [address],
       ...(blockHash && { blockHash, requireCanonical: true }),
     });
   }
 
+  const domain = {
+    chainId: deployment.chainId,
+    verifyingContract: contracts.ledgerForwarder,
+  };
+  type Call = { to: Address; gas: bigint; data: Hex };
+  type Snapshot = { number: bigint; hash: Hex; prevChainHash: Hex };
+  async function snapshot(address: Address): Promise<Snapshot> {
+    const block = await client.getBlock({ blockTag: "finalized" });
+    return {
+      number: block.number,
+      hash: block.hash,
+      prevChainHash: await chainHash(address, block.hash),
+    };
+  }
   async function sign(
     signer: LocalAccount,
-    calls: ReadonlyArray<{ to: Address; gas: bigint; data: Hex }>,
-    deadline = Math.floor(Date.now() / 1_000) + 300,
+    id: string,
+    call: Call,
+    deadline = Math.floor(Date.now() / 1000) + 300,
+    base?: Snapshot,
   ) {
-    const finalized = await client.getBlock({ blockTag: "finalized" });
-    const firstNonce = await nonce(signer.address, finalized.hash);
-    if (signingDeadline)
-      deadline = await signingDeadline(signer.address, firstNonce, deadline);
-    const domain = {
-      chainId: deployment.chainId,
-      verifyingContract: contracts.ledgerForwarder,
+    const { number, prevChainHash } = base ?? (await snapshot(signer.address));
+    const message = {
+      from: signer.address,
+      ...call,
+      value: 0n,
+      prevChainHash,
+      requestId: forwardId(id),
+      deadline,
     };
-    const requests: ForwardPayload[] = await Promise.all(
-      calls.map(async ({ to, gas, data }, index) => {
-        const request = {
-          from: signer.address,
-          to,
-          value: 0n,
-          gas,
-          deadline,
-          nonce: firstNonce + BigInt(index),
-          data,
-        };
-        const signature = await signForwardRequest(signer, domain, request);
-        return {
-          from: request.from,
-          to,
-          value: "0",
-          gas: gas.toString(),
-          deadline,
-          data,
-          signature,
-        };
-      }),
+    const signature = await signForwardRequest(signer, domain, message);
+    return {
+      firstBlock: number,
+      chainHash: hashForwardRequest(domain, message),
+      request: { ...message, gas: String(call.gas), value: "0", signature },
+    };
+  }
+  async function signBatch(
+    id: string,
+    calls: Array<Call & { signer: LocalAccount }>,
+    deadline: number,
+  ) {
+    const block = await client.getBlock({ blockTag: "finalized" });
+    const signers = new Map(calls.map((c) => [c.signer.address, c.signer]));
+    const heads = new Map(
+      await Promise.all(
+        [...signers.keys()].map(
+          async (from) => [from, await chainHash(from, block.hash)] as const,
+        ),
+      ),
+    );
+    const messages = calls.map(({ signer, ...call }) => {
+      const prevChainHash = heads.get(signer.address);
+      if (!prevChainHash) throw Error("Missing signer head");
+      return {
+        ...call,
+        from: signer.address,
+        prevChainHash,
+        value: 0n,
+        deadline,
+        requestId: forwardId(id),
+      };
+    });
+    const signatures = new Map(
+      await Promise.all(
+        [...signers.values()].map(
+          async (signer) =>
+            [
+              signer.address,
+              await signForwardBatch(signer, domain, messages),
+            ] as const,
+        ),
+      ),
     );
     return {
-      nonce: firstNonce,
-      firstBlock: finalized.number,
-      requests,
+      firstBlock: block.number,
+      requests: messages.map((m) => {
+        const signature = signatures.get(m.from);
+        if (!signature) throw Error("Missing signature");
+        return { ...m, value: "0", gas: String(m.gas), signature };
+      }),
     };
   }
 
@@ -129,10 +174,12 @@ export function transferChain(
     },
     async plan(
       signer: LocalAccount,
+      id: string,
       token: Address,
       to: Address,
       amount: bigint,
       travel?: { attestation: TravelRuleAttestation; signature: Hex },
+      base?: Snapshot,
     ) {
       const data = travel
         ? encodeFunctionData({
@@ -150,30 +197,36 @@ export function transferChain(
       const deadline = travel
         ? Math.min(localDeadline, Number(travel.attestation.expiry))
         : localDeadline;
-      const {
-        requests: [request],
-        ...metadata
-      } = await sign(signer, [{ to: token, data, gas }], deadline);
-      if (!request) throw new Error("Forward request could not be prepared");
-      return { ...metadata, request };
+      return sign(signer, id, { to: token, data, gas }, deadline, base);
     },
     sign,
-    nonce,
-    async finalizedRequest(
-      request: ForwardPayload,
-      nonce: bigint,
-      firstBlock: bigint,
-    ) {
-      const finalized = await client.getBlock({ blockTag: "finalized" });
-      const current = await client.readContract({
-        address: contracts.ledgerForwarder,
-        abi: ledgerForwarderAbi,
-        functionName: "nonces",
-        args: [request.from],
-        blockHash: finalized.hash,
+    signBatch,
+    chainHash,
+    snapshot,
+    async spendable(address: Address, token: Address, blockHash: Hex) {
+      const options = {
+        address: token,
+        abi: ledgerTokenAbi,
+        args: [address],
+        blockHash,
         requireCanonical: true,
-      });
-      if (current <= nonce)
+      } as const;
+      const [eligible, balance, frozen] = await Promise.all([
+        client.readContract({
+          ...options,
+          address: contracts.kycRegistry,
+          abi: kycRegistryAbi,
+          functionName: "isHolder",
+        }),
+        client.readContract({ ...options, functionName: "balanceOf" }),
+        client.readContract({ ...options, functionName: "getFrozenTokens" }),
+      ]);
+      return { balance, frozen, eligible };
+    },
+    async finalizedRequest(request: ForwardPayload, firstBlock: bigint) {
+      const finalized = await client.getBlock({ blockTag: "finalized" });
+      const current = await chainHash(request.from, finalized.hash);
+      if (current === request.prevChainHash)
         return finalized.timestamp > BigInt(request.deadline)
           ? { status: "expired" as const }
           : undefined;
@@ -186,12 +239,14 @@ export function transferChain(
         const logs = await client.getLogs({
           address: contracts.ledgerForwarder,
           event: forwardEvent,
-          args: { signer: request.from },
+          args: { signer: request.from, prevChainHash: request.prevChainHash },
           fromBlock,
           toBlock: end < finalized.number ? end : finalized.number,
           strict: true,
         });
-        const consumed = logs.find((log) => log.args.nonce === nonce);
+        const consumed = logs.find(
+          (log) => log.args.prevChainHash === request.prevChainHash,
+        );
         if (!consumed) continue;
         if (
           (await client.getBlock({ blockNumber: consumed.blockNumber }))
@@ -210,7 +265,6 @@ export function transferChain(
       request: ForwardPayload,
       beneficiary: Address,
       amount: bigint,
-      nonce: bigint,
     ) {
       try {
         const [transaction, receipt] = await Promise.all([
@@ -229,7 +283,7 @@ export function transferChain(
           matchesForwardCall(transaction.input, request);
         const executions = parseEventLogs({
           abi: [forwardEvent],
-          eventName: "ExecutedForwardRequest",
+          eventName: "ChainHashUpdated",
           logs: receipt.logs.filter(
             (log) =>
               log.address.toLowerCase() ===
@@ -240,7 +294,14 @@ export function transferChain(
         const index = executions.findIndex(
           ({ args }) =>
             args.signer.toLowerCase() === request.from.toLowerCase() &&
-            args.nonce === nonce,
+            args.prevChainHash === request.prevChainHash &&
+            args.requestId === request.requestId &&
+            args.chainHash ===
+              hashForwardRequest(domain, {
+                ...request,
+                value: BigInt(request.value),
+                gas: BigInt(request.gas),
+              }),
         );
         const proof = executions[index];
         const prior = index > 0 ? executions[index - 1]?.logIndex : undefined;
@@ -252,7 +313,7 @@ export function transferChain(
           ),
           strict: true,
         });
-        const logIndex = proof?.args.success
+        const logIndex = proof
           ? transfers.find(
               (log) =>
                 log.logIndex < proof.logIndex &&

@@ -19,7 +19,10 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { kycRegistryAbi } from "../../packages/abis/src/index.ts";
-import { signForwardRequest } from "../../packages/shared/src/forward-request.ts";
+import {
+  forwardId,
+  signForwardRequest,
+} from "../../packages/shared/src/forward-request.ts";
 import {
   calldata,
   digest,
@@ -67,12 +70,14 @@ await withCluster(async (cluster) => {
     const { ledgerForwarder, kycRegistry } = deployment.contracts;
     const treasury = getAddress(env.VASP_A_TREASURY_ADDRESS ?? "");
     const call = intentRpc(url);
+    const id = requestId();
     const message = {
       from: admin.address,
       to: kycRegistry,
       value: 0n,
       gas: 200000n,
-      nonce: 0n,
+      prevChainHash: zeroHash,
+      requestId: forwardId(id),
       deadline: Math.floor(Date.now() / 1000) + 120,
       data: encodeFunctionData({
         abi: kycRegistryAbi,
@@ -87,6 +92,8 @@ await withCluster(async (cluster) => {
     );
     const payload = {
       from: message.from,
+      prevChainHash: message.prevChainHash,
+      requestId: message.requestId,
       to: message.to,
       deadline: message.deadline,
       gas: String(message.gas),
@@ -95,18 +102,15 @@ await withCluster(async (cluster) => {
       signature,
     };
     const input = calldata(payload);
-    const firstNonce = "0";
     const intent = {
       vaspId: 1,
-      vaspSeq: 2,
-      requestId: requestId(),
-      prevHash: zeroHash as Hex,
+      requestId: id,
       sender: admin.address,
       deadline: message.deadline,
-      payloadHash: payloadHash(firstNonce, input),
+      payloadHash: payloadHash(input),
     };
     async function register(row: typeof intent) {
-      const intentHash = digest(deployment, "VaspIntent", row);
+      const intentHash = digest(deployment, "RelayRequest", row);
       const proof = {
         intent: row,
         intentHash,
@@ -120,19 +124,15 @@ await withCluster(async (cluster) => {
       await call("ledgera_ackIntent", proof);
       return intentHash;
     }
-    await assert.rejects(register(intent));
     const first = await register({
       ...intent,
       requestId: requestId(),
-      vaspSeq: 1,
       payloadHash: zeroHash,
     });
-    intent.prevHash = first;
     const intentHash = await register(intent);
     const { gas } = await validateCalls(deployment, {
       intent,
       input,
-      firstNonce,
     });
     const rawTx = await gateway.signTransaction({
       to: ledgerForwarder,
@@ -151,25 +151,19 @@ await withCluster(async (cluster) => {
     const forwarded = { txHash: keccak256(rawTx) };
     const submit = {
       intentHash,
-      firstNonce,
       rawTx,
       signature: await sign(
         gateway,
         digest(deployment, "GatewaySubmission", { intentHash, ...forwarded }),
       ),
     };
-    await assert.rejects(call("ledgera_submitIntent", submit), /OUT_OF_ORDER/);
-    const cancel = { intentHash: first, errorCode: "VASP_CANCELLED" };
-    await call("ledgera_cancelIntent", {
-      ...cancel,
-      signature: await sign(order, digest(deployment, "CancelIntent", cancel)),
-    });
     await assert.rejects(
       call("ledgera_submitIntent", { ...submit, firstNonce: "1" }),
-      /PAYLOAD_MISMATCH/,
+      /INVALID_INTENT/,
     );
     const accepted = await call<IntentState>("ledgera_submitIntent", submit);
     assert.equal(accepted.result?.kind, "accepted");
+    assert.equal(instance.node.book?.states.get(first)?.result, undefined);
     assert.deepEqual(await call("ledgera_submitIntent", submit), accepted);
     const rpc = createPublicClient({ transport: http(url), cacheTime: 0 });
     assert.equal(
@@ -195,10 +189,10 @@ await withCluster(async (cluster) => {
     assert.equal(
       instance.node.book?.records.filter((r) => r.event.kind === "denied")
         .length,
-      2,
+      0,
     );
     console.log(
-      "Gateway ordering, cancellation, payload validation and admin forwarding passed",
+      "Independent relay requests, payload validation and admin forwarding passed",
     );
     const source = auditSource(deployment, url);
     const policy = await source.policy();
@@ -307,10 +301,26 @@ await withCluster(async (cluster) => {
       }),
     });
     const [first, second] = await node.admit([await tx(0), await tx(1)]);
+    const balance = async () =>
+      (
+        await node.pendingRead<{ balance: Hex }>({
+          kind: "account",
+          address: signer.address,
+        })
+      ).balance;
+    assert.equal(await balance(), "0x2");
+    assert.equal(await balance(), "0x2");
+    assert.equal((await node.account(signer.address)).balance, "0x0");
+    assert.equal(node.entries.length, 2);
     assert.deepEqual((await node.seal(1)).transactions, [first.txHash]);
     assert.equal(node.pending(), 1);
+    node.close();
+    node = await open();
+    assert.equal(await balance(), "0x2");
+    assert.equal((await node.account(signer.address)).balance, "0x1");
     assert.deepEqual((await node.seal(2)).transactions, [second.txHash]);
     const [invalid] = await node.admit([await tx(2, "0x01")]);
+    assert.equal(await balance(), "0x2");
     const rejected = await node.seal(3);
     assert.deepEqual(rejected.excluded, [
       { hash: invalid.txHash, reason: "INVALID_TX" },

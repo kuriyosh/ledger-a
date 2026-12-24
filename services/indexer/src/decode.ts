@@ -185,9 +185,7 @@ export function decoder(contracts: Deployment["contracts"]) {
       : undefined;
     if (
       call?.contract === "ledgerForwarder" &&
-      (call.function === "execute" ||
-        call.function === "executeAll" ||
-        call.function === "executeBatch")
+      (call.function === "execute" || call.function === "executeAll")
     ) {
       const requests = (
         call.function === "execute" ? [call.args.request] : call.args.requests

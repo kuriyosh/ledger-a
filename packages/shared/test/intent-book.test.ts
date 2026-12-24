@@ -33,31 +33,23 @@ function fixture() {
     const position = head.position + 1;
     const row = {
       position,
-      prevHash: head.recordHash,
       event,
-      recordHash: recordHash(position, head.recordHash, event),
+      recordHash: recordHash(position, event),
     };
     return {
       ...row,
       signature: await sign(sequencer, digest(network, "IntentRecord", row)),
     };
   }
-  async function ack(
-    vaspId: number,
-    vaspSeq: number,
-    prevHash: Hex = zeroHash,
-    id = requestId(),
-  ) {
+  async function ack(vaspId: number, id = requestId()) {
     const intent = {
       vaspId,
-      vaspSeq,
       requestId: id,
-      prevHash,
       sender: order[vaspId].address,
       deadline: 1800000000,
       payloadHash: keccak256(stringToHex(id)),
     };
-    const intentHash = digest(network, "VaspIntent", intent);
+    const intentHash = digest(network, "RelayRequest", intent);
     const proof = {
       intent,
       intentHash,
@@ -92,20 +84,17 @@ function fixture() {
   return { book, sequencer, network, record, ack, reject, replay };
 }
 
-test("independent cursors: B can advance while A waits, a signed rejection advances only the unresolved head", async () => {
+test("one VASP can resolve independent requests in any order", async () => {
   const f = fixture();
-  const a = await f.ack(1, 1),
-    b = await f.ack(2, 1);
+  const a = await f.ack(1),
+    b = await f.ack(2);
   await f.replay(a);
   await f.replay(b);
-  const next = await f.ack(1, 2, a.proof.intentHash);
+  const next = await f.ack(1);
   await f.replay(next);
-  await expect(
-    f.replay(await f.reject(next.proof.intentHash)),
-  ).rejects.toThrow();
+  await f.replay(await f.reject(next.proof.intentHash));
   await f.replay(await f.reject(b.proof.intentHash));
-  expect(f.book.cursor(2).nextVaspSeq).toBe(2);
-  expect(f.book.cursor(1)).toEqual({ nextVaspSeq: 1, expectedVaspSeq: 3 });
+  expect(f.book.get(a.proof.intent)?.result).toBeUndefined();
   const rejection = await f.reject(a.proof.intentHash);
   await expect(
     f.replay({
@@ -115,20 +104,18 @@ test("independent cursors: B can advance while A waits, a signed rejection advan
   ).rejects.toThrow();
   await f.replay(rejection);
   await expect(f.replay(rejection)).rejects.toThrow();
-  expect(f.book.cursor(1).nextVaspSeq).toBe(2);
-  expect(f.book.records).toHaveLength(5);
+  expect(f.book.records).toHaveLength(6);
 });
 
 test("rejects forks, request reuse, unsigned records and cross-network replay without advancing the head", async () => {
   const f = fixture();
-  const a = await f.ack(1, 1);
+  const a = await f.ack(1);
   const first = await f.record(a);
   await f.replay(a);
-  await expect(f.replay(await f.ack(1, 2))).rejects.toThrow();
   await expect(
-    f.replay(await f.ack(1, 2, a.proof.intentHash, a.proof.intent.requestId)),
+    f.replay(await f.ack(1, a.proof.intent.requestId)),
   ).rejects.toThrow();
-  const second = await f.record(await f.ack(1, 2, a.proof.intentHash));
+  const second = await f.record(await f.ack(1));
   await expect(
     f.book.replay(
       { ...second, signature: first.signature },

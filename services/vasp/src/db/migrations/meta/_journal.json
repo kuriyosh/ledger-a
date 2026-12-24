@@ -64,6 +64,13 @@
       "when": 1797679969000,
       "tag": "0008_manual_swaps",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797679969001,
+      "tag": "0009_transfer_chain",
+      "breakpoints": true
     }
   ]
 }

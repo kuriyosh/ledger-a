@@ -1,4 +1,11 @@
-import { type Address, type Hex, hashTypedData, type LocalAccount } from "viem";
+import {
+  type Address,
+  concatHex,
+  type Hex,
+  hashTypedData,
+  keccak256,
+  type LocalAccount,
+} from "viem";
 
 export const forwardRequestTypes = {
   ForwardRequest: [
@@ -6,7 +13,8 @@ export const forwardRequestTypes = {
     { name: "to", type: "address" },
     { name: "value", type: "uint256" },
     { name: "gas", type: "uint256" },
-    { name: "nonce", type: "uint256" },
+    { name: "prevChainHash", type: "bytes32" },
+    { name: "requestId", type: "bytes16" },
     { name: "deadline", type: "uint48" },
     { name: "data", type: "bytes" },
   ],
@@ -17,16 +25,25 @@ export type ForwardRequest = {
   to: Address;
   value: bigint;
   gas: bigint;
-  nonce: bigint;
+  prevChainHash: Hex;
+  requestId: Hex;
   deadline: number;
   data: Hex;
 };
 
 type ForwarderDomain = { chainId: number; verifyingContract: Address };
 
-function forwardRequestData(domain: ForwarderDomain, message: ForwardRequest) {
+export function forwardId(uuid: string): Hex {
+  return `0x${uuid.replaceAll("-", "")}`;
+}
+
+function domain(options: ForwarderDomain) {
+  return { ...options, name: "ledgerA Forwarder", version: "2" };
+}
+
+function forwardRequestData(options: ForwarderDomain, message: ForwardRequest) {
   return {
-    domain: { ...domain, name: "ledgerA Forwarder", version: "1" },
+    domain: domain(options),
     types: forwardRequestTypes,
     primaryType: "ForwardRequest",
     message,
@@ -34,16 +51,53 @@ function forwardRequestData(domain: ForwarderDomain, message: ForwardRequest) {
 }
 
 export function hashForwardRequest(
-  domain: ForwarderDomain,
+  options: ForwarderDomain,
   message: ForwardRequest,
 ) {
-  return hashTypedData(forwardRequestData(domain, message));
+  return hashTypedData(forwardRequestData(options, message));
 }
 
 export function signForwardRequest(
   signer: LocalAccount,
-  domain: ForwarderDomain,
+  options: ForwarderDomain,
   message: ForwardRequest,
 ) {
-  return signer.signTypedData(forwardRequestData(domain, message));
+  return signer.signTypedData(forwardRequestData(options, message));
+}
+
+function batchData(
+  options: ForwarderDomain,
+  calls: readonly ForwardRequest[],
+  from: Address,
+) {
+  const requestsHash = keccak256(
+    concatHex(calls.map((call) => hashForwardRequest(options, call))),
+  );
+  return {
+    domain: domain(options),
+    types: {
+      ForwardBatch: [
+        { name: "from", type: "address" },
+        { name: "requestsHash", type: "bytes32" },
+      ],
+    },
+    primaryType: "ForwardBatch",
+    message: { from, requestsHash },
+  } as const;
+}
+
+export function hashForwardBatch(
+  options: ForwarderDomain,
+  calls: readonly ForwardRequest[],
+  from: Address,
+) {
+  return hashTypedData(batchData(options, calls, from));
+}
+
+export function signForwardBatch(
+  signer: LocalAccount,
+  options: ForwarderDomain,
+  calls: readonly ForwardRequest[],
+) {
+  return signer.signTypedData(batchData(options, calls, signer.address));
 }

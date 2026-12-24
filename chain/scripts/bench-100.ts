@@ -19,7 +19,10 @@ import {
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "../../packages/abis/src/index.ts";
-import { signForwardRequest } from "../../packages/shared/src/forward-request.ts";
+import {
+  hashForwardRequest,
+  signForwardRequest,
+} from "../../packages/shared/src/forward-request.ts";
 import { signTravelRuleAttestation } from "../../packages/shared/src/travel-rule.ts";
 
 export const tps = 100;
@@ -64,6 +67,7 @@ export async function prepare(
 ) {
   const chainId = foundry.id;
   const deadline = Math.floor(Date.now() / 1000) + 600;
+  const hashes = new Map<Address, Hex>();
   const transactions = [];
   for (let i = 0; i < count; i++) {
     if (i % 25 === 0) await sleep(0);
@@ -91,7 +95,8 @@ export async function prepare(
       gas: 300_000n,
       value: 0n,
       deadline,
-      nonce: BigInt(nonce),
+      prevChainHash: hashes.get(sender.address) ?? toHex(0, { size: 32 }),
+      requestId: toHex(i + 1, { size: 16 }),
       data: encodeFunctionData({
         abi: ledgerTokenAbi,
         functionName: "transferWithTravelRule",
@@ -102,6 +107,10 @@ export async function prepare(
       sender,
       { chainId, verifyingContract: forwarder },
       request,
+    );
+    hashes.set(
+      sender.address,
+      hashForwardRequest({ chainId, verifyingContract: forwarder }, request),
     );
     const raw = await relayer.signTransaction({
       chainId,

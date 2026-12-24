@@ -48,6 +48,7 @@ export const wallets = pgTable("wallets", {
     .references(() => customers.id),
   address: bytes("address").notNull().unique(),
   encryptedPrivateKey: bytes("encrypted_private_key").notNull(),
+  suspended: boolean("suspended").notNull().default(false),
   registeredTxHash: bytes("registered_tx_hash"),
   registeredBlockNumber: bigint("registered_block_number", { mode: "bigint" }),
   registeredBlockHash: bytes("registered_block_hash"),
@@ -77,11 +78,6 @@ export const registryRequests = pgTable("registry_requests", {
   payload: jsonb("payload")
     .$type<import("@ledgera/shared/intent").ForwardPayload>()
     .notNull(),
-  nonce: numeric("nonce", {
-    precision: 78,
-    scale: 0,
-    mode: "bigint",
-  }).notNull(),
   createdAt: instant("created_at").notNull().defaultNow(),
 });
 
@@ -124,20 +120,10 @@ export const transfers = pgTable(
     logIndex: integer("log_index"),
     receiptSeq: bigint("gateway_seq", { mode: "bigint" }),
     revision: integer("revision").notNull().default(0),
-    forwardRequest: jsonb("forward_request").$type<{
-      from: `0x${string}`;
-      to: `0x${string}`;
-      value: string;
-      gas: string;
-      data: `0x${string}`;
-      deadline: number;
-      signature: `0x${string}`;
-    }>(),
-    forwardNonce: numeric("forward_nonce", {
-      precision: 78,
-      scale: 0,
-      mode: "bigint",
-    }),
+    forwardRequest:
+      jsonb("forward_request").$type<
+        import("@ledgera/shared/intent").ForwardPayload
+      >(),
     forwardFirstBlock: bigint("forward_first_block", { mode: "bigint" }),
     submittedTxHash: bytes("gateway_tx_hash"),
     firstReceiptSeq: bigint("first_gateway_seq", { mode: "bigint" }),
@@ -204,11 +190,6 @@ export const swaps = pgTable(
     quoteHash: bytes("quote_hash").notNull().unique(),
     quote: jsonb("quote").$type<QuoteWire>().notNull(),
     makerSignature: bytes("maker_signature"),
-    makerNonce: numeric("maker_nonce", {
-      precision: 78,
-      scale: 0,
-      mode: "bigint",
-    }),
     requestId: text("request_id").unique(),
     rate: text("rate"),
     status: text("status", {
@@ -229,23 +210,10 @@ export const swaps = pgTable(
     blockHash: bytes("block_hash"),
     receiptSeq: bigint("gateway_seq", { mode: "bigint" }),
     firstReceiptSeq: bigint("first_gateway_seq", { mode: "bigint" }),
-    forwardNonce: numeric("forward_nonce", {
-      precision: 78,
-      scale: 0,
-      mode: "bigint",
-    }),
     forwardFirstBlock: bigint("forward_first_block", { mode: "bigint" }),
     forwardRequests:
       jsonb("forward_requests").$type<
-        Array<{
-          from: `0x${string}`;
-          to: `0x${string}`;
-          value: string;
-          gas: string;
-          data: `0x${string}`;
-          deadline: number;
-          signature: `0x${string}`;
-        }>
+        import("@ledgera/shared/intent").ForwardPayload[]
       >(),
     simulationError: text("simulation_error"),
     errorCode: text("error_code"),

@@ -50,7 +50,7 @@ compose --profile apps exec -T auditor node --input-type=module -e '
       await new Promise(resolve=>setTimeout(resolve,500));
     }
   }
-  for(const path of ["/head","?fromSeq=1&throughSeq=1"]) {
+  for(const path of ["","?after=0193f836-a000-7000-8000-000000000001"]) {
     const reply=await fetch(`http://vasp-a:8621/vasp/v1/audit/intents${path}`);
     if(reply.status!==401)throw Error("Audit route must require a dedicated credential");
   }'

@@ -22,12 +22,7 @@ export function swapService(
   ) {
     const requests = row.forwardRequests;
     const fill = requests?.at(-1);
-    if (
-      !requests ||
-      !fill ||
-      row.forwardNonce === null ||
-      row.forwardFirstBlock === null
-    )
+    if (!requests || !fill || row.forwardFirstBlock === null)
       throw new Error("Swap has no retained forward requests");
     const lookup = (hash: Hex) => chain.receipt(hash, row.quote, requests);
 
@@ -67,11 +62,7 @@ export function swapService(
       return "observed";
     }
 
-    const state = await chain.finalizedRequest(
-      fill,
-      row.forwardNonce + 1n,
-      row.forwardFirstBlock,
-    );
+    const state = await chain.finalizedRequest(fill, row.forwardFirstBlock);
     if (state?.status === "expired") {
       const absent = row.simulationError ?? "FORWARD_REQUEST_EXPIRED";
       await store.update(row, {
@@ -89,8 +80,8 @@ export function swapService(
         await confirm(actual);
       return "observed";
     }
-    const used = await chain.nonce(fill.from);
-    return used > row.forwardNonce ? "observed" : "open";
+    const used = await chain.chainHash(fill.from);
+    return used !== fill.prevChainHash ? "observed" : "open";
   }
 
   async function process(
@@ -124,11 +115,9 @@ export function swapService(
         return;
       }
       const signer = await wallets.signer(row.customerId);
-      const plan = await chain.plan(signer, row.quote);
+      const plan = await chain.plan(signer, row.quote, row.requestId);
       const retained = await store.update(row, {
         forwardRequests: plan.requests,
-        forwardNonce: plan.nonce,
-        makerNonce: plan.makerNonce,
         makerSignature: transferBytes(plan.signature),
         forwardFirstBlock: plan.firstBlock,
         firstReceiptSeq: (await sequencer.head()) + 1n,
@@ -143,13 +132,7 @@ export function swapService(
       ? undefined
       : await sequencer.find(requests, first);
     if (!result && !fresh && (await settle(row, tracked)) !== "open") return;
-    if (row.forwardNonce === null) throw Error("Missing nonce");
-    result ??= await sequencer.forward(
-      requests,
-      row.id,
-      row.forwardNonce,
-      row.makerNonce ?? undefined,
-    );
+    result ??= await sequencer.forward(requests, row.id);
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });

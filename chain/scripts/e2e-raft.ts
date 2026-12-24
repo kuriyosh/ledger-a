@@ -3,7 +3,15 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { type Address, createPublicClient, type Hex, http } from "viem";
+import {
+  type Address,
+  createPublicClient,
+  decodeFunctionData,
+  encodeFunctionData,
+  type Hex,
+  http,
+} from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import {
   api,
   depositTjpy,
@@ -12,6 +20,15 @@ import {
   waitFor,
 } from "../../e2e/support.ts";
 import { verifySwaps } from "../../e2e/swaps.ts";
+import {
+  ledgerForwarderAbi,
+  ledgerTokenAbi,
+} from "../../packages/abis/src/index.ts";
+import { readDeployment } from "../../packages/config/src/deployment.ts";
+import {
+  forwardId,
+  hashForwardRequest,
+} from "../../packages/shared/src/forward-request.ts";
 import { requestId } from "../../packages/shared/src/intent.ts";
 
 for (const url of [process.env.LEDGERA_WEB_URL, process.env.RAFT_RPC_URL]) {
@@ -257,6 +274,132 @@ const stream = await fetch(
 );
 assert.equal(stream.status, 200);
 assert.match(await stream.text(), /"status":"confirmed"/);
+type Movement = {
+  id: string;
+  status: string;
+  txHash: Hex;
+  requestId: string;
+  errorCode?: string;
+};
+async function sendUsd(amount: string) {
+  const body = {
+    requestId: requestId(),
+    token: "tUSD",
+    toAddress: recipient.address,
+    amount,
+  };
+  return api<Movement>(bankA, "/v1/me/transfers", {
+    token: a.token,
+    body,
+    status: 202,
+  });
+}
+const one = await sendUsd("10000");
+const two = await sendUsd("20000");
+async function confirmed(row: Movement) {
+  const movement = await waitFor(async () => {
+    const current = await api<Movement>(bankA, `/v1/me/transfers/${row.id}`, {
+      token: a.token,
+    });
+    assert.notEqual(current.status, "failed", current.errorCode);
+    if (current.status === "confirmed") return current;
+  }, "Consecutive transfer not confirmed");
+  const transaction = await client.getTransaction({ hash: movement.txHash });
+  const call = decodeFunctionData({
+    abi: ledgerForwarderAbi,
+    data: transaction.input,
+  });
+  assert(call.functionName === "execute" && transaction.to);
+  const message = call.args[0];
+  assert.equal(message.requestId, forwardId(row.requestId));
+  assert.equal(message.from, a.address);
+  return {
+    previous: message.prevChainHash,
+    next: hashForwardRequest(
+      { chainId: 202611, verifyingContract: transaction.to },
+      message,
+    ),
+  };
+}
+const [previous, first, second] = await Promise.all([
+  confirmed({ ...tx, id, requestId: transferId }),
+  confirmed(one),
+  confirmed(two),
+]);
+assert.equal(first.previous, previous.next);
+assert.equal(second.previous, first.next);
+assert.equal(
+  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .tUSD,
+  "970000",
+);
+console.log(
+  "Consecutive cross-currency transfers and signed request IDs passed",
+);
+const { contracts } = await readDeployment(join(dir, "deployments.json"));
+const issuer = privateKeyToAccount(roles.ISSUER_PRIVATE_KEY as Hex);
+async function freezeRecipient(freeze: boolean) {
+  const raw = await issuer.signTransaction({
+    chainId: 202611,
+    type: "eip1559",
+    to: contracts.tUSD,
+    gas: 120000n,
+    nonce: await client.getTransactionCount({
+      address: issuer.address,
+      blockTag: "pending",
+    }),
+    maxFeePerGas: 1n,
+    maxPriorityFeePerGas: 1n,
+    data: encodeFunctionData({
+      abi: ledgerTokenAbi,
+      functionName: "setAddressFrozen",
+      args: [recipient.address, freeze],
+    }),
+  });
+  const hash = await client.sendRawTransaction({ serializedTransaction: raw });
+  assert.equal(
+    (
+      await client.waitForTransactionReceipt({
+        hash,
+        pollingInterval: 100,
+        timeout: 10000,
+      })
+    ).status,
+    "success",
+  );
+}
+await freezeRecipient(true);
+const frozen = await api<Movement>(bankA, "/v1/me/transfers", {
+  token: a.token,
+  status: 422,
+  body: { token: "tUSD", toAddress: recipient.address, amount: "5" },
+});
+assert.equal(frozen.errorCode, "ACCOUNT_FROZEN");
+const cancellationHash = await waitFor(async () => {
+  const current = await client.readContract({
+    address: contracts.ledgerForwarder,
+    abi: ledgerForwarderAbi,
+    functionName: "chainHashes",
+    args: [a.address],
+  });
+  if (current !== second.next) return current;
+}, "Missing signed cancellation after Gateway rejection");
+assert.equal(
+  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .tUSD,
+  "970000",
+);
+await freezeRecipient(false);
+const resumed = await confirmed(await sendUsd("7"));
+assert.equal(resumed.previous, cancellationHash);
+assert.equal(
+  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .tUSD,
+  "969993",
+);
+console.log(
+  "Gateway rejection, asset-free signed cancellation and resumption passed",
+);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
   `/v1/receipts/${tx.txHash}`,
@@ -282,16 +425,17 @@ await waitFor(async () => {
 await api("auditor", "/v1/fifo/run", { method: "POST" });
 await waitFor(async () => {
   const summary = await api<{
-    vasps?: { vaspId: number; vaspSeq: number; status: string }[];
+    vasps?: { vaspId: number; requestCount: number; status: string }[];
   }>("auditor", "/v1/intents/summary");
   if (
     summary.vasps?.length === 2 &&
     summary.vasps.every(
-      (v) => v.status === "verified" && v.vaspSeq >= (v.vaspId === 1 ? 6 : 2),
+      (v) =>
+        v.status === "verified" && v.requestCount >= (v.vaspId === 1 ? 6 : 2),
     )
   )
     return true;
-}, "Auditor did not verify both intent chains");
+}, "Auditor did not verify both VASPs’ requests");
 const trace = await api<{ transfers: { txHash: Hex }[] }>(
   "auditor",
   `/v1/trace/${b.address}`,

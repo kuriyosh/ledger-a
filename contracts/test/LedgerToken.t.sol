@@ -2,7 +2,6 @@
 pragma solidity 0.8.28;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {ERC2771Forwarder} from "@openzeppelin/contracts/metatx/ERC2771Forwarder.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
@@ -16,11 +15,6 @@ import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegis
 import {ITravelRuleCompliance, TravelRuleAttestation} from "../src/interfaces/ITravelRuleCompliance.sol";
 
 contract LedgerTokenTest is Test {
-    bytes32 private constant REQUEST_TYPEHASH = keccak256(
-        "ForwardRequest(address from,address to,uint256 value,uint256 gas,uint256 nonce,uint48 deadline,bytes data)"
-    );
-    bytes32 private constant DOMAIN_TYPEHASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     uint256 private constant ALICE_KEY = 1;
     uint256 private constant VASP_B_SIGNER_KEY = 2;
     address private constant VASP_A_ADMIN = address(0xA1);
@@ -251,8 +245,8 @@ contract LedgerTokenTest is Test {
     }
 
     function testForwarderHonorsSignerAndRefusesBlockedApprovalsAndTransfers() public {
-        ERC2771Forwarder.ForwardRequestData memory transfer = _signRequest(abi.encodeCall(IERC20.transfer, (CAROL, 10)));
-        ERC2771Forwarder.ForwardRequestData memory approval = _signRequest(abi.encodeCall(IERC20.approve, (CAROL, 20)));
+        LedgerForwarder.ForwardRequestData memory transfer = _signRequest(abi.encodeCall(IERC20.transfer, (CAROL, 10)));
+        LedgerForwarder.ForwardRequestData memory approval = _signRequest(abi.encodeCall(IERC20.approve, (CAROL, 20)));
         registry.blockAccount(alice, bytes32(0));
 
         bytes memory notAllowed = abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, alice);
@@ -264,7 +258,7 @@ contract LedgerTokenTest is Test {
         assertEq(token.balanceOf(alice), 1_000);
         assertEq(token.balanceOf(CAROL), 0);
         assertEq(token.allowance(alice, CAROL), 0);
-        assertEq(forwarder.nonces(alice), 0);
+        assertEq(forwarder.chainHashes(alice), bytes32(0));
 
         registry.unblockAccount(alice);
         forwarder.execute(transfer);
@@ -294,28 +288,21 @@ contract LedgerTokenTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
-    function _signRequest(bytes memory data) private view returns (ERC2771Forwarder.ForwardRequestData memory request) {
+    function _signRequest(bytes memory data) private view returns (LedgerForwarder.ForwardRequestData memory request) {
         uint48 deadline = 2_000;
         uint256 gasLimit = 200_000;
-        bytes32 domain = keccak256(
-            abi.encode(
-                DOMAIN_TYPEHASH, keccak256("ledgerA Forwarder"), keccak256("1"), block.chainid, address(forwarder)
-            )
-        );
-        bytes32 structHash = keccak256(
-            abi.encode(
-                REQUEST_TYPEHASH, alice, address(token), 0, gasLimit, forwarder.nonces(alice), deadline, keccak256(data)
-            )
-        );
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ALICE_KEY, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
-        request = ERC2771Forwarder.ForwardRequestData({
+        request = LedgerForwarder.ForwardRequestData({
             from: alice,
             to: address(token),
             value: 0,
             gas: gasLimit,
             deadline: deadline,
             data: data,
-            signature: abi.encodePacked(r, s, v)
+            requestId: bytes16(uint128(1)),
+            prevChainHash: forwarder.chainHashes(alice),
+            signature: ""
         });
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(ALICE_KEY, forwarder.hashRequest(request));
+        request.signature = abi.encodePacked(r, s, v);
     }
 }

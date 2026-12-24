@@ -5,8 +5,9 @@ import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { QuoteWire } from "../quote-model.ts";
+import { ensureAvailable, walletLock } from "./pending.ts";
 import { customers, swapSettings, swaps } from "./schema.ts";
-import { findWalletOperation, transferBytes, walletLock } from "./transfers.ts";
+import { findWalletOperation, transferBytes } from "./transfers.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 export type Swap = typeof swaps.$inferSelect;
@@ -20,8 +21,6 @@ type Change = Partial<
     | "blockHash"
     | "receiptSeq"
     | "firstReceiptSeq"
-    | "forwardNonce"
-    | "makerNonce"
     | "makerSignature"
     | "forwardFirstBlock"
     | "forwardRequests"
@@ -158,6 +157,7 @@ export class SwapStore {
     return this.db.transaction(async (tx) => {
       if (decision.status === "submitted") {
         await tx.execute(walletLock(row.customerId));
+        await ensureAvailable(tx, row.customerId);
         if (await findWalletOperation(tx, row.customerId))
           throw new ServiceError(
             "OPERATION_IN_PROGRESS",
@@ -185,7 +185,7 @@ export class SwapStore {
     });
   }
   async pending() {
-    // All customers share the same treasury forwarder nonce. Wait for finality before signing the next swap.
+    // All customers share the same treasury signing key. Wait for finality before signing the next swap.
     return this.db
       .select()
       .from(swaps)

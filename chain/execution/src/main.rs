@@ -24,7 +24,7 @@ use std::{
 };
 use storage::Archive;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Plan {
     timestamp: u64,
@@ -37,6 +37,11 @@ struct Plan {
 #[serde(tag = "method", rename_all = "camelCase")]
 enum Command {
     Propose(Plan),
+    Pending {
+        plans: Vec<Plan>,
+        #[serde(flatten)]
+        query: Query,
+    },
     Block {
         number: u64,
     },
@@ -360,6 +365,7 @@ fn main() -> Result<()> {
         genesis.clone()
     };
     let mut proposal = None;
+    let mut pending: Option<(Vec<Plan>, State)> = None;
     for line in io::stdin().lock().lines() {
         let Ok(command) = serde_json::from_str::<Command>(&line?) else {
             println!("{}", json!({"error":"invalid execution request"}));
@@ -368,6 +374,23 @@ fn main() -> Result<()> {
         let reply = match command {
             Command::Block { number } => {
                 archive.as_ref().context("missing archive")?.block(number)?
+            }
+            Command::Pending { plans, query } => {
+                let simulate = || -> Result<Value> {
+                    if let Some((cached, state)) = &mut pending
+                        && *cached == plans
+                    {
+                        return state.query(&config, query);
+                    }
+                    let mut state = finalized.clone();
+                    for plan in &plans {
+                        state.execute(&config, plan)?;
+                    }
+                    let result = state.query(&config, query)?;
+                    pending = Some((plans, state));
+                    Ok(result)
+                };
+                simulate().unwrap_or_else(|err| json!({"error":err.to_string()}))
             }
             Command::Propose(plan) => {
                 ensure!(proposal.is_none(), "previous proposal is still pending");
@@ -383,6 +406,7 @@ fn main() -> Result<()> {
                     db.save(&state, &plan, &result)?;
                 }
                 finalized = state;
+                pending = None;
                 json!(hash)
             }
             Command::Info => {

@@ -10,7 +10,7 @@ ledgerA は、金融事業者が共通の台帳でステーブルコインを発
 | --- | --- |
 | だれが台帳を運営し、どんな業務を検証するか | [概要と業務要件](docs/overview.md) |
 | 連続送金、両替、異通貨送金の順序と確定をどう設計するか | [アーキテクチャ・RPC・性能試験](docs/architecture.md) |
-| 現行の開発環境でガス代を負担し、VASP ごとの送信順を検証するには | [Gateway の構成](docs/gateway.md)・[送信意図のハッシュチェーン](docs/vasp-intent.md) |
+| 誰がガス代を負担し、署名した依頼と実行結果をどう照合するか | [Gateway の構成](docs/gateway.md)・[署名付き依頼の検証](docs/vasp-intent.md) |
 | 画面操作やバックグラウンド処理からどの関数が動くか | [コードをたどる](docs/code-deep-dive.md) |
 | 発行から着金、監査までを自分で試すには | [デモ手順](docs/demo.md) |
 
@@ -30,7 +30,7 @@ mise run setup
 
 ### 初回起動
 
-共通 Gateway 口座と各 VASP の順序署名鍵を含む新しい Genesis と空の DB が必要です。別の開発ネットワークの鍵、ボリューム、DB は流用せず、新規環境でのみ次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
+共通 Gateway 口座と各 VASP の代理送信依頼の署名鍵を含む新しい Genesis と空の DB が必要です。別の開発ネットワークの鍵、ボリューム、DB は流用せず、新規環境でのみ次の順に実行します。L1 の RPC や ETH は不要です。デモを使う場合は `.env` に `DEMO_MODE=true` を設定します。既存の `.env` があれば該当項目だけ変更してください。
 
 ![鍵と初期状態の生成、3台の起動、コントラクトの配備、アプリの起動](docs/figures/raft-startup.drawio.svg)
 

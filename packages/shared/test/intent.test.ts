@@ -32,17 +32,15 @@ test("UUIDv7, ABI payload and EIP-712 intent match the published vectors", () =>
   const intent = {
     vaspId: 1,
     requestId: "0193f836-a000-7000-8000-000000000001",
-    vaspSeq: 1,
-    prevHash: zeroHash,
     sender: vector.message.from,
-    payloadHash: payloadHash("0", input),
+    payloadHash: payloadHash(input),
     deadline: vector.message.deadline,
   };
   expect(intent.payloadHash).toBe(
-    "0x03435eec67d16baebe65546eee825fd6384366f8761e420f2c252ef79ef9410f",
+    "0x343bea8b5b4d6d857acdd7911d04cd14ea69c6b68f70ad663e0232ca3e2549a2",
   );
-  expect(digest(network, "VaspIntent", intent)).toBe(
-    "0x2860aa0b269853561c47abd482b8555f3a36d706f71ddc6230615db7af864105",
+  expect(digest(network, "RelayRequest", intent)).toBe(
+    "0xb61afba401bdcc754f8e98f04471bd325f6b4b97c9b7bad63b18658df747897a",
   );
   expect(
     intentSchema.safeParse({ ...intent, requestId: requestId() }).success,
