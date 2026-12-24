@@ -2,15 +2,15 @@
 
 ledgerA は、金融事業者が共通の台帳でステーブルコインを発行・送金するための開発環境です。許可型の EVM チェーン上で、顧客の本人確認、事業者間の送金承認、受付順の監査を試せます。送金は ledgerA の Raft クラスタで確定します。Ethereum へのデータ公開は任意で、確定を待たせません。
 
-![ledgerA の全体構成。各サービスが署名した取引を Sequencer が受付順に実行し、Raft で確定する。Ethereum への公開は確定後に行う](docs/figures/raft-overview.drawio.svg)
+![ledgerA の設計。共通 Gateway がガス代を負担し、Sequencer が受付順に実行する。Raft で確定した後に Ethereum へ任意で公開できる](docs/figures/raft-overview.drawio.svg)
 
 ## ドキュメント
 
 | 読みたいこと | ガイド |
 | --- | --- |
 | だれが台帳を運営し、どんな業務を検証するか | [概要と業務要件](docs/overview.md) |
-| どこで順序が決まり、何をもって確定するか | [アーキテクチャ・RPC・性能試験](docs/architecture.md) |
-| VASP のガス代をインフラが負担し、各社の送信順を検証するには | [Gateway の構成](docs/gateway.md)・[送信意図のハッシュチェーン](docs/vasp-intent.md) |
+| 連続送金、両替、異通貨送金の順序と確定をどう設計するか | [アーキテクチャ・RPC・性能試験](docs/architecture.md) |
+| 現行の開発環境でガス代を負担し、VASP ごとの送信順を検証するには | [Gateway の構成](docs/gateway.md)・[送信意図のハッシュチェーン](docs/vasp-intent.md) |
 | 画面操作やバックグラウンド処理からどの関数が動くか | [コードをたどる](docs/code-deep-dive.md) |
 | 発行から着金、監査までを自分で試すには | [デモ手順](docs/demo.md) |
 
