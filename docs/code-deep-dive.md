@@ -107,7 +107,7 @@ POST /v1/customers              services/vasp/src/http.ts
 ## 2. KYC の承認とチェーンへの登録
 
 - **きっかけ**　VASP 管理者が管理画面で顧客の KYC を承認する。画面は VASP の `POST /v1/admin/customers/:id/kyc/approve` を呼ぶ。 [`apps/web/src/management.tsx:132`](../apps/web/src/management.tsx#L132)
-- **エントリポイント**　[`services/vasp/src/http.ts:182`](../services/vasp/src/http.ts#L182) にあるハンドラ。同じハンドラが登録（`register`）、停止（`suspend`）、再開（`reinstate`）を扱い、KYC の承認は `register` にあたる。
+- **エントリポイント**　[`services/vasp/src/http.ts:211`](../services/vasp/src/http.ts#L211) にあるハンドラ。同じハンドラが登録（`register`）、停止（`suspend`）、再開（`reinstate`）を扱い、KYC の承認は `register` にあたる。
 
 ```text
 POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
@@ -122,13 +122,13 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
       └─ VaspStore.settleRegistry             services/vasp/src/db/store.ts
 ```
 
-1. ハンドラは顧客 ID と操作名 `register` を、[`services/vasp/src/customers.ts:89`](../services/vasp/src/customers.ts#L89) の `mutate` に渡す。`mutate` は登録簿への操作を 1 件ずつ順番に実行する。
-2. `mutate` は [`services/vasp/src/db/store.ts:245`](../services/vasp/src/db/store.ts#L245) の `prepareRegistry` を呼ぶ。この関数はチェーンに送る取引を用意して DB に残す。同じ顧客に同じ操作の登録要求が残っていれば、新しく作らずにそれを返す。却下済みの顧客や、別の登録要求が処理中の場合はエラーにする。
+1. ハンドラは顧客 ID と操作名 `register` を、[`services/vasp/src/customers.ts:64`](../services/vasp/src/customers.ts#L64) の `mutate` に渡す。登録と再開はその場で処理する。停止は [queueSuspension](../services/vasp/src/db/store.ts) で `requests` に保存し、[ワーカー](../services/vasp/src/customers.ts) が先行取引を照合した後に署名する。`kind = suspend` で `outcome` が未記録の間は、[ensureAvailable](../services/vasp/src/db/pending.ts) が対象口座の送金・両替を止める。
+2. `mutate` は [`services/vasp/src/db/store.ts:262`](../services/vasp/src/db/store.ts#L262) の `prepareRegistry` を呼ぶ。この関数はチェーンに送る取引を用意して DB に残す。同じ顧客に同じ操作の登録要求が残っていれば、新しく作らずにそれを返す。却下済みの顧客や、別の登録要求が処理中の場合はエラーにする。
 3. 顧客にウォレットがなければ、`prepareRegistry` は [`services/vasp/src/wallet-vault.ts:17`](../services/vasp/src/wallet-vault.ts#L17) の `create` で顧客の鍵を生成し、アドレスと暗号化した秘密鍵を保存する。
 4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:53`](../services/vasp/src/chain.ts#L53) の `build` を呼ぶ。`build` は `KycRegistry.registerAccount(顧客アドレス, 種別, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId`、直前の取引連鎖ハッシュを含む署名済み依頼 を登録要求として保存する。
 5. `mutate` は登録要求を [`services/vasp/src/customers.ts:24`](../services/vasp/src/customers.ts#L24) の `processRequest` に渡す。`processRequest` は [代理送信依頼ログ](../services/vasp/src/intents.ts)に追記し、Gateway を経由して送る。Sequencer 側の処理はフロー 7 に続く。
 6. 取引がチェーンで実行されると、[`contracts/src/KycRegistry.sol:138`](../contracts/src/KycRegistry.sol#L138) の `registerAccount` が動く。送信者が有効な VASP の管理者であることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
-7. `processRequest` は [intents.finality](../services/vasp/src/intents.ts) でチェーンの実行結果を待ち、[`services/vasp/src/db/store.ts:324`](../services/vasp/src/db/store.ts#L324) の `settleRegistry` に渡す。成功していれば顧客を `approved` に更新し、登録取引のハッシュとブロック位置を保存する。
+7. `processRequest` は [intents.finality](../services/vasp/src/intents.ts) でチェーンの実行結果を待ち、[`services/vasp/src/db/store.ts:366`](../services/vasp/src/db/store.ts#L366) の `settleRegistry` に渡す。成功していれば顧客を `approved` に更新し、登録取引のハッシュとブロック位置を保存する。
 8. 結果を待ちきれなかった場合、ハンドラは `REGISTRY_PENDING` を返すが、登録要求は DB に残る。ワーカーである [`services/vasp/src/customers.ts:79`](../services/vasp/src/customers.ts#L79) の `poll` が定期的に残っている登録要求から `processRequest` をやり直す。
 
 **テスト**　応答待ちの状態から再開しても、同じアドレスと取引ハッシュで承認されることを確かめる。 [`services/vasp/test/kyc.integration.test.ts:23`](../services/vasp/test/kyc.integration.test.ts#L23)

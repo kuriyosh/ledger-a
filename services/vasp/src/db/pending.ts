@@ -16,13 +16,19 @@ type Tx = Pick<Database, "execute">;
 // Each VASP has its own schema. Lock the head before any wallet lock when assigning a predecessor.
 export const orderLock = sql`select singleton from vasp_chain for update`;
 
-export async function canSign(tx: Tx, consecutive = false) {
+export const pendingSuspensions = sql`select id,resource from requests where kind='suspend' and outcome is null`;
+
+export async function canSign(
+  tx: Tx,
+  operation: "transfer" | "suspend" | "exclusive" = "exclusive",
+) {
   const { rows } = await tx.execute(sql`
     select 1 from vasp_chain where exclusive_request is not null
     union all select 1 from registry_requests
+    union all select 1 from (${pendingSuspensions}) s where ${operation !== "suspend"}
     union all select 1 from swaps where status='submitted' and forward_requests is not null
     union all select 1 from pending_transactions p join transfers t on t.id=p.transfer_id
-    where not ${consecutive} or t.status <> 'submitted' limit 1`);
+    where ${operation !== "transfer"} or t.status <> 'submitted' limit 1`);
   return !rows.length;
 }
 
@@ -71,7 +77,8 @@ export async function audit(tx: Tx, id: string, stage: string, data: object) {
 
 export async function ensureAvailable(tx: Tx, customerId: string) {
   const { rows } = await tx.execute(
-    sql`select 1 from registry_requests where customer_id=${customerId} and action='suspend' union all select 1 from wallets where customer_id=${customerId} and suspended`,
+    sql`select 1 from (${pendingSuspensions}) s where resource=${customerId}
+        union all select 1 from wallets where customer_id=${customerId} and suspended`,
   );
   if (rows.length)
     throw new ServiceError(

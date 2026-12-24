@@ -301,7 +301,7 @@ export class TransferStore {
         await this.write(tx, row, { status: "failed", errorCode: error.code });
         return;
       }
-      if (!(await canSign(tx, true))) return;
+      if (!(await canSign(tx, "transfer"))) return;
       const base = await chain.snapshot(signer.address);
       const state = await reservation(tx, row, base.prevChainHash);
       if (!state) return;

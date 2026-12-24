@@ -81,7 +81,7 @@ async function customer(bank: string) {
     );
     if (user.kycStatus === "approved" && user.address) return user.address;
   }, "Customer KYC not confirmed");
-  return { token, address };
+  return { token, address, id: row.id };
 }
 const [a, b] = await Promise.all([customer(bankA), customer(bankB)]);
 const recipient = await customer(bankA);
@@ -442,6 +442,45 @@ assert.equal(
 );
 console.log(
   "ManagedCurrency signed debits share a VASP head across customers and currencies",
+);
+const stopPath = `/v1/admin/customers/${recipient.id}/suspend`;
+const stopId = requestId();
+const queued = await api<{ suspensionPending: boolean }>(bankA, stopPath, {
+  body: { requestId: stopId },
+  status: 202,
+});
+assert(queued.suspensionPending);
+const denied = await api<{ error: { code: string } }>(
+  bankA,
+  "/v1/me/transfers",
+  {
+    token: recipient.token,
+    body: { toAddress: a.address, amount: "1", token: "tUSD" },
+    status: 409,
+  },
+);
+assert.equal(denied.error.code, "ACCOUNT_SUSPENDED");
+await waitFor(async () => {
+  const state = await api<{ suspensionPending: boolean; suspended: boolean }>(
+    bankA,
+    "/v1/me",
+    { token: recipient.token },
+  );
+  if (state.suspended && !state.suspensionPending) return true;
+}, "Suspension did not settle");
+const stopped = await api<{ txHash: Hex }>(bankA, stopPath, {
+  body: { requestId: stopId },
+  status: 200,
+});
+assert(stopped.txHash);
+const reinstated = await api<{ suspended: boolean }>(
+  bankA,
+  `/v1/admin/customers/${recipient.id}/reinstate`,
+  { method: "POST", status: 200 },
+);
+assert.equal(reinstated.suspended, false);
+console.log(
+  "Durable suspension, debit hold, idempotent retry and reinstatement passed",
 );
 await verifyExchangeTransfer(a, b);
 const rawMint = await issuer.signTransaction({

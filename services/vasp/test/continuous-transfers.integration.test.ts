@@ -83,7 +83,7 @@ test.skipIf(!url)(
     const controller = new AbortController();
     try {
       expect((await submit(id)).status).toBe("unavailable");
-      expect(await canSign(db, true)).toBe(false);
+      expect(await canSign(db, "transfer")).toBe(false);
       await expect(submit(requestId())).rejects.toMatchObject({
         code: "OPERATION_IN_PROGRESS",
       });
@@ -99,14 +99,14 @@ test.skipIf(!url)(
       );
       offline.mockImplementation(async () => Response.json({ result: null }));
       expect((await submit(id)).status).toBe("unavailable");
-      expect(await canSign(db, true)).toBe(false);
+      expect(await canSign(db, "transfer")).toBe(false);
       offline.mockImplementation(async () =>
         Response.json({ result: { status: "0x1" } }),
       );
       const worker = open().poll(controller.signal);
       try {
         await vi.waitFor(async () =>
-          expect(await canSign(db, true)).toBe(true),
+          expect(await canSign(db, "transfer")).toBe(true),
         );
       } finally {
         controller.abort();
