@@ -65,16 +65,14 @@ export function treasuryRoutes(
         });
     const result = previous ? await intents.resolve(previous) : await submit();
     async function submit() {
-      const plan = await chain.reader.sign(signer, [
-        {
-          to: register
-            ? network.contracts.kycRegistry
-            : network.contracts[input.token ?? "tJPY"],
-          gas: 400000n,
-          data,
-        },
-      ]);
-      return intents.forward(plan.requests[0], id, plan.nonce);
+      const plan = await chain.reader.sign(signer, id, {
+        to: register
+          ? network.contracts.kycRegistry
+          : network.contracts[input.token ?? "tJPY"],
+        gas: 400000n,
+        data,
+      });
+      return intents.forward(plan.request, id);
     }
     if (result.status === "rejected")
       throw new ServiceError(result.code, "Treasury operation rejected", 422);

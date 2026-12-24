@@ -4,7 +4,6 @@ pragma solidity 0.8.28;
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {ERC2771Forwarder} from "@openzeppelin/contracts/metatx/ERC2771Forwarder.sol";
 import {Test} from "forge-std/Test.sol";
 
 import {AtomicSwap} from "../src/AtomicSwap.sol";
@@ -24,11 +23,6 @@ contract SwapVectorToken is ERC20 {
 }
 
 contract AtomicSwapTest is Test {
-    bytes32 private constant REQUEST_TYPEHASH = keccak256(
-        "ForwardRequest(address from,address to,uint256 value,uint256 gas,uint256 nonce,uint48 deadline,bytes data)"
-    );
-    bytes32 private constant DOMAIN_TYPEHASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     uint256 private constant MAKER_KEY = 4;
     uint256 private constant TAKER_KEY = 3;
     address private constant VASP_A_ADMIN = address(0xA1);
@@ -158,14 +152,14 @@ contract AtomicSwapTest is Test {
         dollars.approve(address(swap), 0);
         Quote memory quote = _quote();
         quote.makerAmount = 21;
-        ERC2771Forwarder.ForwardRequestData[] memory requests = _batch(quote, _sign(quote));
+        LedgerForwarder.ForwardRequestData[] memory requests = _batch(quote, _sign(quote));
         vm.expectRevert(abi.encodeWithSelector(LedgerToken.InsufficientUnfrozenBalance.selector, maker, 20, 21));
         forwarder.executeAll(requests);
         _assertUnfilled();
         assertEq(yen.allowance(taker, address(swap)), 0);
         assertEq(dollars.allowance(maker, address(swap)), 0);
-        assertEq(forwarder.nonces(taker), 0);
-        assertEq(forwarder.nonces(maker), 0);
+        assertEq(forwarder.chainHashes(taker), bytes32(0));
+        assertEq(forwarder.chainHashes(maker), bytes32(0));
         assertFalse(swap.isNonceUsed(maker, quote.nonce));
     }
 
@@ -173,24 +167,25 @@ contract AtomicSwapTest is Test {
         vm.prank(maker);
         dollars.approve(address(swap), 0);
         Quote memory quote = _quote();
-        forwarder.executeAll(_batch(quote, _sign(quote)));
+        LedgerForwarder.ForwardRequestData[] memory requests = _batch(quote, _sign(quote));
+        forwarder.executeAll(requests);
         _assertFilled();
         assertEq(yen.allowance(taker, address(swap)), 0);
-        assertEq(forwarder.nonces(taker), 2);
-        assertEq(forwarder.nonces(maker), 1);
+        assertEq(forwarder.chainHashes(taker), forwarder.hashBatch(requests, taker));
+        assertEq(forwarder.chainHashes(maker), forwarder.hashBatch(requests, maker));
         assertEq(dollars.allowance(maker, address(swap)), 0);
     }
 
     function testBlockedTakerCannotApproveOrSwap() public {
         Quote memory quote = _quote();
         bytes memory signature = _sign(quote);
-        ERC2771Forwarder.ForwardRequestData[] memory requests = _batch(quote, signature);
+        LedgerForwarder.ForwardRequestData[] memory requests = _batch(quote, signature);
         registry.blockAccount(taker, bytes32(0));
 
         vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, taker));
         forwarder.executeAll(requests);
         assertEq(yen.allowance(taker, address(swap)), 0);
-        assertEq(forwarder.nonces(taker), 0);
+        assertEq(forwarder.chainHashes(taker), bytes32(0));
         assertFalse(swap.isNonceUsed(maker, quote.nonce));
 
         _approve(quote.takerAmount);
@@ -265,42 +260,28 @@ contract AtomicSwapTest is Test {
     function _batch(Quote memory quote, bytes memory signature)
         private
         view
-        returns (ERC2771Forwarder.ForwardRequestData[] memory requests)
+        returns (LedgerForwarder.ForwardRequestData[] memory requests)
     {
-        requests = new ERC2771Forwarder.ForwardRequestData[](3);
-        requests[0] =
-            _request(TAKER_KEY, address(yen), abi.encodeCall(IERC20.approve, (address(swap), quote.takerAmount)), 0);
-        requests[1] = _request(
-            MAKER_KEY, address(dollars), abi.encodeCall(IERC20.approve, (address(swap), quote.makerAmount)), 0
-        );
-        requests[2] = _request(TAKER_KEY, address(swap), abi.encodeCall(IAtomicSwap.fill, (quote, signature)), 1);
+        requests = new LedgerForwarder.ForwardRequestData[](3);
+        requests[0] = _request(taker, address(yen), abi.encodeCall(IERC20.approve, (address(swap), quote.takerAmount)));
+        requests[1] =
+            _request(maker, address(dollars), abi.encodeCall(IERC20.approve, (address(swap), quote.makerAmount)));
+        requests[2] = _request(taker, address(swap), abi.encodeCall(IAtomicSwap.fill, (quote, signature)));
+        for (uint256 i; i < 3; ++i) {
+            (uint8 v, bytes32 r, bytes32 s) =
+                vm.sign(i == 1 ? MAKER_KEY : TAKER_KEY, forwarder.hashBatch(requests, requests[i].from));
+            requests[i].signature = abi.encodePacked(r, s, v);
+        }
     }
 
-    function _request(uint256 key, address target, bytes memory data, uint256 nonce)
+    function _request(address from, address to, bytes memory data)
         private
         view
-        returns (ERC2771Forwarder.ForwardRequestData memory request)
+        returns (LedgerForwarder.ForwardRequestData memory)
     {
-        uint48 deadline = 2_000;
-        uint256 gasLimit = 600_000;
-        bytes32 domain = keccak256(
-            abi.encode(
-                DOMAIN_TYPEHASH, keccak256("ledgerA Forwarder"), keccak256("1"), block.chainid, address(forwarder)
-            )
+        return LedgerForwarder.ForwardRequestData(
+            from, to, 0, 600000, forwarder.chainHashes(from), bytes16(uint128(1)), 2000, data, ""
         );
-        address signer = vm.addr(key);
-        bytes32 structHash =
-            keccak256(abi.encode(REQUEST_TYPEHASH, signer, target, 0, gasLimit, nonce, deadline, keccak256(data)));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
-        request = ERC2771Forwarder.ForwardRequestData({
-            from: signer,
-            to: target,
-            value: 0,
-            gas: gasLimit,
-            deadline: deadline,
-            data: data,
-            signature: abi.encodePacked(r, s, v)
-        });
     }
 
     function _assertFilled() private view {

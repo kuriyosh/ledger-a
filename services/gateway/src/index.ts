@@ -11,7 +11,6 @@ import { readDeployment } from "@ledgera/config";
 import { databaseUrl, openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import {
-  cancellation,
   digest,
   type IntentState,
   intentRpc,
@@ -105,26 +104,21 @@ function reason(data?: Hex) {
           return "TRAVEL_RULE_REQUIRED";
         case "QuoteExpired":
           return "QUOTE_EXPIRED";
-        case "ERC2771ForwarderInvalidSigner":
-          return "INVALID_NONCE";
+        case "InvalidChainHash":
+          return "INVALID_CHAIN_HASH";
       }
     } catch {}
   return "EXECUTION_REVERTED";
 }
 type Signed = {
   intentHash: Hex;
-  firstNonce: string;
-  makerNonce?: string;
   rawTx: Hex;
   signature: Hex;
 };
-type Lookup = {
-  state: IntentState | null;
-  expectedVaspSeq: number;
-  nextVaspSeq: number;
-};
-async function lookup(intentHash: Hex, vaspId?: number) {
-  return rpc<Lookup>("ledgera_getIntent", { intentHash, vaspId });
+async function lookup(intentHash: Hex) {
+  return rpc<{ state: IntentState | null }>("ledgera_getIntent", {
+    intentHash,
+  });
 }
 async function finish(state: IntentState) {
   const hash = state.ack.intentHash;
@@ -197,21 +191,12 @@ async function reserve(body: RelayBody, gas: number) {
   });
 }
 async function processRelay(body: RelayBody) {
-  const { intentHash, intent, signature, input, firstNonce } = body;
-  const {
-    state: old,
-    expectedVaspSeq,
-    nextVaspSeq,
-  } = await lookup(intentHash, intent.vaspId);
-  if (!old && intent.vaspSeq !== expectedVaspSeq)
-    throw new ServiceError("SEQUENCE_GAP", "Unexpected sequence", 409, {
-      expectedVaspSeq,
-    });
+  const { intentHash, intent, signature, input } = body;
+  const { state: old } = await lookup(intentHash);
   let gas: number;
   try {
     await verifyIntent(network, body);
     const policy = await validateCalls(network, body);
-    assert(policy.role !== "swap" || body.makerNonce !== undefined);
     gas = policy.gas;
   } catch {
     throw new ServiceError("INVALID_INTENT", "Invalid relay", 400);
@@ -228,7 +213,6 @@ async function processRelay(body: RelayBody) {
       ),
     }));
   if (state.result) return finish(state);
-  if (intent.vaspSeq !== nextVaspSeq) return { state };
   const block = await client.getBlock({ blockTag: "finalized" });
   if (block.timestamp > BigInt(intent.deadline))
     return finish(
@@ -245,36 +229,42 @@ async function processRelay(body: RelayBody) {
     throw new ServiceError("INVALID_SENDER", "Wrong VASP", 403);
   if (!(await reserve(body, gas))) return { state };
   const to = network.relay.forwarder;
-  try {
-    await rpc(
-      "eth_call",
-      { from: payer, to, gas: toHex(gas), value: "0x0", data: input },
-      { blockHash: block.hash },
-    );
-  } catch (error) {
-    if (!(error instanceof RpcFailure && error.code === 3)) throw error;
-    const proof = {
-      intentHash,
-      blockHash: block.hash,
-      gasLimit: gas,
-      errorCode: reason(error.data),
-    };
-    return finish(
-      await rpc<IntentState>("ledgera_rejectIntent", {
-        ...proof,
-        signature: await sign(
-          account,
-          digest(network, "GatewayRejection", proof),
-        ),
-      }),
-    );
-  }
   let response: Awaited<ReturnType<typeof finish>> = { state };
   await withPayer(async () => {
     await recover();
     const current = await lookup(intentHash);
     if (current.state?.result) {
       response = await finish(current.state);
+      return;
+    }
+    const anchor = await client.getBlock({ blockTag: "finalized" });
+    try {
+      await rpc(
+        "eth_call",
+        { from: payer, to, gas: toHex(gas), value: "0x0", data: input },
+        "pending",
+      );
+    } catch (error) {
+      if (!(error instanceof RpcFailure && error.code === 3)) throw error;
+      if (
+        (await client.getBlock({ blockTag: "finalized" })).hash !== anchor.hash
+      )
+        return;
+      const proof = {
+        intentHash,
+        blockHash: anchor.hash,
+        gasLimit: gas,
+        errorCode: reason(error.data),
+      };
+      response = await finish(
+        await rpc<IntentState>("ledgera_rejectIntent", {
+          ...proof,
+          signature: await sign(
+            account,
+            digest(network, "GatewayRejection", proof),
+          ),
+        }),
+      );
       return;
     }
     const nonce = await client.getTransactionCount({
@@ -293,8 +283,6 @@ async function processRelay(body: RelayBody) {
     });
     const signed = {
       intentHash,
-      firstNonce,
-      makerNonce: body.makerNonce,
       rawTx,
       signature: await sign(
         account,
@@ -333,15 +321,6 @@ app.post("/v1/relays", async (c) => {
   return c.json(
     response,
     !result ? 202 : result.kind === "accepted" ? 200 : 422,
-  );
-});
-app.post("/v1/relays/cancel", async (c) => {
-  const proof = cancellation.parse(await c.req.json());
-  const { state } = await lookup(proof.intentHash);
-  if (!state) throw new ServiceError("UNKNOWN_INTENT", "Not found", 404);
-  authenticate(c.req.header("Authorization"), state.ack.intent.vaspId);
-  return c.json(
-    await finish(await rpc<IntentState>("ledgera_cancelIntent", proof)),
   );
 });
 const stop = new AbortController();

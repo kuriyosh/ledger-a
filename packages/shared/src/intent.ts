@@ -13,6 +13,7 @@ import {
   maxUint256,
   recoverAddress,
   stringToHex,
+  zeroAddress,
   zeroHash,
 } from "viem";
 import { z } from "zod";
@@ -22,7 +23,11 @@ import {
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "../../abis/src/index.ts";
-import { hashForwardRequest } from "./forward-request.ts";
+import {
+  forwardId,
+  hashForwardBatch,
+  hashForwardRequest,
+} from "./forward-request.ts";
 import { hashQuote } from "./quote.ts";
 
 export type RelayConfig = {
@@ -55,10 +60,6 @@ const bytes = (n: number) =>
 const hash = bytes(32),
   signature = bytes(65),
   seq = z.int().positive();
-const nonce = z
-  .string()
-  .regex(/^(0|[1-9][0-9]{0,77})$/)
-  .refine((n) => BigInt(n) < 1n << 256n);
 const data = z
   .string()
   .max(250000)
@@ -67,8 +68,6 @@ const data = z
 export const intentSchema = z.strictObject({
   vaspId: seq.max(0xffffffff),
   requestId: z.uuidv7().lowercase(),
-  vaspSeq: seq,
-  prevHash: hash,
   sender: z
     .string()
     .regex(/^0x[0-9a-fA-F]{40}$/)
@@ -83,8 +82,6 @@ export const signedIntent = z.strictObject({
   signature,
 });
 export const relayBody = signedIntent.extend({
-  firstNonce: nonce,
-  makerNonce: nonce.optional(),
   input: data,
 });
 export type RelayBody = z.infer<typeof relayBody>;
@@ -99,22 +96,15 @@ export const rejection = z.strictObject({
     "EXECUTION_REVERTED",
     "ACCOUNT_NOT_ELIGIBLE",
     "QUOTE_EXPIRED",
-    "INVALID_NONCE",
+    "INVALID_CHAIN_HASH",
     "REVERTED",
     "ACCOUNT_FROZEN",
     "TRAVEL_RULE_REQUIRED",
   ]),
   signature,
 });
-export const cancellation = z.strictObject({
-  intentHash: hash,
-  errorCode: z.enum(["USER_CANCELLED", "VASP_CANCELLED"]),
-  signature,
-});
 export const submission = z.strictObject({
   intentHash: hash,
-  firstNonce: nonce,
-  makerNonce: nonce.optional(),
   rawTx: data,
   signature,
 });
@@ -124,7 +114,6 @@ export type SubmissionProof = Omit<z.infer<typeof submission>, "rawTx"> & {
 export type Event =
   | { kind: "ack"; proof: z.infer<typeof ack> }
   | { kind: "rejected"; proof: z.infer<typeof rejection> }
-  | { kind: "cancelled"; proof: z.infer<typeof cancellation> }
   | {
       kind: "expired";
       proof: { intentHash: Hex; blockHash: Hex; height: number };
@@ -133,12 +122,10 @@ export type Event =
       kind: "denied";
       proof: SubmissionProof;
       errorCode: string;
-      expectedVaspSeq: number;
     }
   | { kind: "accepted"; proof: SubmissionProof; seq: number };
 export type AuditEntry = {
   position: number;
-  prevHash: Hex;
   event: Event;
   recordHash: Hex;
   signature: Hex;
@@ -155,34 +142,14 @@ export type IntentState = {
   denied?: Extract<Event, { kind: "denied" }>;
 };
 export const emptyHead = { position: 0, recordHash: zeroHash };
-export function payloadHash(
-  firstNonce: string,
-  input: Hex,
-  makerNonce?: string,
-) {
-  if (makerNonce !== undefined)
-    return keccak256(
-      encodeAbiParameters(
-        [{ type: "uint256" }, { type: "uint256" }, { type: "bytes" }],
-        [BigInt(firstNonce), BigInt(makerNonce), input],
-      ),
-    );
-  return keccak256(
-    encodeAbiParameters(
-      [{ type: "uint256" }, { type: "bytes" }],
-      [BigInt(firstNonce), input],
-    ),
-  );
-}
+export const payloadHash = (input: Hex) => keccak256(input);
 const fields = {
-  VaspIntent:
-    "uint32 vaspId,bytes16 requestId,uint64 vaspSeq,bytes32 prevHash,address sender,bytes32 payloadHash,uint48 deadline",
-  VaspIntentHead: "uint32 vaspId,uint64 vaspSeq,bytes32 intentHash",
+  RelayRequest:
+    "uint32 vaspId,bytes16 requestId,address sender,bytes32 payloadHash,uint48 deadline",
   GatewayAck: "bytes32 intentHash",
   GatewaySubmission: "bytes32 intentHash,bytes32 txHash",
   GatewayRejection:
     "bytes32 intentHash,bytes32 blockHash,uint256 gasLimit,bytes32 reasonHash",
-  CancelIntent: "bytes32 intentHash,bytes32 reasonHash",
   IntentRecord: "uint64 position,bytes32 recordHash",
   IntentCheckpoint: "uint64 position,bytes32 recordHash,bytes32 blockHash",
 };
@@ -192,13 +159,13 @@ export function digest(
   message: Record<string, unknown>,
 ) {
   const values = { ...message };
-  if (type === "VaspIntent")
+  if (type === "RelayRequest")
     values.requestId = `0x${String(message.requestId).replaceAll("-", "")}`;
-  if (type === "GatewayRejection" || type === "CancelIntent")
+  if (type === "GatewayRejection")
     values.reasonHash = keccak256(stringToHex(String(message.errorCode)));
   return hashTypedData({
     domain: {
-      name: "ledgerA VASP Intent",
+      name: "ledgerA Relay",
       version: "1",
       chainId,
       verifyingContract: relay.forwarder,
@@ -229,10 +196,10 @@ export async function verifyIntent(
   network: Network,
   { intent, intentHash, signature }: z.infer<typeof signedIntent>,
 ) {
-  assert.equal(digest(network, "VaspIntent", intent), intentHash);
+  assert.equal(digest(network, "RelayRequest", intent), intentHash);
   await verify(network.relay.signers[intent.vaspId], intentHash, signature);
 }
-export function recordHash(position: number, prevHash: Hex, event: Event) {
+export function recordHash(position: number, event: Event) {
   const keys = new Set<string>();
   JSON.stringify(event, (key, v) => {
     keys.add(key);
@@ -240,14 +207,16 @@ export function recordHash(position: number, prevHash: Hex, event: Event) {
   });
   return keccak256(
     encodeAbiParameters(
-      [{ type: "uint64" }, { type: "bytes32" }, { type: "string" }],
-      [BigInt(position), prevHash, JSON.stringify(event, [...keys].sort())],
+      [{ type: "uint64" }, { type: "string" }],
+      [BigInt(position), JSON.stringify(event, [...keys].sort())],
     ),
   );
 }
 export type ForwardPayload = {
   from: Address;
   to: Address;
+  prevChainHash: Hex;
+  requestId: Hex;
   gas: string;
   value: string;
   deadline: number;
@@ -286,46 +255,39 @@ function canonical(
 }
 export async function validateCalls(
   network: Network,
-  {
-    intent,
-    input,
-    firstNonce,
-    makerNonce,
-  }: Pick<RelayBody, "intent" | "input" | "firstNonce" | "makerNonce">,
+  { intent, input }: Pick<RelayBody, "intent" | "input">,
 ) {
   const { relay, chainId } = network;
-  assert.equal(payloadHash(firstNonce, input, makerNonce), intent.payloadHash);
+  assert.equal(payloadHash(input), intent.payloadHash);
   const decoded = decodeFunctionData({ abi: ledgerForwarderAbi, data: input });
   assert(
     decoded.functionName === "execute" || decoded.functionName === "executeAll",
   );
   const calls =
     decoded.functionName === "execute" ? [decoded.args[0]] : decoded.args[0];
-  const mixed = makerNonce !== undefined;
-  if (mixed) assert.equal(decoded.functionName, "executeAll");
-  assert.equal(
-    calls.length,
-    decoded.functionName === "execute" ? 1 : mixed ? 3 : 2,
-  );
+  assert.equal(calls.length, decoded.functionName === "execute" ? 1 : 3);
+  const domain = { chainId, verifyingContract: relay.forwarder };
+  const prevChainHash = calls[0].prevChainHash;
   let total = 0n;
   for (const [index, call] of calls.entries()) {
-    const maker = mixed && index === 1;
-    const nonce = maker
-      ? BigInt(makerNonce)
-      : BigInt(firstNonce) + (index === 0 ? 0n : 1n);
     assert(
-      (maker ? call.from !== intent.sender : call.from === intent.sender) &&
+      (index === 1
+        ? call.from !== intent.sender
+        : call.from === intent.sender &&
+          call.prevChainHash === prevChainHash) &&
         call.deadline === intent.deadline &&
+        call.requestId === forwardId(intent.requestId) &&
         call.value === 0n &&
-        call.gas > 0n,
+        (call.to === zeroAddress
+          ? calls.length === 1 && call.gas === 0n && call.data === "0x"
+          : call.gas > 0n),
     );
     total += call.gas;
     await verify(
       call.from,
-      hashForwardRequest(
-        { chainId, verifyingContract: relay.forwarder },
-        { ...call, nonce },
-      ),
+      calls.length === 1
+        ? hashForwardRequest(domain, call)
+        : hashForwardBatch(domain, calls, call.from),
       call.signature,
     );
   }
@@ -337,7 +299,9 @@ export async function validateCalls(
     20 * (input.length - 2);
   assert(gas <= 60000000);
   const a = calls[0],
-    b = calls[mixed ? 2 : 1];
+    b = calls[2];
+  if (a.to === zeroAddress)
+    return { gas, role: "cancel", prevChainHash } as const;
   if (a.to === relay.registry) {
     const call = decodeFunctionData({ abi: kycRegistryAbi, data: a.data });
     canonical(kycRegistryAbi, a.data, call);
@@ -354,7 +318,7 @@ export async function validateCalls(
     );
     if (call.functionName === "registerAccount")
       assert([1, 2].includes(call.args[1]));
-    return { gas, role: "admin" } as const;
+    return { gas, prevChainHash, role: "admin" } as const;
   }
   assert(relay.tokens.includes(a.to));
   const call = decodeFunctionData({ abi: ledgerTokenAbi, data: a.data });
@@ -364,7 +328,12 @@ export async function validateCalls(
       call.functionName === "transfer" ||
         call.functionName === "transferWithTravelRule",
     );
-    return { gas, role: call.functionName, recipient: call.args[0] } as const;
+    return {
+      gas,
+      prevChainHash,
+      role: call.functionName,
+      recipient: call.args[0],
+    } as const;
   }
   assert(
     b.to === relay.swap &&
@@ -383,7 +352,7 @@ export async function validateCalls(
       quote.makerToken !== a.to &&
       BigInt(intent.deadline) <= BigInt(quote.expiry),
   );
-  if (mixed) {
+  {
     // ERC-20 treats the maximum allowance as permanent, even after transferFrom.
     assert(
       quote.makerAmount > 0n &&
@@ -407,7 +376,13 @@ export async function validateCalls(
       swap.args[1],
     );
   }
-  return { gas, role: "swap", maker: quote.maker } as const;
+  return {
+    gas,
+    prevChainHash,
+    role: "swap",
+    maker: quote.maker,
+    makerPrevChainHash: calls[1].prevChainHash,
+  } as const;
 }
 export class RpcFailure extends Error {
   code: number;

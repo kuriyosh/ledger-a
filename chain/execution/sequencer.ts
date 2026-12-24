@@ -24,7 +24,6 @@ import {
   type AuditEntry,
   ack,
   type Checkpoint,
-  cancellation,
   digest,
   type Event,
   type RelayConfig,
@@ -193,6 +192,43 @@ export async function openSequencer(
       number,
       registry: options.registry,
     });
+
+  function batchAt(start: number) {
+    const batch: Admission[] = [];
+    let gas = 0;
+    for (let i = start; i < entries.length && batch.length < 200; i++) {
+      const entry = entries[i];
+      const next = gas + Number(parseTransaction(entry.raw).gas);
+      if (next > gasLimit) break;
+      batch.push(entry);
+      gas = next;
+    }
+    return batch;
+  }
+
+  function plan(batch: Admission[], timestamp: number) {
+    return {
+      timestamp,
+      head: batch.at(-1)?.entryHash ?? head(),
+      registry: options.registry,
+      transactions: batch.map(({ raw }) => raw),
+    };
+  }
+
+  function pendingRead<T>(query: object) {
+    let timestamp = Math.max(
+      Number(blocks[blocks.length - 1].header.timestamp) + 1,
+      Math.floor(Date.now() / 1000),
+    );
+    const plans = [];
+    let start = through;
+    do {
+      const batch = batchAt(start);
+      plans.push(plan(batch, timestamp++));
+      start += batch.length;
+    } while (start < entries.length);
+    return read<T>({ ...query, method: "pending", plans });
+  }
 
   async function validate(
     input: Submission,
@@ -363,9 +399,8 @@ export async function openSequencer(
     const position = head.position + 1;
     const entry = {
       position,
-      prevHash: head.recordHash,
       event,
-      recordHash: recordHash(position, head.recordHash, event),
+      recordHash: recordHash(position, event),
     };
     return {
       ...entry,
@@ -408,8 +443,6 @@ export async function openSequencer(
         event = { kind: "ack", proof };
       } else if (method === "ledgera_rejectIntent")
         event = { kind: "rejected", proof: rejection.parse(input) };
-      else if (method === "ledgera_cancelIntent")
-        event = { kind: "cancelled", proof: cancellation.parse(input) };
       else if (method === "ledgera_expireIntent")
         event = {
           kind: "expired",
@@ -435,9 +468,7 @@ export async function openSequencer(
         if (
           event.kind === "accepted" &&
           (previous.result.kind !== "accepted" ||
-            previous.result.proof.txHash !== event.proof.txHash ||
-            previous.result.proof.firstNonce !== event.proof.firstNonce ||
-            previous.result.proof.makerNonce !== event.proof.makerNonce)
+            previous.result.proof.txHash !== event.proof.txHash)
         )
           throw new InvalidRequest("ALREADY_RESOLVED");
         return previous;
@@ -453,55 +484,49 @@ export async function openSequencer(
     if (event.kind === "accepted" && raw) {
       if (!state) throw new InvalidRequest("UNKNOWN_INTENT");
       const { intent } = state.ack;
-      const expectedVaspSeq = book.cursor(intent.vaspId).nextVaspSeq;
       const proof = event.proof;
       async function deny(errorCode: string) {
         await appendEvent({
           kind: "denied",
           proof,
-          expectedVaspSeq,
           errorCode,
         });
         throw new InvalidRequest(errorCode);
       }
-      if (intent.vaspSeq !== expectedVaspSeq) return deny("OUT_OF_ORDER");
       if (intent.deadline < Number(finalized()?.header.timestamp))
         return deny("EXPIRED");
       const policy = await book.check(event, raw).catch(() => undefined);
       if (!policy) return deny("PAYLOAD_MISMATCH");
       async function membership(address: Address) {
         const fn = { abi: kycRegistryAbi, functionName: "getAccount" } as const;
-        const call = await read<Simulation>({
+        const call = await pendingRead<Simulation>({
           kind: "call",
           to: n.relay.registry,
           data: encodeFunctionData({ ...fn, args: [address] }),
         });
         return decodeFunctionResult({ ...fn, data: call.data });
       }
-      const nonceFn = {
+      const chainHashFn = {
         abi: ledgerForwarderAbi,
-        functionName: "nonces",
+        functionName: "chainHashes",
       } as const;
-      async function validNonce(address: Address, nonce: string) {
-        const response = await read<Simulation>({
+      async function validHead(address: Address, expected: Hex) {
+        const response = await pendingRead<Simulation>({
           kind: "call",
           to: n.relay.forwarder,
-          data: encodeFunctionData({ ...nonceFn, args: [address] }),
+          data: encodeFunctionData({ ...chainHashFn, args: [address] }),
         });
         return (
           response.success &&
-          decodeFunctionResult({ ...nonceFn, data: response.data }) ===
-            BigInt(nonce)
+          decodeFunctionResult({ ...chainHashFn, data: response.data }) ===
+            expected
         );
       }
-      if (!(await validNonce(intent.sender, proof.firstNonce)))
-        return deny("INVALID_NONCE");
+      if (!(await validHead(intent.sender, policy.prevChainHash)))
+        return deny("INVALID_CHAIN_HASH");
       if (policy.role === "swap") {
-        if (
-          proof.makerNonce === undefined ||
-          !(await validNonce(policy.maker, proof.makerNonce))
-        )
-          return deny("INVALID_NONCE");
+        if (!(await validHead(policy.maker, policy.makerPrevChainHash)))
+          return deny("INVALID_CHAIN_HASH");
         const maker = await membership(policy.maker);
         if (
           maker.kind !== 2 ||
@@ -511,7 +536,10 @@ export async function openSequencer(
           return deny("SENDER_NOT_ALLOWED");
       }
       const owner = await membership(intent.sender);
-      if (owner.vaspId !== intent.vaspId || owner.status !== 1)
+      if (
+        owner.vaspId !== intent.vaspId ||
+        (policy.role === "cancel" ? owner.status === 0 : owner.status !== 1)
+      )
         return deny("SENDER_NOT_ALLOWED");
       if (owner.kind === 2 && policy.role === "transfer") {
         const recipient = await membership(policy.recipient);
@@ -521,7 +549,10 @@ export async function openSequencer(
           recipient.vaspId !== intent.vaspId
         )
           return deny("SENDER_NOT_ALLOWED");
-      } else if (owner.kind !== (policy.role === "admin" ? 4 : 1))
+      } else if (
+        policy.role !== "cancel" &&
+        owner.kind !== (policy.role === "admin" ? 4 : 1)
+      )
         return deny("SENDER_NOT_ALLOWED");
       const [result] = await admit(
         [{ raw, receivedAtMs: Date.now() }],
@@ -533,17 +564,9 @@ export async function openSequencer(
     return book.states.get(event.proof.intentHash);
   }
   async function seal(timestamp: number, replay?: Decision) {
-    const batch: Admission[] = [];
-    let gas = 0;
-    for (let i = through; i < entries.length && batch.length < 200; i++) {
-      const entry = entries[i];
-      const next = gas + Number(parseTransaction(entry.raw).gas);
-      if (next > gasLimit) break;
-      batch.push(entry);
-      gas = next;
-    }
+    const batch = batchAt(through);
     const end = through + batch.length;
-    const last = batch.at(-1)?.entryHash ?? head();
+    const candidate = plan(batch, timestamp);
     const fromArchive = blocks.length <= restored;
     const block =
       fromArchive && replay
@@ -553,12 +576,9 @@ export async function openSequencer(
           })
         : await engine.request<Block>({
             method: "propose",
-            timestamp,
-            head: last,
-            registry: options.registry,
-            transactions: batch.map(({ raw }) => raw),
+            ...candidate,
           });
-    assert.equal(block.header.extraData, last);
+    assert.equal(block.header.extraData, candidate.head);
     assert.equal(Number(block.header.number), blocks.length);
     assert.equal(block.header.parentHash, finalized()?.hash);
     const skipped = new Set(block.excluded.map(({ hash }) => hash));
@@ -685,7 +705,7 @@ export async function openSequencer(
         genesisHash,
         options.registry ?? null,
         options.relay ?? null,
-        "v2",
+        "v3",
       ]),
     );
     await sync();
@@ -765,6 +785,7 @@ export async function openSequencer(
     account: (address: Address, number?: number) =>
       ordered(() => account(address, number)),
     read: <T>(query: object) => ordered(() => read<T>(query)),
+    pendingRead: <T>(query: object) => ordered(() => pendingRead<T>(query)),
     call: async (to: Address, data: Hex) =>
       (await ordered(() => read<Simulation>({ kind: "call", to, data }))).data,
   };

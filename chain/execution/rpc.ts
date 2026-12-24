@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getAddress, type Hex, parseTransaction, toHex } from "viem";
 import {
+  type Account,
   type Admission,
   type Block,
   InvalidRequest,
@@ -193,7 +194,10 @@ async function simulate(
     value: toHex(quantity(call.value ?? "0x0")),
     data: hex(call.input ?? call.data ?? "0x"),
   };
-  const run = (gas: number) => node.read<Simulation>({ ...query, gas });
+  const run = (gas: number) =>
+    tag === "pending"
+      ? node.pendingRead<Simulation>({ ...query, gas })
+      : node.read<Simulation>({ ...query, gas });
   const result = await run(max);
   if (!result.success) throw new Fault(3, "execution reverted", result.data);
   if (!estimate) return result.data;
@@ -244,7 +248,6 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       case "ledgera_ackIntent":
       case "ledgera_rejectIntent":
       case "ledgera_submitIntent":
-      case "ledgera_cancelIntent":
       case "ledgera_expireIntent": {
         if (!writable()) throw new Fault(-32002, "Not leader");
         return node.changeIntent(method, object(a));
@@ -252,18 +255,18 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       case "ledgera_getIntent": {
         check(node.book);
         const key = object(a);
+        check(
+          key.intentHash ||
+            (typeof key.requestId === "string" &&
+              Number.isSafeInteger(key.vaspId)),
+        );
         const state = key.intentHash
           ? node.book.states.get(hash(key.intentHash))
           : node.book.get({
               vaspId: Number(key.vaspId),
-              vaspSeq: Number(key.vaspSeq),
-              requestId:
-                typeof key.requestId === "string" ? key.requestId : undefined,
+              requestId: String(key.requestId),
             });
-        return {
-          ...node.book.cursor(state?.ack.intent.vaspId ?? Number(key.vaspId)),
-          state: state ?? null,
-        };
+        return { state: state ?? null };
       }
       case "ledgera_getIntentLog": {
         check(node.book);
@@ -355,7 +358,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       case "eth_getLogs":
         return logs(node, object(a));
       case "eth_getStorageAt":
-        return node.read({
+        return (c === "pending" ? node.pendingRead : node.read)({
           kind: "storage",
           address: address(a),
           slot: toHex(quantity(b)),
@@ -369,7 +372,13 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
           return toHex(
             node.nonces.get(sender) ?? (await node.account(sender)).nonce,
           );
-        const state = await node.account(sender, numberAt(node, b));
+        const state =
+          b === "pending"
+            ? await node.pendingRead<Account>({
+                kind: "account",
+                address: sender,
+              })
+            : await node.account(sender, numberAt(node, b));
         return method === "eth_getBalance"
           ? state.balance
           : method === "eth_getCode"

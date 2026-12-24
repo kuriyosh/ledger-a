@@ -525,10 +525,10 @@ function Account({
       (row) =>
         row.direction === "out" &&
         [
+          "created",
           "tr_pending",
           "tr_approved",
           "submitting",
-          "submitted",
           "pending",
         ].includes(row.status),
     ) ||
@@ -536,6 +536,13 @@ function Account({
         ["submitting", "submitted"].includes(row.status),
       ),
   );
+  const swapBusy =
+    busy ||
+    Boolean(
+      transfers.data?.transfers.some(
+        (row) => row.direction === "out" && row.status === "submitted",
+      ),
+    );
   useEffect(() => {
     if (me.error instanceof ApiError && me.error.status === 401) signOut();
   }, [me.error, signOut]);
@@ -561,7 +568,7 @@ function Account({
             error={balances.error}
           />
           <TransferForm service={service} headers={headers} busy={busy} />
-          <SwapForm service={service} headers={headers} busy={busy} />
+          <SwapForm service={service} headers={headers} busy={swapBusy} />
           <Section title="スワップ履歴">
             {swaps.data && (
               <SwapHistory

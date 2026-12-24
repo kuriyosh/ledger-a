@@ -6,7 +6,20 @@ import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { claim } from "../intents.ts";
+import type { transferChain } from "../transfer-chain.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
+import {
+  audit,
+  cancellation,
+  type ExecutionEvidence,
+  ensureAvailable,
+  finishCancellation,
+  recoveries,
+  reservation,
+  reserve,
+  settle,
+  walletLock,
+} from "./pending.ts";
 import {
   customers,
   processedBlocks,
@@ -41,7 +54,6 @@ type TransferChange = Partial<
     | "logIndex"
     | "receiptSeq"
     | "forwardRequest"
-    | "forwardNonce"
     | "forwardFirstBlock"
     | "submittedTxHash"
     | "firstReceiptSeq"
@@ -63,12 +75,11 @@ export type TransferBlock = { number: bigint; hash: Hex; parentHash: Hex };
 export const transferBytes = (value: Hex) => Buffer.from(value.slice(2), "hex");
 const transferId = () => `tr_${randomUUID().replaceAll("-", "")}`;
 const active = ["created", "tr_pending", "tr_approved", "submitted"] as const;
-export const walletLock = (customerId: string) =>
-  sql`select pg_advisory_xact_lock(hashtext(current_schema() || ':wallet:' || ${customerId}))`;
-
+type Chain = ReturnType<typeof transferChain>;
 export async function findWalletOperation(
   db: Pick<Database, "select">,
   customerId: string,
+  allowSubmitted = false,
 ) {
   const [transfer] = await db
     .select({ id: transfers.id })
@@ -77,7 +88,10 @@ export async function findWalletOperation(
       and(
         eq(transfers.customerId, customerId),
         eq(transfers.direction, "out"),
-        inArray(transfers.status, active),
+        inArray(
+          transfers.status,
+          allowSubmitted ? ["created", "tr_pending", "tr_approved"] : active,
+        ),
       ),
     )
     .limit(1);
@@ -154,7 +168,8 @@ export class TransferStore {
           403,
         );
       }
-      const pending = await findWalletOperation(tx, customerId);
+      await ensureAvailable(tx, customerId);
+      const pending = await findWalletOperation(tx, customerId, true);
       if (pending) {
         throw new ServiceError(
           "OPERATION_IN_PROGRESS",
@@ -176,6 +191,11 @@ export class TransferStore {
           beneficiaryName: command.beneficiaryName,
         })
         .returning();
+      await audit(tx, id, "REQUESTED", {
+        token: command.token,
+        to: command.to,
+        amount: command.amount,
+      });
       return created;
     });
   }
@@ -251,8 +271,107 @@ export class TransferStore {
       .limit(limit);
   }
 
-  async update(row: Transfer, change: TransferChange) {
-    const [updated] = await this.db
+  async prepare(
+    row: Transfer,
+    chain: Pick<Chain, "snapshot" | "spendable" | "plan">,
+    signer: Awaited<ReturnType<TransferStore["signer"]>>,
+    approval: Parameters<Chain["plan"]>[5],
+    firstReceiptSeq: bigint,
+    vaspId?: number,
+  ) {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(walletLock(row.customerId));
+      const [current] = await tx
+        .select()
+        .from(transfers)
+        .where(eq(transfers.id, row.id));
+      if (
+        !current ||
+        current.revision !== row.revision ||
+        current.forwardRequest ||
+        current.status !== row.status
+      )
+        return;
+      try {
+        await ensureAvailable(tx, row.customerId);
+      } catch (error) {
+        if (!(error instanceof ServiceError)) throw error;
+        await this.write(tx, row, { status: "failed", errorCode: error.code });
+        return;
+      }
+      const base = await chain.snapshot(signer.address);
+      const state = await reservation(tx, row, base.prevChainHash);
+      if (!state) return;
+      const token = getAddress(bytesToHex(row.token));
+      const funds = await chain.spendable(signer.address, token, base.hash);
+      if (
+        !funds.eligible ||
+        funds.balance - funds.frozen - state.reserved < row.amount
+      ) {
+        await this.write(tx, row, {
+          status: "failed",
+          errorCode: funds.eligible
+            ? "INSUFFICIENT_AVAILABLE_BALANCE"
+            : "ACCOUNT_NOT_ELIGIBLE",
+        });
+        return;
+      }
+      const plan = await chain.plan(
+        signer,
+        outgoingRequestId(row.id),
+        token,
+        getAddress(bytesToHex(row.counterpartyAddress)),
+        row.amount,
+        approval,
+        { ...base, prevChainHash: state.prevChainHash },
+      );
+      const retained = await this.write(tx, row, {
+        forwardRequest: plan.request,
+        firstReceiptSeq,
+        forwardFirstBlock: plan.firstBlock,
+        counterpartyVaspId: vaspId,
+      });
+      if (retained)
+        await reserve(tx, row, base.prevChainHash, plan, {
+          ...funds,
+          reserved: state.reserved,
+        });
+      return retained;
+    });
+  }
+
+  recoveries() {
+    return recoveries(this.db);
+  }
+  cancellation(customerId: string, sign: Parameters<typeof cancellation>[2]) {
+    return cancellation(this.db, customerId, sign);
+  }
+  finishCancellation(
+    customerId: string,
+    cancel: Parameters<typeof finishCancellation>[2],
+    proof?: Parameters<typeof finishCancellation>[3],
+  ) {
+    return finishCancellation(this.db, customerId, cancel, proof);
+  }
+
+  async update(
+    row: Transfer,
+    change: TransferChange,
+    execution?: ExecutionEvidence,
+  ) {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(walletLock(row.customerId));
+      return this.write(tx, row, change, execution);
+    });
+  }
+
+  private async write(
+    tx: Pick<Database, "update" | "execute">,
+    row: Transfer,
+    change: TransferChange,
+    execution?: ExecutionEvidence,
+  ) {
+    const [updated] = await tx
       .update(transfers)
       .set({ ...change, updatedAt: new Date(), revision: row.revision + 1 })
       .where(
@@ -263,6 +382,13 @@ export class TransferStore {
         ),
       )
       .returning();
+    if (updated && change.status && updated.direction === "out") {
+      if (updated.forwardRequest) await settle(tx, updated, execution);
+      else if (change.status === "failed")
+        await audit(tx, outgoingRequestId(row.id), "FAILED", {
+          error: change.errorCode,
+        });
+    }
     return updated as Transfer | undefined;
   }
 

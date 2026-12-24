@@ -15,17 +15,11 @@ import { IntentBook } from "@ledgera/shared/intent-book";
 import { hashReceiptDigest } from "@ledgera/shared/receipt";
 import { logService, type serviceApp } from "@ledgera/shared/server";
 import { sql } from "drizzle-orm";
-import { type Hex, zeroHash } from "viem";
+import type { Hex } from "viem";
 import type { z } from "zod";
 import type { auditorEnv } from "./env.ts";
 import { sequencerSource } from "./sources.ts";
 
-type Head = {
-  vaspId: number;
-  vaspSeq: number;
-  intentHash: Hex;
-  signature: Hex;
-};
 type Page = { entries: AuditEntry[]; checkpoint: Checkpoint | null };
 export async function auditIntents(
   app: ReturnType<typeof serviceApp>,
@@ -173,53 +167,21 @@ export async function auditIntents(
       if (!response.ok) throw Error("Unavailable");
       return response.json();
     }
-    const head: Head = await get("/head");
-    assert(
-      head.vaspId === id &&
-        Number.isSafeInteger(head.vaspSeq) &&
-        head.vaspSeq >= 0,
-    );
-    await verify(
-      network.relay.signers[id],
-      digest(network, "VaspIntentHead", head),
-      head.signature,
-    );
-    await observe(id, head.vaspSeq, head.intentHash, head);
-    const [prior] = (
-      await db.execute<{ position: string; hash: Hex }>(
-        sql`select position,hash from intent_heads where vasp_id=${id} and verified order by position desc limit 1`,
-      )
-    ).rows;
-    let seq = Number(prior?.position ?? 0),
-      prev: Hex = prior?.hash ?? zeroHash;
     const pending = [];
-    let lastAccepted = 0;
-    if (seq > 0) {
-      const anchor = book.get({ vaspId: id, vaspSeq: seq });
-      assert.equal(anchor?.ack.intentHash, prev);
-    }
-    while (seq < head.vaspSeq) {
-      const page = await get(
-        `?fromSeq=${seq + 1}&throughSeq=${head.vaspSeq}&limit=1000`,
-      );
-      assert(page.entries?.length);
+    const seen = new Set<Hex>();
+    let after = "";
+    for (;;) {
+      const page = await get(after ? `?after=${after}` : "");
+      assert(Array.isArray(page.entries) && page.entries.length <= 1000);
       for (const item of page.entries) {
         const row = signedIntent.parse(item);
         await verifyIntent(network, row);
         const { intent, intentHash } = row;
-        assert(
-          intent.vaspId === id &&
-            intent.vaspSeq === ++seq &&
-            seq <= head.vaspSeq &&
-            intent.prevHash === prev,
-        );
-        prev = intentHash;
+        assert(intent.vaspId === id && intent.requestId > after);
+        after = intent.requestId;
+        seen.add(intentHash);
         const state = book.get(intent);
         if (state) assert.equal(state.ack.intentHash, intentHash);
-        if (state?.result?.kind === "accepted") {
-          assert(state.result.seq > lastAccepted);
-          lastAccepted = state.result.seq;
-        }
         if (!state?.result) {
           const reason = !state
             ? "NOT_ACKNOWLEDGED"
@@ -231,16 +193,22 @@ export async function auditIntents(
               sql`insert into intent_pending(hash,vasp_id,reason) values (${intentHash},${id},${reason}) on conflict(hash) do update set reason=excluded.reason returning since<now()-${env.INCLUSION_DEADLINE_SEC}*interval '1 second' as overdue`,
             )
           ).rows;
-          pending.push({ seq, reason, overdue: observation.overdue });
+          pending.push({
+            requestId: intent.requestId,
+            reason,
+            overdue: observation.overdue,
+          });
         } else
           await db.execute(
             sql`delete from intent_pending where hash=${intentHash}`,
           );
       }
+      if (page.entries.length < 1000) break;
     }
-    assert.equal(prev, head.intentHash);
-    assert(head.vaspSeq >= book.cursor(id).expectedVaspSeq - 1);
-    if (!pending.length) await mark(id, head.vaspSeq, head.intentHash);
+    for (const [hash, state] of book.states) {
+      if (state.ack.intent.vaspId === id)
+        assert(seen.has(hash), "Missing acknowledged request");
+    }
     const denied = book.records
       .filter(
         (e) =>
@@ -250,7 +218,7 @@ export async function auditIntents(
       .map((e) => e.position);
     return {
       vaspId: id,
-      vaspSeq: seq,
+      requestCount: seen.size,
       status: denied.length
         ? "violations"
         : pending.length

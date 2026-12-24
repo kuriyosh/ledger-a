@@ -19,6 +19,9 @@ const included = {
   executed: true,
   status: "success",
   transactionHash: zeroHash as Hex,
+  transactionIndex: 3,
+  gasUsed: 74000n,
+  effectiveGasPrice: 1n,
   logIndex: 7,
   blockNumber: 8n,
   blockHash,
@@ -48,10 +51,12 @@ function fixture() {
       value: "0",
       gas: "200000",
       deadline: 1_800_000_000,
+      requestId: "0x00000000000000000000000000000001" as const,
+      prevChainHash:
+        "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
       signature: "0x01",
       data: "0x02",
     },
-    forwardNonce: 9n,
     forwardFirstBlock: 3n,
     amount: 14n,
     counterpartyAddress: transferBytes(receiver),
@@ -134,6 +139,7 @@ test("requires a tracked block and a Transfer event before confirming an execute
       status: "failed",
       errorCode: "TRANSFER_EFFECT_MISSING",
     }),
+    expect.objectContaining({ status: "success", gasUsed: 74000n }),
   );
 });
 
@@ -153,15 +159,16 @@ test("fails immediately on a tracked revert without waiting for the deadline", a
       blockNumber: 8n,
       errorCode: "REVERTED",
     }),
+    expect.objectContaining({ status: "reverted", effectiveGasPrice: 1n }),
   );
 });
 
-test("takes the actual transaction from finalized nonce evidence", async () => {
+test("takes the actual transaction from a finalized chain update with matching calldata", async () => {
   const consumed = fixture();
   consumed.execution.mockImplementation(async (hash) =>
     hash === zeroHash
       ? { ...included, matches: false, executed: false }
-      : { ...included, matches: false, transactionHash: alternative },
+      : { ...included, matches: true, transactionHash: alternative },
   );
   consumed.finalizedRequest.mockResolvedValue({
     status: "consumed",
@@ -177,5 +184,6 @@ test("takes the actual transaction from finalized nonce evidence", async () => {
       txHash: transferBytes(alternative),
       logIndex: 7,
     }),
+    expect.objectContaining({ status: "success", transactionIndex: 3 }),
   );
 });

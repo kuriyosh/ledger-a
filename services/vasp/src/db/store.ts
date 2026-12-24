@@ -6,6 +6,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
+import { walletLock } from "./pending.ts";
 import { customers, registryRequests, sessions, wallets } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
@@ -229,11 +230,12 @@ export class VaspStore {
     sign: (
       address: Address,
       validUntil: Date,
-    ) => Promise<Pick<RegistryRequest, "payload" | "nonce"> | undefined>,
+    ) => Promise<Pick<RegistryRequest, "payload"> | undefined>,
     operation = requestId(),
   ): Promise<RegistryRequest | undefined> {
     return this.db.transaction(async (tx) => {
       await tx.execute(registryLock);
+      await tx.execute(walletLock(id));
       const customer = await loadCustomer(tx, id);
       const previous = await claim(tx, operation, "admin", action, id, [
         id,
@@ -310,6 +312,7 @@ export class VaspStore {
   async settleRegistry(pending: RegistryRequest, result?: RegistryResult) {
     return this.db.transaction(async (tx) => {
       await tx.execute(registryLock);
+      await tx.execute(walletLock(pending.customerId));
       const [matched] = await tx
         .delete(registryRequests)
         .where(
@@ -323,6 +326,11 @@ export class VaspStore {
         await tx.execute(
           sql`update requests set outcome=${JSON.stringify({ txHash: result?.txHash ?? null, errorCode: result?.success ? undefined : (result?.errorCode ?? "REGISTRY_REJECTED") })} where id=${pending.requestId}`,
         );
+      if (matched && result?.success && pending.action !== "register") {
+        await tx.execute(
+          sql`update wallets set suspended=${pending.action === "suspend"} where customer_id=${pending.customerId}`,
+        );
+      }
       if (matched && pending.action === "register") {
         await tx
           .update(customers)

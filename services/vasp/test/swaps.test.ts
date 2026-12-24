@@ -19,6 +19,9 @@ const commands: ForwardPayload[] = [
     value: "0",
     gas: "100",
     deadline: 2_000_000_000,
+    requestId: "0x00000000000000000000000000000001" as const,
+    prevChainHash:
+      "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
     data: "0x12",
     signature,
   },
@@ -28,6 +31,9 @@ const commands: ForwardPayload[] = [
     value: "0",
     gas: "100",
     deadline: 2_000_000_000,
+    requestId: "0x00000000000000000000000000000001" as const,
+    prevChainHash:
+      "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
     data: "0x56",
     signature,
   },
@@ -37,6 +43,9 @@ const commands: ForwardPayload[] = [
     value: "0",
     gas: "150",
     deadline: 2_000_000_000,
+    requestId: "0x00000000000000000000000000000001" as const,
+    prevChainHash:
+      "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
     data: "0x34",
     signature,
   },
@@ -59,13 +68,11 @@ function fixture(initial: Partial<Swap> = {}) {
     },
     quoteHash: transferBytes(hash),
     makerSignature: transferBytes(signature),
-    makerNonce: 4n,
     requestId: "0193f836-a000-7000-8000-000000000001",
     rate: "155.20",
     receiptSeq: null,
     firstReceiptSeq: 2n,
     forwardFirstBlock: 1n,
-    forwardNonce: 0n,
     forwardRequests: commands,
     txHash: null,
     submittedTxHash: null,
@@ -90,7 +97,7 @@ function fixture(initial: Partial<Swap> = {}) {
   const chain = {
     fills: vi.fn(),
     plan: vi.fn(),
-    nonce: vi.fn().mockResolvedValue(0n),
+    chainHash: vi.fn().mockResolvedValue(commands[0].prevChainHash),
     finalizedRequest: vi.fn<ReturnType<typeof swapChain>["finalizedRequest"]>(),
     receipt: vi.fn<ReturnType<typeof swapChain>["receipt"]>(),
   };
@@ -147,8 +154,6 @@ describe("swap settlement", () => {
     expect(test.sequencer.forward).toHaveBeenCalledWith(
       commands,
       test.read().id,
-      test.read().forwardNonce,
-      test.read().makerNonce,
     );
     test.sequencer.find.mockResolvedValue({
       status: "accepted",
@@ -162,20 +167,16 @@ describe("swap settlement", () => {
     expect(test.read()).toMatchObject({ status: "confirmed", receiptSeq: 2n });
   });
 
-  it("holds a consumed nonce until its canonical receipt can be tracked", async () => {
+  it("holds a changed chain hash until its canonical receipt can be tracked", async () => {
     const test = fixture();
-    test.chain.nonce.mockResolvedValue(2n);
+    test.chain.chainHash.mockResolvedValue(hash);
     test.sequencer.forward.mockResolvedValue({
       status: "rejected",
       code: "FORWARD_REVERT",
     });
     await test.sweep();
     expect(test.sequencer.forward).not.toHaveBeenCalled();
-    expect(test.chain.finalizedRequest).toHaveBeenCalledWith(
-      commands[2],
-      1n,
-      1n,
-    );
+    expect(test.chain.finalizedRequest).toHaveBeenCalledWith(commands[2], 1n);
     expect(test.read().status).toBe("submitted");
     test.chain.finalizedRequest.mockResolvedValue({
       status: "consumed",
@@ -256,14 +257,8 @@ describe("swap settlement", () => {
       functionName: "executeAll",
       args: [payload],
     });
-    const nonAtomic = encodeFunctionData({
-      abi: ledgerForwarderAbi,
-      functionName: "executeBatch",
-      args: [payload, address],
-    });
     expect(matchesForwardCall(data, commands)).toBe(true);
     expect(matchesForwardCall(data, [...commands].reverse())).toBe(false);
-    expect(matchesForwardCall(nonAtomic, commands)).toBe(false);
-    expect(matchesForwardCall(nonAtomic, commands[0])).toBe(true);
+    expect(matchesForwardCall(data, commands[0])).toBe(false);
   });
 });

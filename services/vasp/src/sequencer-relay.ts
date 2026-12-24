@@ -1,8 +1,7 @@
-import { ledgerForwarderAbi } from "@ledgera/abis";
 import { ServiceError } from "@ledgera/shared/errors";
+import { calldata } from "@ledgera/shared/intent";
 import {
   type Address,
-  decodeFunctionData,
   type Hex,
   keccak256,
   parseTransaction,
@@ -49,35 +48,7 @@ type RelayResult = Accepted | Rejected | { status: "unavailable" };
 
 export function matchesForwardCall(data: Hex, request: ForwardCommands) {
   try {
-    const decoded = decodeFunctionData({ abi: ledgerForwarderAbi, data });
-    if (
-      decoded.functionName !== "execute" &&
-      decoded.functionName !== "executeAll" &&
-      decoded.functionName !== "executeBatch"
-    )
-      return false;
-    if (Array.isArray(request) && decoded.functionName !== "executeAll")
-      return false;
-    const operations =
-      decoded.functionName === "execute" ? [decoded.args[0]] : decoded.args[0];
-    const match = (
-      operation: (typeof operations)[number],
-      target: ForwardPayload,
-    ) =>
-      operation.from.toLowerCase() === target.from.toLowerCase() &&
-      operation.to.toLowerCase() === target.to.toLowerCase() &&
-      operation.signature.toLowerCase() === target.signature.toLowerCase() &&
-      operation.data.toLowerCase() === target.data.toLowerCase() &&
-      operation.value === BigInt(target.value) &&
-      operation.gas === BigInt(target.gas) &&
-      operation.deadline === target.deadline;
-    return Array.isArray(request)
-      ? operations.length === request.length &&
-          operations.every((operation, index) => {
-            const target = request[index];
-            return target !== undefined && match(operation, target);
-          })
-      : operations.some((operation) => match(operation, request));
+    return data.toLowerCase() === calldata(request).toLowerCase();
   } catch {
     return false;
   }
@@ -122,10 +93,7 @@ export function sequencerRelay(
     forward: (
       payload: ForwardCommands,
       resource: string,
-      nonce: bigint,
-      makerNonce?: bigint,
-    ): Promise<RelayResult> =>
-      intents.forward(payload, resource, nonce, makerNonce),
+    ): Promise<RelayResult> => intents.forward(payload, resource),
   };
 }
 

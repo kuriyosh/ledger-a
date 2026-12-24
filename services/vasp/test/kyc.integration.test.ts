@@ -59,10 +59,12 @@ test.skipIf(!connection)(
             gas: "400000",
             value: "0",
             deadline: 1800000000,
+            requestId: "0x00000000000000000000000000000001" as const,
+            prevChainHash:
+              "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
             signature: zeroHash,
             data: zeroHash,
           },
-          nonce: 2n,
         })),
       };
       const intents = {

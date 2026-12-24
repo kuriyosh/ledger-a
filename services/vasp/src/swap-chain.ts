@@ -23,7 +23,7 @@ export function swapChain(
   deployment: Deployment,
   transfers: Pick<
     ReturnType<typeof transferChain>,
-    "sign" | "nonce" | "finalizedRequest"
+    "signBatch" | "chainHash" | "finalizedRequest"
   >,
   maker?: LocalAccount,
 ) {
@@ -31,7 +31,7 @@ export function swapChain(
   const domain = { chainId: deployment.chainId, verifyingContract: address };
 
   return {
-    async plan(signer: LocalAccount, wire: QuoteWire) {
+    async plan(signer: LocalAccount, wire: QuoteWire, id: string) {
       if (
         !maker ||
         maker.address !== wire.maker ||
@@ -58,33 +58,16 @@ export function swapChain(
           args: [quote, signature],
         }),
       };
-      // Rejected intents can shorten either signer's deadline without consuming a nonce.
-      let deadline = wire.expiry;
-      while (deadline > Math.floor(Date.now() / 1000)) {
-        const [customer, treasury] = await Promise.all([
-          transfers.sign(
-            signer,
-            [approve(quote.takerToken, quote.takerAmount), fill],
-            deadline,
-          ),
-          transfers.sign(
-            maker,
-            [approve(quote.makerToken, quote.makerAmount)],
-            deadline,
-          ),
-        ]);
-        const [payment, exchange] = customer.requests;
-        const [delivery] = treasury.requests;
-        if (payment.deadline === delivery.deadline)
-          return {
-            ...customer,
-            requests: [payment, delivery, exchange],
-            makerNonce: treasury.nonce,
-            signature,
-          };
-        deadline = Math.min(payment.deadline, delivery.deadline);
-      }
-      throw new Error("Swap deadline elapsed");
+      const batch = await transfers.signBatch(
+        id,
+        [
+          { ...approve(quote.takerToken, quote.takerAmount), signer },
+          { ...approve(quote.makerToken, quote.makerAmount), signer: maker },
+          { ...fill, signer },
+        ],
+        wire.expiry,
+      );
+      return { ...batch, signature };
     },
     async fills(blockHash: Hex) {
       const records = await client.getLogs({
@@ -132,7 +115,7 @@ export function swapChain(
           throw error;
       }
     },
-    nonce: transfers.nonce,
+    chainHash: transfers.chainHash,
     finalizedRequest: transfers.finalizedRequest,
   };
 }

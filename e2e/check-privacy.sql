@@ -3,6 +3,13 @@ DECLARE
   relation record;
   leaked boolean;
 BEGIN
+  IF EXISTS (SELECT 1 FROM vasp_a.pending_transactions) OR
+     EXISTS (SELECT 1 FROM vasp_a.transfer_heads WHERE confirmed_hash <> anticipated_hash) OR
+     NOT EXISTS (SELECT 1 FROM vasp_a.transfer_audit WHERE stage='CANCELLED') OR
+     (SELECT count(*) FROM vasp_a.transfer_audit a JOIN vasp_a.intent_results r ON r.id=a.request_id
+        WHERE a.stage='CONFIRMED' AND r.receipt IS NOT NULL AND r.ack IS NOT NULL) < 5 THEN
+    RAISE EXCEPTION 'Incomplete transfer reconciliation or evidence';
+  END IF;
   FOR relation IN
     SELECT schemaname, tablename
     FROM pg_tables

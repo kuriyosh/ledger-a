@@ -281,7 +281,7 @@ etcd 内部の Raft リーダーと、ブロックを作る Sequencer のリー�
 
 ### 開発環境の RPC
 
-ホストからの接続先は `http://127.0.0.1:18545`。JSON-RPC は `POST /` と `POST /rpc` で受け付ける。`latest`、`safe`、`finalized` は同じ確定高を指す。現行の `pending` は nonce に受付済みの取引を含めるが、`eth_call` で未確定の EVM 状態を参照することはできない。
+ホストからの接続先は `http://127.0.0.1:18545`。JSON-RPC は `POST /` と `POST /rpc` で受け付ける。`latest`、`safe`、`finalized` は同じ確定高を指す。`eth_call`、`eth_estimateGas`、残高・コード・ストレージの照会で `pending` を指定すると、受付済みの未処理取引を順に適用した仮状態を参照する。`eth_getTransactionCount` の `pending` は、受付済みの取引を含む外側の次の nonce を返す。
 
 | 用途 | メソッドと読み方 |
 | --- | --- |

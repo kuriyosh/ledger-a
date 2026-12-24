@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { encodeFunctionData, parseAbi, toHex } from "viem";
+import { encodeFunctionData, parseAbi, toHex, zeroHash } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   type ForwardRequest,
@@ -17,7 +17,8 @@ const message: ForwardRequest = {
   to: "0x0000000000000000000000000000000000001401",
   value: 0n,
   gas: 100_000n,
-  nonce: 0n,
+  prevChainHash: zeroHash,
+  requestId: "0x0193f836a00070008000000000000001",
   deadline: 1_800_000_000,
   data: encodeFunctionData({
     abi: parseAbi(["function record()"]),
@@ -30,7 +31,6 @@ const vector = {
     ...message,
     value: message.value.toString(),
     gas: message.gas.toString(),
-    nonce: message.nonce.toString(),
   },
   hash: hashForwardRequest(domain, message),
   signature: await signForwardRequest(signer, domain, message),

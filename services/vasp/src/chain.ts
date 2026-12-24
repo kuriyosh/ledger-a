@@ -16,7 +16,6 @@ export function registryChain(
   deployment: Deployment,
   rpcUrl: string,
   admin: LocalAccount,
-  signingDeadline: import("./intents.ts").IntentStore["signingDeadline"],
 ) {
   const client = createPublicClient({
     chain: defineLedgerChain(deployment.chainId, rpcUrl),
@@ -24,7 +23,7 @@ export function registryChain(
     cacheTime: 0,
   });
   const registry = deployment.contracts.kycRegistry;
-  const reader = transferChain(client, deployment, signingDeadline);
+  const reader = transferChain(client, deployment);
   const account = (address: Address, blockHash?: Hex) =>
     client.readContract({
       address: registry,
@@ -51,7 +50,12 @@ export function registryChain(
         args: [id],
       });
     },
-    async build(action: RegistryAction, address: Address, validUntil: Date) {
+    async build(
+      action: RegistryAction,
+      address: Address,
+      validUntil: Date,
+      id: string,
+    ) {
       if (
         action !== "register" &&
         (await account(address)).status === (action === "suspend" ? 2 : 1)
@@ -79,10 +83,12 @@ export function registryChain(
                 functionName: "reinstateAccount",
                 args: [address],
               });
-      const plan = await reader.sign(admin, [
-        { to: registry, data, gas: 400000n },
-      ]);
-      return { payload: plan.requests[0], nonce: plan.nonce };
+      const { request } = await reader.sign(admin, id, {
+        to: registry,
+        data,
+        gas: 400000n,
+      });
+      return { payload: request };
     },
     async balances(address: Address) {
       const read = (token: Address) =>

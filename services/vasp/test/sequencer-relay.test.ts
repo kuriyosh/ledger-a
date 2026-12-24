@@ -12,6 +12,9 @@ const payload: ForwardPayload = {
   gas: "200000",
   value: "0",
   deadline: 1_800_000_000,
+  requestId: "0x00000000000000000000000000000001" as const,
+  prevChainHash:
+    "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
   data: "0xabcd",
   signature: "0x1234",
 };
@@ -27,8 +30,10 @@ const executeAll = encodeFunctionData({
   args: [[operation]],
 });
 
-test("matches all signed fields in an individual or batched forwarded call", () => {
-  for (const data of [execute, executeAll]) {
+test("requires the exact signed calldata and entrypoint", () => {
+  expect(matchesForwardCall(executeAll, payload)).toBe(false);
+  {
+    const data = execute;
     expect(matchesForwardCall(data, payload)).toBe(true);
     expect(
       matchesForwardCall(data, { ...payload, deadline: payload.deadline + 1 }),
@@ -66,7 +71,7 @@ test("picks a forwarded match over earlier rejections and checks raw transaction
     };
   }
   const rejected = await row(1, execute, "rejected");
-  const accepted = await row(2, executeAll, "forwarded");
+  const accepted = await row(2, execute, "forwarded");
   const request = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ seq: "2" }))

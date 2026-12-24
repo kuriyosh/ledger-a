@@ -22,11 +22,7 @@ export function customerService(
     return result;
   }
   async function processRequest(pending: RegistryRequest) {
-    const decision = await intents.forward(
-      pending.payload,
-      pending.requestId,
-      pending.nonce,
-    );
+    const decision = await intents.forward(pending.payload, pending.requestId);
     const uncertain = () =>
       new ServiceError("REGISTRY_PENDING", "Registry operation pending", 503, {
         requestId: pending.requestId,
@@ -62,7 +58,7 @@ export function customerService(
         id,
         action,
         validityDays,
-        (address, until) => chain.build(action, address, until),
+        (address, until) => chain.build(action, address, until, requestId),
         requestId,
       );
       if (pending) return processRequest(pending);

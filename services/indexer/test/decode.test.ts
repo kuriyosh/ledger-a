@@ -40,6 +40,9 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
           from: signer,
           to: contracts.tUSD,
           deadline: 17,
+          requestId: "0x00000000000000000000000000000001" as const,
+          prevChainHash:
+            "0x0000000000000000000000000000000000000000000000000000000000000000" as const,
           value: 0n,
           gas: 1n,
           data,

@@ -1,7 +1,13 @@
 import { setTimeout } from "node:timers/promises";
 import type { openDatabase } from "@ledgera/shared/db";
 import { logService } from "@ledgera/shared/server";
-import { type Address, bytesToHex, getAddress, type Hex } from "viem";
+import {
+  type Address,
+  bytesToHex,
+  getAddress,
+  type Hex,
+  zeroAddress,
+} from "viem";
 import {
   type Transfer,
   type TransferStore,
@@ -64,32 +70,40 @@ export function transferService(
 
   async function resolveInclusion(row: Transfer) {
     const request = row.forwardRequest;
-    if (!request || row.forwardNonce === null || row.forwardFirstBlock === null)
-      throw new Error("Transfer has no stored Forwarder nonce or request");
+    if (!request || row.forwardFirstBlock === null)
+      throw new Error("Transfer has no stored Forwarder request");
 
-    const nonce = row.forwardNonce;
     const evidence = (hash: Hex) =>
       chain.execution(
         hash,
         request,
         bytesToHex(row.counterpartyAddress),
         row.amount,
-        nonce,
       );
+    function executionEvidence(
+      receipt: NonNullable<Awaited<ReturnType<typeof evidence>>>,
+    ) {
+      const { gasUsed, effectiveGasPrice, transactionIndex, status } = receipt;
+      return { gasUsed, effectiveGasPrice, transactionIndex, status };
+    }
     async function confirm(
       result: NonNullable<Awaited<ReturnType<typeof evidence>>>,
     ) {
       if (!(await tracked(result))) return false;
       const confirmed =
         result.status === "success" && result.logIndex !== undefined;
-      await store.update(row, {
-        status: confirmed ? "confirmed" : "failed",
-        txHash: transferBytes(result.transactionHash),
-        blockNumber: result.blockNumber,
-        blockHash: transferBytes(result.blockHash),
-        logIndex: result.logIndex ?? null,
-        errorCode: confirmed ? null : "TRANSFER_EFFECT_MISSING",
-      });
+      await store.update(
+        row,
+        {
+          status: confirmed ? "confirmed" : "failed",
+          txHash: transferBytes(result.transactionHash),
+          blockNumber: result.blockNumber,
+          blockHash: transferBytes(result.blockHash),
+          logIndex: result.logIndex ?? null,
+          errorCode: confirmed ? null : "TRANSFER_EFFECT_MISSING",
+        },
+        executionEvidence(result),
+      );
       return true;
     }
 
@@ -112,23 +126,23 @@ export function transferService(
           errorCode: row.simulationError ?? "REVERTED",
         }
       : undefined;
-    if (failedPosition && row.blockNumber === null) {
-      await store.update(row, { ...failedPosition, status: "failed" });
+    if (reverted && failedPosition && row.blockNumber === null) {
+      await store.update(
+        row,
+        { ...failedPosition, status: "failed" },
+        executionEvidence(reverted),
+      );
       return true;
     }
 
-    const state = await chain.finalizedRequest(
-      request,
-      nonce,
-      row.forwardFirstBlock,
-    );
+    const state = await chain.finalizedRequest(request, row.forwardFirstBlock);
     if (state?.status === "consumed") {
       const actual =
         state.hash === receipt?.transactionHash
           ? receipt
           : await evidence(state.hash);
       if (!actual || actual.blockHash !== state.blockHash) return false;
-      if (actual.executed && actual.status === "success")
+      if (actual.matches && actual.executed && actual.status === "success")
         return confirm(actual);
       logService(
         "vasp",
@@ -182,7 +196,6 @@ export function transferService(
     if (!requested || initial === null) {
       const signer = await store.signer(row.customerId);
       const counterparty = getAddress(bytesToHex(row.counterpartyAddress));
-      const token = getAddress(bytesToHex(row.token));
       let vaspId = row.counterpartyVaspId ?? undefined;
       if (row.status === "created") {
         const recipient = await chain.recipient(counterparty);
@@ -210,23 +223,17 @@ export function transferService(
           ? await travelRule.approval(row)
           : undefined;
       if (row.status === "tr_approved" && !approval) return;
-      const plan = await chain.plan(
-        signer,
-        token,
-        counterparty,
-        row.amount,
-        approval,
-      );
-      requested = plan.request;
       initial = (await sequencer.head()) + 1n;
-      const retained = await store.update(row, {
-        forwardRequest: requested,
-        firstReceiptSeq: initial,
-        forwardNonce: plan.nonce,
-        forwardFirstBlock: plan.firstBlock,
-        counterpartyVaspId: vaspId,
-      });
-      if (!retained) return;
+      const retained = await store.prepare(
+        row,
+        chain,
+        signer,
+        approval,
+        initial,
+        vaspId,
+      );
+      if (!retained?.forwardRequest) return;
+      requested = retained.forwardRequest;
       row = retained;
       fresh = true;
     }
@@ -234,8 +241,7 @@ export function transferService(
       ? await sequencer.find(requested, initial)
       : undefined;
     if (!result && !fresh && (await resolveInclusion(row))) return;
-    if (row.forwardNonce === null) throw Error("Missing nonce");
-    result ??= await sequencer.forward(requested, row.id, row.forwardNonce);
+    result ??= await sequencer.forward(requested, row.id);
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });
@@ -289,6 +295,56 @@ export function transferService(
     await store.prune(end);
   }
 
+  async function invalidate(customerId: string) {
+    const signer = await store.signer(customerId);
+    const cancel = await store.cancellation(
+      customerId,
+      async (id, expected) => {
+        const base = await chain.snapshot(signer.address);
+        if (base.prevChainHash !== expected) return;
+        return chain.sign(
+          signer,
+          id,
+          { to: zeroAddress, gas: 0n, data: "0x" },
+          undefined,
+          base,
+        );
+      },
+    );
+    if (!cancel) return;
+    const result = await sequencer.forward(cancel.request, cancel.id);
+    if (result.status === "unavailable") return;
+    if (result.status === "rejected") {
+      await store.finishCancellation(customerId, cancel);
+      return;
+    }
+    const final = await sequencer.finality(result.txHash);
+    if (!final) return;
+    if (final.excluded || final.status === "0x0") {
+      await store.finishCancellation(customerId, cancel);
+      return;
+    }
+    const receipt = await chain.execution(
+      result.txHash,
+      cancel.request,
+      zeroAddress,
+      0n,
+    );
+    if (
+      !receipt?.matches ||
+      !receipt.executed ||
+      receipt.status !== "success" ||
+      !(await tracked(receipt))
+    )
+      return;
+    const base = await chain.snapshot(signer.address);
+    if (base.prevChainHash !== cancel.chainHash) return;
+    await store.finishCancellation(customerId, cancel, {
+      txHash: result.txHash,
+      blockHash: receipt.blockHash,
+    });
+  }
+
   async function sweep(signal: AbortSignal) {
     try {
       await track();
@@ -309,6 +365,16 @@ export function transferService(
         logService("vasp", "error", "Transfer did not advance", null, {
           id: item.id,
           errorName: error instanceof Error ? error.name : "Error",
+        });
+      }
+    }
+    for (const customerId of await store.recoveries()) {
+      signal.throwIfAborted();
+      try {
+        await invalidate(customerId);
+      } catch {
+        logService("vasp", "error", "Signed cancellation is pending", null, {
+          customerId,
         });
       }
     }
