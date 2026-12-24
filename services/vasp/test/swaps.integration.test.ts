@@ -3,11 +3,119 @@ import { openDatabase } from "@ledgera/shared/db";
 import { requestId } from "@ledgera/shared/intent";
 import { eq, sql } from "drizzle-orm";
 import { type Hex, toHex, zeroAddress } from "viem";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { customers, swaps } from "../src/db/schema.ts";
 import { SwapStore } from "../src/db/swaps.ts";
+import { swapService } from "../src/swaps.ts";
 
 const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
+test.skipIf(!url)(
+  "waiting exchange approvals neither hide local orders nor starve later peers",
+  async () => {
+    if (!url) throw new Error("Disposable database required");
+    const db = await openDatabase(
+      url,
+      "swap_queue",
+      fileURLToPath(new URL("../src/db/migrations/", import.meta.url)),
+    );
+    try {
+      const store = new SwapStore(db.db);
+      const expiry = Math.floor(Date.now() / 1000) + 600;
+      const ids = Array.from({ length: 102 }, (_, i) =>
+        String(i + 1).padStart(3, "0"),
+      );
+      await db.db.insert(customers).values(
+        ids.map((id) => ({
+          id,
+          email: `${id}@example.test`,
+          familyName: "Test",
+          givenName: "Test",
+          dateOfBirth: "1980-01-01",
+          country: "JP",
+          addressLine: "Test",
+        })),
+      );
+      await db.db.insert(swaps).values(
+        ids.map((id) => {
+          const local = id === "101";
+          const nonce = toHex(Number(id), { size: 32 });
+          const taker = toHex(Number(id), { size: 20 });
+          return {
+            id: `q_${id}`,
+            customerId: id,
+            quoteHash: Buffer.from(nonce.slice(2), "hex"),
+            quote: {
+              maker: zeroAddress,
+              recipient: local ? taker : zeroAddress,
+              vaspId: 1,
+              beneficiaryVaspId: local ? 1 : 2,
+              exactOutput: false,
+              taker,
+              makerToken: zeroAddress,
+              takerToken: zeroAddress,
+              makerAmount: "1",
+              takerAmount: "150",
+              nonce,
+              expiry,
+            },
+            rate: "150",
+            status: "quoted" as const,
+          };
+        }),
+      );
+      for (const id of ids) await store.submit(id, `q_${id}`, requestId());
+      const plan = vi.fn().mockResolvedValue({
+        firstBlock: 1n,
+        requests: [{ from: zeroAddress }],
+      });
+      const approval = vi.fn().mockResolvedValue(undefined);
+      const forward = vi.fn().mockResolvedValue({
+        status: "accepted",
+        txHash: toHex(1, { size: 32 }),
+        seq: 1n,
+      });
+      const finality = vi.fn().mockResolvedValue({ excluded: "EXCLUDED" });
+      const worker = swapService(
+        store,
+        { signer: vi.fn() },
+        {
+          funding: vi.fn().mockResolvedValue({
+            eligible: true,
+            blocked: false,
+            frozen: 0n,
+            balance: 500n,
+          }),
+          plan,
+          chainHash: vi.fn(),
+          finalizedRequest: vi.fn(),
+          receipt: vi.fn(),
+        },
+        {
+          head: vi.fn().mockResolvedValue(0n),
+          find: vi.fn(),
+          forward,
+          finality,
+        },
+        { exchangeProof: approval },
+        1,
+      );
+      const sweep = () =>
+        worker.sweep(async () => true, new AbortController().signal);
+      await sweep();
+      expect(plan).toHaveBeenCalledTimes(1);
+      expect(forward).toHaveBeenCalledWith(expect.any(Array), "q_101");
+      await sweep();
+      expect(finality).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 12; i++) await sweep();
+      expect(new Set(approval.mock.calls.map(([row]) => row.id)).size).toBe(
+        101,
+      );
+      expect(plan).toHaveBeenCalledTimes(1);
+    } finally {
+      await db.close();
+    }
+  },
+);
 test.skipIf(!url)(
   "a wallet cannot submit competing orders; expiry and retries retain the signed terms",
   async () => {

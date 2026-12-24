@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
-import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { bytesToHex, type Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { QuoteWire } from "../quote-model.ts";
@@ -11,6 +11,7 @@ import { findWalletOperation, transferBytes } from "./transfers.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 export type Swap = typeof swaps.$inferSelect;
+export type SwapQueue = "signed" | "local" | "remote";
 type Change = Partial<
   Pick<
     Swap,
@@ -128,17 +129,32 @@ export class SwapStore {
       return updated;
     });
   }
-  async pending() {
+  async pending(
+    queue: SwapQueue,
+    ownId: number,
+    after: string | undefined,
+    limit: number,
+  ) {
+    const local = sql`(${swaps.quote}->>'beneficiaryVaspId')::bigint = ${ownId}`;
+    const scope =
+      queue === "signed"
+        ? isNotNull(swaps.forwardRequests)
+        : and(
+            isNull(swaps.forwardRequests),
+            queue === "local" ? local : sql`not (${local})`,
+          );
     return this.db
       .select()
       .from(swaps)
-      .where(eq(swaps.status, "submitted"))
-      .orderBy(
-        desc(isNotNull(swaps.forwardRequests)),
-        asc(swaps.updatedAt),
-        asc(swaps.id),
+      .where(
+        and(
+          eq(swaps.status, "submitted"),
+          scope,
+          after ? gt(swaps.id, after) : undefined,
+        ),
       )
-      .limit(100);
+      .orderBy(asc(swaps.id))
+      .limit(limit);
   }
   async prepare(row: Swap, sign: () => Promise<Change & { funding: object }>) {
     return this.db.transaction(async (tx) => {

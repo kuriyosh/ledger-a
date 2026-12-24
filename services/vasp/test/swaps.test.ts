@@ -93,7 +93,7 @@ function fixture(initial: Partial<Swap> = {}) {
   const store: Parameters<typeof swapService>[0] = {
     recordExpired: vi.fn(),
     prepare: vi.fn(),
-    pending: vi.fn(async () => [row]),
+    pending: vi.fn(async (queue) => (queue === "signed" ? [row] : [])),
     update: vi.fn(async (_, updates) => {
       row = { ...row, ...updates };
       return row;

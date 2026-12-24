@@ -1,6 +1,6 @@
 import { logService } from "@ledgera/shared/server";
 import { bytesToHex, type Hex } from "viem";
-import type { Swap, SwapStore } from "./db/swaps.ts";
+import type { Swap, SwapQueue, SwapStore } from "./db/swaps.ts";
 import { type TransferStore, transferBytes } from "./db/transfers.ts";
 import type { sequencerRelay } from "./sequencer-relay.ts";
 import type { swapChain } from "./swap-chain.ts";
@@ -21,6 +21,8 @@ export function swapService(
   >,
   ownId: number,
 ) {
+  const cursors: Partial<Record<SwapQueue, string>> = {};
+  const unsigned: SwapQueue[] = ["local", "remote"];
   async function settle(
     row: Swap,
     tracked: (position: Position) => Promise<boolean>,
@@ -197,8 +199,7 @@ export function swapService(
       signal: AbortSignal,
     ) {
       await store.recordExpired(now());
-      const pending = await store.pending();
-      for (const row of pending) {
+      async function advance(row: Swap) {
         signal.throwIfAborted();
         try {
           await process(row, tracked);
@@ -209,6 +210,16 @@ export function swapService(
           });
         }
       }
+
+      // Pending peer approvals do not change the swap row. Give each queue its own turn and cursor.
+      for (const queue of ["signed", ...unsigned] as const) {
+        const limit = queue === "remote" ? 8 : 100;
+        const rows = await store.pending(queue, ownId, cursors[queue], limit);
+        cursors[queue] = rows.length === limit ? rows.at(-1)?.id : undefined;
+        if (queue === "remote") await Promise.all(rows.map(advance));
+        else for (const row of rows) await advance(row);
+      }
+      unsigned.reverse();
     },
   };
 }
