@@ -31,6 +31,8 @@ type Customer = {
   familyName: string;
   givenName: string;
   kycStatus: string;
+  suspended: boolean;
+  suspensionPending: boolean;
   address: string | null;
 };
 type Approval = { memberId: number; txHash: string; blockNumber: string };
@@ -214,6 +216,14 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
               </div>
               <div className="button-row">
                 <Status value={customer.kycStatus} />
+                {customer.suspensionPending && (
+                  <span>停止処理中（出金停止済み）</span>
+                )}
+                {customer.suspended &&
+                  !customer.suspensionPending &&
+                  chain === registryAccountStatus.active && (
+                    <span>VASP 内で出金停止中</span>
+                  )}
                 {customer.address && (
                   <code title={customer.address}>
                     {shortAddress(customer.address)}
@@ -254,30 +264,34 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
                 )}
                 {customer.kycStatus === "approved" && (
                   <>
-                    {chain === registryAccountStatus.active && (
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={action.isPending}
-                        onClick={() =>
-                          action.mutate({ path: `${path}/suspend` })
-                        }
-                      >
-                        停止
-                      </button>
-                    )}
-                    {chain === registryAccountStatus.suspended && (
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={action.isPending}
-                        onClick={() =>
-                          action.mutate({ path: `${path}/reinstate` })
-                        }
-                      >
-                        停止を解除
-                      </button>
-                    )}
+                    {!customer.suspensionPending &&
+                      chain === registryAccountStatus.active && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={action.isPending}
+                          onClick={() =>
+                            action.mutate({ path: `${path}/suspend` })
+                          }
+                        >
+                          停止
+                        </button>
+                      )}
+                    {!customer.suspensionPending &&
+                      (chain === registryAccountStatus.suspended ||
+                        (chain === registryAccountStatus.active &&
+                          customer.suspended)) && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={action.isPending}
+                          onClick={() =>
+                            action.mutate({ path: `${path}/reinstate` })
+                          }
+                        >
+                          停止を解除
+                        </button>
+                      )}
                     {demo && customer.address && (
                       <button
                         type="button"

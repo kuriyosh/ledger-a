@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   exchangeRegistryAbi,
   kycRegistryAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
@@ -18,8 +18,9 @@ import {
 } from "viem";
 import type { z } from "zod";
 import type { registryChain } from "./chain.ts";
+import { exclusiveOrder } from "./db/pending.ts";
 import { quoteLifetime, type Swap, type SwapStore } from "./db/swaps.ts";
-import { claim, type IntentStore } from "./intents.ts";
+import type { IntentStore } from "./intents.ts";
 import {
   type QuoteInput,
   type QuoteWire,
@@ -98,10 +99,6 @@ export function quoteService(
   async function configure(input: z.infer<typeof swapSettingsInput>) {
     if (!maker || BigInt(input.allowance) >= maxUint256) throw unavailable();
     const id = input.requestId;
-    await db.transaction((tx) =>
-      claim(tx, id, "inventory", "terms", id, input),
-    );
-    const previous = await intents.load(id);
     const { yen, usd } = rfqRate.parse(input.rate);
     const validUntil = BigInt(now() + 86400);
     const offers = symbols.flatMap((sell) =>
@@ -117,11 +114,10 @@ export function quoteService(
         })),
     );
     const calls = symbols.map((token) => ({
-      signer: maker,
       to: contracts[token],
       gas: 100000n,
       data: encodeFunctionData({
-        abi: ledgerTokenAbi,
+        abi: managedCurrencyAbi,
         functionName: "approve",
         args: [
           contracts.exchangeExecutor,
@@ -130,7 +126,6 @@ export function quoteService(
       }),
     }));
     calls.push({
-      signer: maker,
       to: market.address,
       gas: 1200000n,
       data: encodeFunctionData({
@@ -139,29 +134,28 @@ export function quoteService(
         args: [offers],
       }),
     });
-    const result = previous
-      ? await intents.resolve(previous)
-      : await intents.forward(
-          (await chain.reader.signBatch(id, calls, now() + 300)).requests,
-          id,
-        );
+    const result = await exclusiveOrder(
+      db,
+      intents,
+      id,
+      "inventory",
+      "terms",
+      input,
+      () => chain.reader.signBatch(maker, id, calls, now() + 300),
+    );
     if (result.status === "rejected")
       throw new ServiceError(
         result.code,
         "交換条件を登録できません。自己勘定の登録と権限を確認してください。",
         422,
       );
-    const receipt =
-      result.status === "accepted"
-        ? await intents.finality(result.txHash, 8000)
-        : undefined;
-    if (!receipt)
+    if (result.status !== "accepted" || !result.receipt)
       throw new ServiceError(
         "PENDING",
         "交換条件の登録を確認しています。",
         503,
       );
-    if (receipt.status !== "0x1") throw unavailable();
+    if (result.receipt.status !== "0x1") throw unavailable();
     return settings();
   }
 

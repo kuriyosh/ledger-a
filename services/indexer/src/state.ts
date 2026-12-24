@@ -1,4 +1,4 @@
-import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
+import { kycRegistryAbi, managedCurrencyAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import { type Address, createPublicClient, type Hex, http } from "viem";
 
@@ -21,7 +21,7 @@ export function chainState(
       if (code === undefined || code === "0x") return 0n;
       return client.readContract({
         ...options,
-        abi: ledgerTokenAbi,
+        abi: managedCurrencyAbi,
         functionName: "balanceOf",
         args: [account],
       });

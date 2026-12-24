@@ -40,7 +40,7 @@ export function transactionParticipants(tx: ChainTransaction) {
   const call = calls(tx).find((entry) =>
     [
       "transfer",
-      "transferWithTravelRule",
+      "transferWithChainHash",
       "mint",
       "burn",
       "exchange",
@@ -66,13 +66,9 @@ export function transactionAmount(tx: ChainTransaction) {
   const token = calls(tx).find(
     (entry) =>
       ["tJPY", "tUSD", "MockUSDC"].includes(entry.contract) &&
-      [
-        "transfer",
-        "transferWithTravelRule",
-        "mint",
-        "burn",
-        "approve",
-      ].includes(entry.function),
+      ["transfer", "transferWithChainHash", "mint", "burn", "approve"].includes(
+        entry.function,
+      ),
   );
   const value =
     token?.args?.amount ?? token?.args?.value ?? token?.args?._value;

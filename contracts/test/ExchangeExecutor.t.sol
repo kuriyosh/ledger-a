@@ -2,11 +2,10 @@
 pragma solidity 0.8.28;
 
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Test} from "forge-std/Test.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
-import {LedgerToken} from "../src/LedgerToken.sol";
+import {ManagedCurrency} from "../src/ManagedCurrency.sol";
 import {TravelRuleCompliance} from "../src/TravelRuleCompliance.sol";
 import {TravelRuleAttestation, ITravelRuleCompliance} from "../src/interfaces/ITravelRuleCompliance.sol";
 import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegistry.sol";
@@ -18,8 +17,8 @@ import {MockUSDC} from "../src/MockUSDC.sol";
 contract ExchangeExecutorTest is Test {
     KycRegistry registry;
     LedgerForwarder forwarder;
-    LedgerToken yen;
-    LedgerToken usd;
+    ManagedCurrency yen;
+    ManagedCurrency usd;
     TravelRuleCompliance compliance;
     ExchangeRegistry market;
     ExchangeExecutor executor;
@@ -72,8 +71,8 @@ contract ExchangeExecutorTest is Test {
         _publish(address(usdc), 1, 160);
     }
 
-    function _token(string memory name) private returns (LedgerToken t) {
-        t = new LedgerToken(name, name, address(registry), address(compliance), address(forwarder), address(this));
+    function _token(string memory name) private returns (ManagedCurrency t) {
+        t = new ManagedCurrency(name, name, address(registry), address(compliance), address(forwarder), address(this));
         t.addAgent(address(this));
         compliance.bindToken(address(t));
         currencies.setCurrency(address(t), CurrencyRegistry.Kind.MANAGED);
@@ -103,25 +102,17 @@ contract ExchangeExecutorTest is Test {
         );
     }
 
-    function _batch(ExchangeExecutor.Order memory order, bytes memory proof)
+    function _managed(ExchangeExecutor.Order memory order, bytes memory proof)
         private
         view
-        returns (LedgerForwarder.ForwardRequestData[] memory calls)
+        returns (LedgerForwarder.ForwardRequestData memory request)
     {
-        calls = new LedgerForwarder.ForwardRequestData[](3);
-        calls[0] = _request(
-            address(yen),
-            abi.encodeCall(IERC20.approve, (address(executor), order.exactOutput ? order.limit : order.amount))
-        );
-        calls[1] = _request(
-            address(executor),
-            order.recipient == customer
-                ? abi.encodeCall(ExchangeExecutor.exchange, (order, ""))
-                : abi.encodeCall(ExchangeExecutor.exchangeTransfer, (order, "", proof))
-        );
-        calls[2] = _request(address(yen), abi.encodeCall(IERC20.approve, (address(executor), 0)));
-        bytes memory signature = _sign(CUSTOMER_KEY, forwarder.hashBatch(calls, customer));
-        for (uint256 i; i < 3; ++i) calls[i].signature = signature;
+        bytes memory previous = abi.encode(forwarder.chainHashes(customer));
+        bytes memory data = order.recipient == customer
+            ? abi.encodeCall(ExchangeExecutor.exchange, (order, previous))
+            : abi.encodeCall(ExchangeExecutor.exchangeTransfer, (order, previous, proof));
+        request = _request(address(executor), data);
+        request.signature = _sign(CUSTOMER_KEY, forwarder.hashRequest(request));
     }
 
     function _proof(ExchangeExecutor.Order memory order, bool normal) private view returns (bytes memory) {
@@ -168,35 +159,36 @@ contract ExchangeExecutorTest is Test {
 
     function testSlippageAndOneChainStep() public {
         ExchangeExecutor.Order memory o = _order();
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o, "");
+        LedgerForwarder.ForwardRequestData memory request = _managed(o, "");
         _publish(address(yen), 99, 16000);
         vm.expectRevert(ExchangeExecutor.LimitExceeded.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertEq(forwarder.chainHashes(customer), 0);
         _publish(address(yen), 101, 16000);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertEq(usd.balanceOf(customer), 101);
         assertEq(yen.balanceOf(INVENTORY), 16000);
         assertEq(usd.allowance(INVENTORY, address(executor)), 199);
-        assertEq(forwarder.chainHashes(customer), forwarder.hashBatch(calls, customer));
+        assertEq(forwarder.chainHashes(customer), forwarder.hashRequest(request));
         assertEq(forwarder.chainHashes(INVENTORY), 0);
-        calls = _batch(o, "");
+        request = _managed(o, "");
         vm.expectRevert(ExchangeExecutor.InvalidOrder.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
     }
 
-    function testExactOutputReleasesUnusedApproval() public {
+    function testExactOutputDebitsActualAmountWithoutApproval() public {
         ExchangeExecutor.Order memory o = _order();
         o.exactOutput = true;
         o.amount = 100;
         o.limit = 16000;
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o, "");
+        LedgerForwarder.ForwardRequestData memory request = _managed(o, "");
         _publish(address(yen), 1, 161);
         vm.expectRevert(ExchangeExecutor.LimitExceeded.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         _publish(address(yen), 1, 150);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertEq(yen.balanceOf(INVENTORY), 15000);
+        assertTrue(yen.authorizationState(customer, request.requestId));
         assertEq(usd.balanceOf(customer), 100);
         assertEq(yen.allowance(customer, address(executor)), 0);
     }
@@ -204,33 +196,34 @@ contract ExchangeExecutorTest is Test {
     function testRejectsMissingWrongTypeAndSubstitutedApprovals() public {
         ExchangeExecutor.Order memory o = _order();
         o.recipient = RECIPIENT;
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o, "");
+        LedgerForwarder.ForwardRequestData memory request = _managed(o, "");
         vm.expectRevert(ExchangeExecutor.InvalidApproval.selector);
-        forwarder.executeAll(calls);
-        calls = _batch(o, _proof(o, true));
+        forwarder.execute(request);
+        request = _managed(o, _proof(o, true));
         vm.expectPartialRevert(ITravelRuleCompliance.InvalidAttestationSigner.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         bytes memory approval = _proof(o, false);
         o.salt = bytes32(uint256(8));
-        calls = _batch(o, approval);
+        request = _managed(o, approval);
         vm.expectRevert(ITravelRuleCompliance.AttestationMismatch.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertEq(yen.balanceOf(customer), 32000);
     }
 
     function testRollbackIncludesTravelRuleAndApproval() public {
         ExchangeExecutor.Order memory o = _order();
         o.recipient = RECIPIENT;
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o, _proof(o, false));
+        LedgerForwarder.ForwardRequestData memory request = _managed(o, _proof(o, false));
         usd.setAddressFrozen(RECIPIENT, true);
-        vm.expectPartialRevert(LedgerToken.AccountFrozen.selector);
-        forwarder.executeAll(calls);
+        vm.expectPartialRevert(ManagedCurrency.AccountFrozen.selector);
+        forwarder.execute(request);
         assertFalse(compliance.isUsed(executor.hashOrder(o)));
         assertEq(yen.balanceOf(customer), 32000);
         assertEq(yen.allowance(customer, address(executor)), 0);
         assertEq(usd.allowance(INVENTORY, address(executor)), 300);
+        assertFalse(yen.authorizationState(customer, request.requestId));
         usd.setAddressFrozen(RECIPIENT, false);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertTrue(compliance.isUsed(executor.hashOrder(o)));
         assertEq(usd.balanceOf(RECIPIENT), 100);
     }
@@ -294,16 +287,16 @@ contract ExchangeExecutorTest is Test {
 
     function testRecipientAndProviderAreBoundBeforeAnyApproval() public {
         ExchangeExecutor.Order memory o = _order();
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o, "");
+        LedgerForwarder.ForwardRequestData memory request = _managed(o, "");
         o.recipient = RECIPIENT;
-        calls[1].data = abi.encodeCall(ExchangeExecutor.exchangeTransfer, (o, "", _proof(o, false)));
+        request.data = abi.encodeCall(ExchangeExecutor.exchangeTransfer, (o, "", _proof(o, false)));
         vm.expectRevert(LedgerForwarder.InvalidSignature.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         o.recipient = customer;
         o.inventory = address(123);
-        calls = _batch(o, "");
+        request = _managed(o, "");
         vm.expectRevert(ExchangeExecutor.InvalidOrder.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         assertEq(yen.allowance(customer, address(executor)), 0);
     }
 
@@ -336,10 +329,10 @@ contract ExchangeExecutorTest is Test {
     }
 
     function testExpiredTermsAndOrder() public {
-        LedgerForwarder.ForwardRequestData[] memory calls = _batch(_order(), "");
+        LedgerForwarder.ForwardRequestData memory request = _managed(_order(), "");
         vm.warp(1801);
         vm.expectRevert(ExchangeExecutor.InvalidOrder.selector);
-        forwarder.executeAll(calls);
+        forwarder.execute(request);
         vm.warp(2001);
         vm.expectRevert(ExchangeRegistry.Unavailable.selector);
         market.quote(3, address(yen), address(usd), false, 1000);

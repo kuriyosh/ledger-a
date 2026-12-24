@@ -26,7 +26,7 @@ import {
 } from "../../e2e/swaps.ts";
 import {
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "../../packages/abis/src/index.ts";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
 import {
@@ -81,7 +81,7 @@ async function customer(bank: string) {
     );
     if (user.kycStatus === "approved" && user.address) return user.address;
   }, "Customer KYC not confirmed");
-  return { token, address };
+  return { token, address, id: row.id };
 }
 const [a, b] = await Promise.all([customer(bankA), customer(bankB)]);
 const recipient = await customer(bankA);
@@ -300,10 +300,10 @@ async function sendUsd(amount: string) {
 }
 const one = await sendUsd("10000");
 const two = await sendUsd("20000");
-async function confirmed(row: Movement) {
+async function confirmed(row: Movement, owner = a) {
   const movement = await waitFor(async () => {
     const current = await api<Movement>(bankA, `/v1/me/transfers/${row.id}`, {
-      token: a.token,
+      token: owner.token,
     });
     assert.notEqual(current.status, "failed", current.errorCode);
     if (current.status === "confirmed") return current;
@@ -316,7 +316,22 @@ async function confirmed(row: Movement) {
   assert(call.functionName === "execute" && transaction.to);
   const message = call.args[0];
   assert.equal(message.requestId, forwardId(row.requestId));
-  assert.equal(message.from, a.address);
+  assert.equal(message.from, owner.address);
+  const debit = decodeFunctionData({
+    abi: managedCurrencyAbi,
+    data: message.data,
+  });
+  assert(debit.functionName === "transferWithChainHash");
+  assert.equal(debit.args[0], owner.address);
+  assert.equal(debit.args[3], message.prevChainHash);
+  assert(
+    await client.readContract({
+      address: message.to,
+      abi: managedCurrencyAbi,
+      functionName: "authorizationState",
+      args: [owner.address, message.requestId],
+    }),
+  );
   return {
     previous: message.prevChainHash,
     next: hashForwardRequest(
@@ -355,7 +370,7 @@ async function freezeRecipient(freeze: boolean) {
     maxFeePerGas: 1n,
     maxPriorityFeePerGas: 1n,
     data: encodeFunctionData({
-      abi: ledgerTokenAbi,
+      abi: managedCurrencyAbi,
       functionName: "setAddressFrozen",
       args: [recipient.address, freeze],
     }),
@@ -404,6 +419,69 @@ assert.equal(
 console.log(
   "Gateway rejection, asset-free signed cancellation and resumption passed",
 );
+const back = await api<Movement>(bankA, "/v1/me/transfers", {
+  token: recipient.token,
+  status: 202,
+  body: {
+    token: "tUSD",
+    toAddress: a.address,
+    amount: "7",
+    requestId: requestId(),
+  },
+});
+const returned = await confirmed(back, recipient);
+assert.equal(returned.previous, resumed.next);
+assert.equal(
+  await client.readContract({
+    address: contracts.ledgerForwarder,
+    abi: ledgerForwarderAbi,
+    functionName: "vaspChainHashes",
+    args: [1],
+  }),
+  returned.next,
+);
+console.log(
+  "ManagedCurrency signed debits share a VASP head across customers and currencies",
+);
+const stopPath = `/v1/admin/customers/${recipient.id}/suspend`;
+const stopId = requestId();
+const queued = await api<{ suspensionPending: boolean }>(bankA, stopPath, {
+  body: { requestId: stopId },
+  status: 202,
+});
+assert(queued.suspensionPending);
+const denied = await api<{ error: { code: string } }>(
+  bankA,
+  "/v1/me/transfers",
+  {
+    token: recipient.token,
+    body: { toAddress: a.address, amount: "1", token: "tUSD" },
+    status: 409,
+  },
+);
+assert.equal(denied.error.code, "ACCOUNT_SUSPENDED");
+await waitFor(async () => {
+  const state = await api<{ suspensionPending: boolean; suspended: boolean }>(
+    bankA,
+    "/v1/me",
+    { token: recipient.token },
+  );
+  if (state.suspended && !state.suspensionPending) return true;
+}, "Suspension did not settle");
+const stopped = await api<{ txHash: Hex }>(bankA, stopPath, {
+  body: { requestId: stopId },
+  status: 200,
+});
+assert(stopped.txHash);
+const reinstated = await api<{ suspended: boolean }>(
+  bankA,
+  `/v1/admin/customers/${recipient.id}/reinstate`,
+  { method: "POST", status: 200 },
+);
+assert.equal(reinstated.suspended, false);
+console.log(
+  "Durable suspension, debit hold, idempotent retry and reinstatement passed",
+);
 await verifyExchangeTransfer(a, b);
 const rawMint = await issuer.signTransaction({
   type: "eip1559",
@@ -417,7 +495,7 @@ const rawMint = await issuer.signTransaction({
   maxFeePerGas: 1n,
   maxPriorityFeePerGas: 1n,
   data: encodeFunctionData({
-    abi: ledgerTokenAbi,
+    abi: managedCurrencyAbi,
     functionName: "mint",
     args: [a.address, 100n],
   }),

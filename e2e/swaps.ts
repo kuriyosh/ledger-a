@@ -6,8 +6,9 @@ import {
   type PublicClient,
 } from "viem";
 import {
+  exchangeExecutorAbi,
   ledgerForwarderAbi,
-  ledgerTokenAbi,
+  managedCurrencyAbi,
 } from "../packages/abis/src/index.ts";
 import { requestId } from "../packages/shared/src/intent.ts";
 import { api, treasuryStatus, waitFor } from "./support.ts";
@@ -119,18 +120,31 @@ export async function verifySwaps(
     abi: ledgerForwarderAbi,
     data: tx.input,
   });
-  assert(decoded.functionName === "executeAll");
-  const calls = decoded.args[0];
-  assert.deepEqual(
-    calls.map((c) => c.from),
-    [user.address, user.address, user.address],
+  assert(decoded.functionName === "execute");
+  assert.equal(decoded.args[0].from, user.address);
+  const command = decoded.args[0];
+  const action = decodeFunctionData({
+    abi: exchangeExecutorAbi,
+    data: command.data,
+  });
+  assert.equal(action.functionName, "exchange");
+  assert.equal(action.args[1], command.prevChainHash);
+  const tokenIn = action.args[0].tokenIn;
+  assert.equal(
+    await client.readContract({
+      address: tokenIn,
+      abi: managedCurrencyAbi,
+      functionName: "authorizationState",
+      args: [user.address, command.requestId],
+    }),
+    true,
   );
   assert.equal(
     await client.readContract({
-      address: calls[0].to,
-      abi: ledgerTokenAbi,
+      address: tokenIn,
+      abi: managedCurrencyAbi,
       functionName: "allowance",
-      args: [user.address, calls[1].to],
+      args: [user.address, command.to],
     }),
     0n,
   );
@@ -148,7 +162,7 @@ export async function verifySwaps(
   assert.deepEqual(await balances(user), before);
   assert.deepEqual((await treasuryStatus("a")).balances, initial.balances);
   console.log(
-    "Automatic exchange: exact input/output, signed limits, rate improvement and temporary approvals passed",
+    "Automatic exchange: exact input/output, signed limits, rate improvement and managed debits without allowance passed",
   );
 }
 
@@ -175,14 +189,14 @@ export async function verifyExchangeTransfer(a: User, b: User) {
       (m) => m.requestId === row.requestId && m.status === "pending",
     )?.refId;
   }, "Exchange approval was not requested");
-  assert.equal((await balances(a)).tUSD, "969993");
+  assert.equal((await balances(a)).tUSD, "970000");
   await api("vasp-b", `/v1/admin/travel-rule/${ref}/approve`, {
     method: "POST",
   });
   const done = await settle(a, row);
   assert.equal(done.settledOut, "1500");
   assert.equal((await balances(b, "vasp-b")).tJPY, "1001500");
-  assert.equal((await balances(a)).tUSD, "969983");
+  assert.equal((await balances(a)).tUSD, "969990");
   await waitFor(async () => {
     const { messages } = await api<{ messages: { refId: Hex; txHash: Hex }[] }>(
       "vasp-a",

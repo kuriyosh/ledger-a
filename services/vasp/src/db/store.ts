@@ -6,7 +6,12 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
 import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
-import { walletLock } from "./pending.ts";
+import {
+  canSign,
+  orderLock,
+  pendingSuspensions,
+  walletLock,
+} from "./pending.ts";
 import { customers, registryRequests, sessions, wallets } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
@@ -48,6 +53,8 @@ const columns = {
   createdAt: customers.createdAt,
   updatedAt: customers.updatedAt,
   walletAddress: wallets.address,
+  suspended: sql<boolean>`coalesce(${wallets.suspended},false)`,
+  suspensionPending: sql<boolean>`exists(select 1 from (${pendingSuspensions}) s where s.resource=${customers.id})`,
 };
 
 function view<Row extends { walletAddress: Buffer | null }>({
@@ -214,6 +221,35 @@ export class VaspStore {
     });
   }
 
+  async queueSuspension(id: string, operation: string) {
+    // Record the hold before any network call. The signing worker can recover it from requests alone.
+    return this.db.transaction(async (tx) => {
+      await tx.execute(orderLock);
+      await tx.execute(walletLock(id));
+      const previous = await claim(tx, operation, "admin", "suspend", id, [
+        id,
+        "suspend",
+      ]);
+      const customer = await loadCustomer(tx, id);
+      if (customer.kycStatus !== "approved" || !customer.address)
+        throw new ServiceError(
+          "INVALID_KYC_STATE",
+          "Only registered customers can be suspended",
+          409,
+        );
+      return { customer, outcome: previous?.outcome };
+    });
+  }
+
+  async nextSuspension() {
+    const [row] = (
+      await this.db.execute<{ id: string; resource: string }>(
+        sql`${pendingSuspensions} order by id limit 1`,
+      )
+    ).rows;
+    return row;
+  }
+
   async nextRegistryRequest(): Promise<RegistryRequest | undefined> {
     const [row] = await this.db
       .select()
@@ -235,6 +271,7 @@ export class VaspStore {
   ): Promise<RegistryRequest | undefined> {
     return this.db.transaction(async (tx) => {
       await tx.execute(registryLock);
+      await tx.execute(orderLock);
       await tx.execute(walletLock(id));
       const customer = await loadCustomer(tx, id);
       const previous = await claim(tx, operation, "admin", action, id, [
@@ -270,6 +307,7 @@ export class VaspStore {
         .select({ customerId: registryRequests.customerId })
         .from(registryRequests)
         .limit(1);
+      if (active && action === "suspend") return;
       if (active)
         throw new ServiceError(
           "REGISTRY_OPERATION_PENDING",
@@ -277,6 +315,16 @@ export class VaspStore {
           409,
         );
 
+      if (
+        !(await canSign(tx, action === "suspend" ? "suspend" : "exclusive"))
+      ) {
+        if (action === "suspend") return;
+        throw new ServiceError(
+          "OPERATION_IN_PROGRESS",
+          "VASP transaction pending",
+          409,
+        );
+      }
       const validUntil = new Date(
         Math.floor(Date.now() / 1000) * 1000 + expiresInDays * 86_400_000,
       );
@@ -294,7 +342,13 @@ export class VaspStore {
         });
       }
       const signed = await sign(address, validUntil);
-      if (!signed) return unchanged();
+      if (!signed) {
+        if (action !== "register")
+          await tx.execute(
+            sql`update wallets set suspended=${action === "suspend"} where customer_id=${id}`,
+          );
+        return unchanged();
+      }
       if (action === "register") {
         await tx
           .update(wallets)
@@ -326,7 +380,12 @@ export class VaspStore {
         await tx.execute(
           sql`update requests set outcome=${JSON.stringify({ txHash: result?.txHash ?? null, errorCode: result?.success ? undefined : (result?.errorCode ?? "REGISTRY_REJECTED") })} where id=${pending.requestId}`,
         );
-      if (matched && result?.success && pending.action !== "register") {
+      // A rejected on-chain suspension must not silently reopen the local wallet.
+      if (
+        matched &&
+        (pending.action === "suspend" ||
+          (pending.action === "reinstate" && result?.success))
+      ) {
         await tx.execute(
           sql`update wallets set suspended=${pending.action === "suspend"} where customer_id=${pending.customerId}`,
         );

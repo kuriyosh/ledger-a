@@ -7,11 +7,58 @@ import {
 } from "@ledgera/shared/intent";
 import { sql } from "drizzle-orm";
 import { bytesToHex, type Hex } from "viem";
-import { claim } from "../intents.ts";
+import { claim, type IntentStore } from "../intents.ts";
 import type { Transfer } from "./transfers.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 type Tx = Pick<Database, "execute">;
+
+// Each VASP has its own schema. Lock the head before any wallet lock when assigning a predecessor.
+export const orderLock = sql`select singleton from vasp_chain for update`;
+
+export const pendingSuspensions = sql`select id,resource from requests where kind='suspend' and outcome is null`;
+
+export async function canSign(
+  tx: Tx,
+  operation: "transfer" | "suspend" | "exclusive" = "exclusive",
+) {
+  const { rows } = await tx.execute(sql`
+    select 1 from vasp_chain where exclusive_request is not null
+    union all select 1 from registry_requests
+    union all select 1 from (${pendingSuspensions}) s where ${operation !== "suspend"}
+    union all select 1 from swaps where status='submitted' and forward_requests is not null
+    union all select 1 from pending_transactions p join transfers t on t.id=p.transfer_id
+    where ${operation !== "transfer"} or t.status <> 'submitted' limit 1`);
+  return !rows.length;
+}
+
+export async function exclusiveOrder(
+  db: Database,
+  intents: Pick<IntentStore, "load" | "prepare" | "settleExclusive">,
+  id: string,
+  owner: "demo" | "inventory",
+  kind: "treasury:register" | "treasury:deposit" | "terms",
+  input: unknown,
+  build: () => Promise<ForwardPayload | ForwardPayload[]>,
+) {
+  const body = await db.transaction(async (tx) => {
+    await tx.execute(orderLock);
+    await claim(tx, id, owner, kind, id, input);
+    const previous = await intents.load(id, tx);
+    if (previous) return previous;
+    if (!(await canSign(tx)))
+      throw new ServiceError(
+        "OPERATION_IN_PROGRESS",
+        "VASP transaction pending",
+        409,
+      );
+    const signed = await intents.prepare(tx, id, await build());
+    // The HTTP handler may disappear before the Gateway's response reaches us.
+    await tx.execute(sql`update vasp_chain set exclusive_request=${id}`);
+    return signed;
+  });
+  return intents.settleExclusive(body, 8000);
+}
 
 export const walletLock = (customerId: string) =>
   sql`select pg_advisory_xact_lock(hashtext(current_schema() || ':wallet:' || ${customerId}))`;
@@ -30,7 +77,8 @@ export async function audit(tx: Tx, id: string, stage: string, data: object) {
 
 export async function ensureAvailable(tx: Tx, customerId: string) {
   const { rows } = await tx.execute(
-    sql`select 1 from registry_requests where customer_id=${customerId} and action='suspend' union all select 1 from wallets where customer_id=${customerId} and suspended`,
+    sql`select 1 from (${pendingSuspensions}) s where resource=${customerId}
+        union all select 1 from wallets where customer_id=${customerId} and suspended`,
   );
   if (rows.length)
     throw new ServiceError(
@@ -39,7 +87,7 @@ export async function ensureAvailable(tx: Tx, customerId: string) {
       409,
     );
   const failures = await tx.execute(
-    sql`select 1 from pending_transactions p join transfers t on t.id=p.transfer_id where p.customer_id=${customerId} and t.status='failed' limit 1`,
+    sql`select 1 from pending_transactions p join transfers t on t.id=p.transfer_id where t.status='failed' limit 1`,
   );
   if (failures.rows.length)
     throw new ServiceError(
@@ -53,8 +101,8 @@ export async function reservation(tx: Tx, row: Transfer, confirmed: Hex) {
   const id = row.customerId;
   const [state] = (
     await tx.execute<{ confirmed_hash: Hex; anticipated_hash: Hex }>(sql`
-    select h.confirmed_hash,h.anticipated_hash from transfer_heads h
-    where h.customer_id=${id} and exists(select 1 from pending_transactions where customer_id=h.customer_id)
+    select h.confirmed_hash,h.anticipated_hash from vasp_chain h
+    where exists(select 1 from pending_transactions)
   `)
   ).rows;
   // A finalized debit already counted in the balance must be reconciled before subtracting reservations.
@@ -78,9 +126,9 @@ export async function reserve(
   balances: { balance: bigint; frozen: bigint; reserved: bigint },
 ) {
   const { request, chainHash } = signed;
-  await tx.execute(sql`insert into transfer_heads(customer_id,confirmed_hash,anticipated_hash)
-    values(${row.customerId},${confirmed},${chainHash}) on conflict(customer_id)
-    do update set confirmed_hash=excluded.confirmed_hash,anticipated_hash=excluded.anticipated_hash`);
+  await tx.execute(
+    sql`update vasp_chain set confirmed_hash=${confirmed},anticipated_hash=${chainHash}`,
+  );
   await tx.execute(sql`insert into pending_transactions(transfer_id,customer_id,prev_hash,next_hash)
     values(${row.id},${row.customerId},${request.prevChainHash},${chainHash})`);
   await audit(tx, row.id.slice(3), "SIGNED", {
@@ -108,7 +156,7 @@ export async function settle(
       next_hash: Hex;
       confirmed_hash: Hex;
     }>(sql`
-    select p.prev_hash,p.next_hash,h.confirmed_hash from pending_transactions p join transfer_heads h using(customer_id)
+    select p.prev_hash,p.next_hash,h.confirmed_hash from pending_transactions p cross join vasp_chain h
     where transfer_id=${row.id}
   `)
   ).rows;
@@ -117,7 +165,7 @@ export async function settle(
     if (pending.confirmed_hash !== pending.prev_hash)
       throw new Error("Predecessor receipt has not been reconciled");
     await tx.execute(
-      sql`update transfer_heads set confirmed_hash=${pending.next_hash} where customer_id=${row.customerId}`,
+      sql`update vasp_chain set confirmed_hash=${pending.next_hash}`,
     );
     await tx.execute(
       sql`delete from pending_transactions where transfer_id=${row.id}`,
@@ -139,10 +187,10 @@ export async function settle(
   );
 }
 
-const failedHeads = sql`select h.customer_id,h.confirmed_hash,h.cancellation from transfer_heads h
-  where exists(select 1 from pending_transactions p where p.customer_id=h.customer_id)
-  and not exists(select 1 from pending_transactions p join transfers t on t.id=p.transfer_id
-    where p.customer_id=h.customer_id and t.status<>'failed')`;
+const failedHeads = sql`select p.customer_id,h.confirmed_hash,h.cancellation from vasp_chain h
+  join pending_transactions p on p.prev_hash=h.confirmed_hash
+  where not exists(select 1 from pending_transactions q join transfers t on t.id=q.transfer_id
+    where t.status<>'failed')`;
 
 export async function recoveries(db: Database) {
   return (await db.execute<{ customer_id: string }>(failedHeads)).rows.map(
@@ -156,12 +204,13 @@ export async function cancellation(
   sign: (id: string, expected: Hex) => Promise<Signed | undefined>,
 ) {
   return db.transaction(async (tx) => {
+    await tx.execute(orderLock);
     await tx.execute(walletLock(customerId));
     const [head] = (
       await tx.execute<{
         confirmed_hash: Hex;
         cancellation: Cancellation | null;
-      }>(sql`${failedHeads} and h.customer_id=${customerId}`)
+      }>(sql`${failedHeads} and p.customer_id=${customerId}`)
     ).rows;
     if (!head) return;
     if (head.cancellation) return head.cancellation;
@@ -171,7 +220,7 @@ export async function cancellation(
     const value = { id, request: signed.request, chainHash: signed.chainHash };
     await claim(tx, id, customerId, "cancel", id, head.confirmed_hash);
     await tx.execute(
-      sql`update transfer_heads set cancellation=${JSON.stringify(value)} where customer_id=${customerId}`,
+      sql`update vasp_chain set cancellation=${JSON.stringify(value)}`,
     );
     await audit(tx, id, "SIGNED", {
       ...signed,
@@ -188,17 +237,19 @@ export async function finishCancellation(
   proof?: { txHash: Hex; blockHash: Hex },
 ) {
   await db.transaction(async (tx) => {
+    await tx.execute(orderLock);
     await tx.execute(walletLock(customerId));
     const changed =
-      await tx.execute(sql`update transfer_heads set cancellation=null,
+      await tx.execute(sql`update vasp_chain set cancellation=null,
       confirmed_hash=coalesce(${proof ? cancel.chainHash : null},confirmed_hash),
       anticipated_hash=coalesce(${proof ? cancel.chainHash : null},anticipated_hash)
-      where customer_id=${customerId} and cancellation->>'id'=${cancel.id}`);
+      where exists (select 1 from pending_transactions p where p.customer_id=${customerId} and p.prev_hash=vasp_chain.confirmed_hash)
+      and cancellation->>'id'=${cancel.id}`);
     if (!changed.rowCount) return;
     await audit(tx, cancel.id, proof ? "CONFIRMED" : "FAILED", proof ?? {});
     if (!proof) return;
     const removed = await tx.execute<{ transfer_id: string }>(
-      sql`delete from pending_transactions where customer_id=${customerId} returning transfer_id`,
+      sql`delete from pending_transactions returning transfer_id`,
     );
     for (const row of removed.rows)
       await audit(tx, row.transfer_id.slice(3), "CANCELLED", {
