@@ -5,6 +5,8 @@ import { copyText } from "./browser";
 import { displayAmount, ErrorNotice, Section, shortAddress } from "./ui";
 
 export const walletTokens = ["tJPY", "tUSD"] as const;
+export const exchangeTokens = [...walletTokens, "mockUsdc"] as const;
+export type ExchangeToken = (typeof exchangeTokens)[number];
 export type WalletToken = (typeof walletTokens)[number];
 
 export function WalletBalances({
@@ -13,7 +15,7 @@ export function WalletBalances({
   error,
   children,
 }: {
-  balances?: Record<WalletToken, string>;
+  balances?: Record<ExchangeToken, string>;
   address?: string;
   error?: unknown;
   children?: ReactNode;
@@ -22,9 +24,9 @@ export function WalletBalances({
   return (
     <Section title="残高">
       <div className="balance-grid">
-        {walletTokens.map((symbol) => (
+        {exchangeTokens.map((symbol) => (
           <div key={symbol}>
-            <span>{symbol}</span>
+            <span>{symbol === "mockUsdc" ? "Mock USDC" : symbol}</span>
             <strong>{displayAmount(balances?.[symbol])}</strong>
           </div>
         ))}

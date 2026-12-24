@@ -24,8 +24,8 @@ contract TravelRuleComplianceTest is Test {
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
-        registry.registerVasp(1, VASP_A_ADMIN, vm.addr(1), "VASP A", "");
-        registry.registerVasp(2, VASP_B_ADMIN, vm.addr(2), "VASP B", "");
+        registry.registerVasp(1, VASP_A_ADMIN, vm.addr(1), "VASP A", "", 1);
+        registry.registerVasp(2, VASP_B_ADMIN, vm.addr(2), "VASP B", "", 1);
         vm.prank(VASP_A_ADMIN);
         registry.registerAccount(ORIGINATOR, AccountKind.CUSTOMER, 0);
         vm.startPrank(VASP_B_ADMIN);

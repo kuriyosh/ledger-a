@@ -122,7 +122,7 @@ export function intentStore(
       );
       await tx.execute(sql`insert into transfer_audit(request_id,stage,evidence)
         select id,'SUBMITTED',body from intents join requests using(id)
-        where id=${id} and kind in ('transfer','cancel')`);
+        where id=${id} and kind in ('transfer','cancel','swap','terms')`);
       return body;
     });
   }

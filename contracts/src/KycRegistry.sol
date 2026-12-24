@@ -13,6 +13,9 @@ import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol"
 import {RegistryLayout} from "./libraries/RegistryLayout.sol";
 
 contract KycRegistry is IKycRegistry, ERC2771Context {
+    uint8 public constant CUSTOMER_MANAGEMENT = 1;
+    uint8 public constant EXCHANGE = 2;
+
     modifier onlyConsortium() {
         if (msg.sender != consortium()) revert NotConsortium(msg.sender);
         _;
@@ -37,7 +40,8 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         address admin,
         address travelRuleSigner,
         string calldata name,
-        string calldata endpoint
+        string calldata endpoint,
+        uint8 permissions
     ) external onlyConsortium {
         RegistryLayout.Layout storage layout = RegistryLayout.get();
         if (layout.vasps[vaspId] != 0) revert VaspAlreadyRegistered(vaspId);
@@ -49,6 +53,36 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         layout.vaspEndpoint[vaspId] = endpoint;
         emit VaspRegistered(vaspId, admin, travelRuleSigner, name, endpoint, nextVersion);
         _registerAdmin(layout, vaspId, admin, nextVersion);
+        _permissions(layout, vaspId, permissions);
+    }
+
+    function _permissions(RegistryLayout.Layout storage layout, uint32 id, uint8 value) private {
+        if (value & ~(CUSTOMER_MANAGEMENT | EXCHANGE) != 0) revert InvalidPermissions(value);
+        layout.permissions[id] = value;
+        emit VaspPermissionsChanged(id, value, layout.version);
+    }
+
+    function setVaspPermissions(uint32 id, uint8 value) external onlyConsortium {
+        RegistryLayout.Layout storage layout = RegistryLayout.get();
+        _registeredVasp(layout, id);
+        if (value == layout.permissions[id]) return;
+        ++layout.version;
+        _permissions(layout, id, value);
+    }
+
+    function permissionsOf(uint32 id) public view returns (uint8) {
+        return RegistryLayout.get().permissions[id];
+    }
+
+    function canExchange(uint32 id) external view returns (bool) {
+        (VaspStatus status,,) = RegistryLayout.unpackVasp(RegistryLayout.get().vasps[id]);
+        return status == VaspStatus.ACTIVE && permissionsOf(id) & EXCHANGE != 0;
+    }
+
+    function _requirePermission(uint32 id, AccountKind kind) private view {
+        if (kind == AccountKind.CUSTOMER ? permissionsOf(id) & CUSTOMER_MANAGEMENT == 0 : permissionsOf(id) == 0) {
+            revert MissingPermission(id);
+        }
     }
 
     function setVaspStatus(uint32 vaspId, VaspStatus status) external onlyConsortium {
@@ -142,6 +176,7 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         _requireVaspActive(layout, vaspId);
         if (account == address(0)) revert ZeroAddress();
         if (kind != AccountKind.CUSTOMER && kind != AccountKind.VASP_TREASURY) revert InvalidKind(kind);
+        _requirePermission(vaspId, kind);
 
         AccountView memory current = getAccount(account);
         if (current.status != AccountStatus.NONE && current.status != AccountStatus.REVOKED) {
@@ -227,6 +262,7 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         (VaspStatus status, address admin, uint64 updatedAt) = RegistryLayout.unpackVasp(layout.vasps[vaspId]);
         return VaspView({
             status: status,
+            permissions: layout.permissions[vaspId],
             admin: admin,
             travelRuleSigner: layout.travelRuleSigner[vaspId],
             name: layout.vaspName[vaspId],
@@ -265,6 +301,8 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         if (entry.status != AccountStatus.ACTIVE || (entry.validUntil != 0 && block.timestamp > entry.validUntil)) {
             return false;
         }
+        if (entry.kind == AccountKind.CUSTOMER && permissionsOf(entry.vaspId) & CUSTOMER_MANAGEMENT == 0) return false;
+        if (entry.kind == AccountKind.VASP_TREASURY && permissionsOf(entry.vaspId) == 0) return false;
         (VaspStatus status,,) = RegistryLayout.unpackVasp(RegistryLayout.get().vasps[entry.vaspId]);
         return status == VaspStatus.ACTIVE;
     }
@@ -299,6 +337,7 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
             if (entry.kind != AccountKind.CUSTOMER && entry.kind != AccountKind.VASP_TREASURY) {
                 revert InvalidKind(entry.kind);
             }
+            _requirePermission(vaspId, entry.kind);
         }
     }
 

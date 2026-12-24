@@ -8,7 +8,7 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test } from "vitest";
-import { atomicSwapAbi, ledgerTokenAbi } from "../../abis/src/index.ts";
+import { exchangeExecutorAbi, ledgerTokenAbi } from "../../abis/src/index.ts";
 import { forwardId, signForwardBatch } from "../src/forward-request.ts";
 import {
   calldata,
@@ -16,7 +16,6 @@ import {
   requestId,
   validateCalls,
 } from "../src/intent.ts";
-import { signQuote } from "../src/quote.ts";
 
 const account = () => privateKeyToAccount(generatePrivateKey());
 const maker = account(),
@@ -27,7 +26,9 @@ const [yen, usd] = [account().address, account().address];
 const network = {
   chainId: 31337,
   relay: {
-    swap,
+    exchangeExecutor: swap,
+    exchangeRegistry: account().address,
+    mockUsdc: account().address,
     forwarder,
     tokens: [yen, usd],
     gateway: zeroAddress,
@@ -60,15 +61,11 @@ function approve(amount: bigint) {
 async function check(calls: ReturnType<typeof command>[], tamper = false) {
   const domain = { chainId: network.chainId, verifyingContract: forwarder };
   const signed = await Promise.all(
-    calls.map(async (call, index) => ({
+    calls.map(async (call) => ({
       ...call,
       gas: String(call.gas),
       value: "0",
-      signature: await signForwardBatch(
-        index === 1 ? maker : taker,
-        domain,
-        calls,
-      ),
+      signature: await signForwardBatch(taker, domain, calls),
     })),
   );
   if (tamper) signed[0].data = approve(1n);
@@ -85,47 +82,40 @@ async function check(calls: ReturnType<typeof command>[], tamper = false) {
   });
 }
 
-test("only permits the quoted treasury approval between the customer's two signed calls", async () => {
-  const quote = {
-    maker: maker.address,
-    taker: taker.address,
-    makerToken: usd,
-    takerToken: yen,
-    makerAmount: 1n,
-    takerAmount: 150n,
-    nonce: 5n,
-    expiry: BigInt(deadline),
+test("binds a temporary approval and reset to the signed exchange", async () => {
+  const order = {
+    vaspId: 2,
+    inventory: maker.address,
+    payer: taker.address,
+    recipient: taker.address,
+    tokenIn: yen,
+    tokenOut: usd,
+    exactOutput: false,
+    amount: 150n,
+    limit: 1n,
+    deadline: BigInt(deadline),
+    salt: zeroHash,
   };
-  const signature = await signQuote(
-    maker,
-    { chainId: network.chainId, verifyingContract: swap },
-    quote,
-  );
   const a = command(taker, yen, approve(150n));
-  const b = command(maker, usd, approve(1n));
-  const c = command(
+  const b = command(
     taker,
     swap,
     encodeFunctionData({
-      abi: atomicSwapAbi,
-      functionName: "fill",
-      args: [quote, signature],
+      abi: exchangeExecutorAbi,
+      functionName: "exchange",
+      args: [order, "0x"],
     }),
   );
-  await expect(check([a, b, c])).resolves.toMatchObject({
-    role: "swap",
-    maker: maker.address,
-  });
+  const c = command(taker, yen, approve(0n));
+  await expect(check([a, b, c])).resolves.toMatchObject({ role: "exchange" });
   await expect(check([a, b, c], true)).rejects.toThrow();
-  await expect(check([a, c, b])).rejects.toThrow();
-  await expect(check([a, b])).rejects.toThrow();
-  await expect(
-    check([a, command(maker, usd, approve(2n)), c]),
-  ).rejects.toThrow();
-  await expect(
-    check([a, command(account(), usd, approve(1n)), c]),
-  ).rejects.toThrow();
-  await expect(
-    check([a, command(maker, yen, approve(1n)), c]),
-  ).rejects.toThrow();
+  for (const calls of [
+    [a, c, b],
+    [a, b],
+    [a, b, a],
+    [command(taker, yen, approve(151n)), b, c],
+    [a, b, command(taker, usd, approve(0n))],
+    [a, command(maker, swap, b.data), c],
+  ])
+    await expect(check(calls)).rejects.toThrow();
 });

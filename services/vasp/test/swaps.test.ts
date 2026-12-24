@@ -58,6 +58,10 @@ function fixture(initial: Partial<Swap> = {}) {
     status: "submitted",
     quote: {
       maker: address,
+      recipient: address,
+      vaspId: 1,
+      beneficiaryVaspId: 1,
+      exactOutput: false,
       taker: address,
       makerToken: address,
       takerToken: address,
@@ -67,7 +71,8 @@ function fixture(initial: Partial<Swap> = {}) {
       nonce: hash,
     },
     quoteHash: transferBytes(hash),
-    makerSignature: transferBytes(signature),
+    settledIn: null,
+    settledOut: null,
     requestId: "0193f836-a000-7000-8000-000000000001",
     rate: "155.20",
     receiptSeq: null,
@@ -87,6 +92,7 @@ function fixture(initial: Partial<Swap> = {}) {
   };
   const store: Parameters<typeof swapService>[0] = {
     recordExpired: vi.fn(),
+    prepare: vi.fn(),
     pending: vi.fn(async () => [row]),
     update: vi.fn(async (_, updates) => {
       row = { ...row, ...updates };
@@ -95,8 +101,8 @@ function fixture(initial: Partial<Swap> = {}) {
   };
   const wallet = { signer: vi.fn() };
   const chain = {
-    fills: vi.fn(),
     plan: vi.fn(),
+    funding: vi.fn(),
     chainHash: vi.fn().mockResolvedValue(commands[0].prevChainHash),
     finalizedRequest: vi.fn<ReturnType<typeof swapChain>["finalizedRequest"]>(),
     receipt: vi.fn<ReturnType<typeof swapChain>["receipt"]>(),
@@ -107,7 +113,14 @@ function fixture(initial: Partial<Swap> = {}) {
     find: vi.fn(),
     forward: vi.fn(),
   };
-  const service = swapService(store, wallet, chain, sequencer);
+  const service = swapService(
+    store,
+    wallet,
+    chain,
+    sequencer,
+    { exchangeProof: vi.fn() },
+    1,
+  );
   const tracked = vi.fn().mockResolvedValue(true);
   return {
     store,
@@ -143,6 +156,8 @@ function receipt(
     logsBloom: "0x",
     matches: true,
     filled: status === "success",
+    settledIn: undefined,
+    settledOut: undefined,
   };
 }
 

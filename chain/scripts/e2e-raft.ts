@@ -19,7 +19,11 @@ import {
   treasuryStatus,
   waitFor,
 } from "../../e2e/support.ts";
-import { verifySwaps } from "../../e2e/swaps.ts";
+import {
+  verifyExchangeTransfer,
+  verifyExternal,
+  verifySwaps,
+} from "../../e2e/swaps.ts";
 import {
   ledgerForwarderAbi,
   ledgerTokenAbi,
@@ -400,6 +404,38 @@ assert.equal(
 console.log(
   "Gateway rejection, asset-free signed cancellation and resumption passed",
 );
+await verifyExchangeTransfer(a, b);
+const rawMint = await issuer.signTransaction({
+  type: "eip1559",
+  chainId: 202611,
+  to: contracts.mockUsdc,
+  nonce: await client.getTransactionCount({
+    address: issuer.address,
+    blockTag: "pending",
+  }),
+  gas: 120000n,
+  maxFeePerGas: 1n,
+  maxPriorityFeePerGas: 1n,
+  data: encodeFunctionData({
+    abi: ledgerTokenAbi,
+    functionName: "mint",
+    args: [a.address, 100n],
+  }),
+});
+const mintHash = await client.sendRawTransaction({
+  serializedTransaction: rawMint,
+});
+assert.equal(
+  (
+    await client.waitForTransactionReceipt({
+      hash: mintHash,
+      pollingInterval: 100,
+      timeout: 10000,
+    })
+  ).status,
+  "success",
+);
+await verifyExternal(a);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
   `/v1/receipts/${tx.txHash}`,

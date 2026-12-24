@@ -4,150 +4,227 @@ import {
   decodeFunctionData,
   type Hex,
   type PublicClient,
-  parseAbi,
 } from "viem";
-import { ledgerForwarderAbi } from "../packages/abis/src/index.ts";
+import {
+  ledgerForwarderAbi,
+  ledgerTokenAbi,
+} from "../packages/abis/src/index.ts";
 import { requestId } from "../packages/shared/src/intent.ts";
 import { api, treasuryStatus, waitFor } from "./support.ts";
 
+type User = { address: Address; token: string };
 type Swap = {
   id: string;
   requestId: string;
   status: string;
-  rate: string;
-  txHash: Hex | null;
-  errorCode: string | null;
-  quote: {
-    maker: Address;
-    taker: Address;
-    expiry: number;
-    makerToken: Address;
-    takerToken: Address;
-  };
+  txHash: Hex;
+  errorCode: string;
+  settledIn: string;
+  settledOut: string;
+  quote: { maker: Address; taker: Address; recipient: Address };
 };
+const settings = (bank: string, rate: string, enabled = true) =>
+  api(bank, "/v1/admin/swaps/settings", {
+    body: {
+      enabled,
+      rate,
+      allowance: enabled ? "10000000" : "0",
+      requestId: requestId(),
+    },
+  });
+const offer = (user: User, body: object, status = 201) =>
+  api<{ quoteId: string; buyAmount: string; sellAmount: string }>(
+    "vasp-a",
+    "/v1/me/swaps/quote",
+    { body, token: user.token, status },
+  );
+const submit = (user: User, quoteId: string, id = requestId(), status = 202) =>
+  api<Swap>("vasp-a", "/v1/me/swaps", {
+    body: { quoteId, requestId: id },
+    token: user.token,
+    status,
+  });
+const balances = (user: User, bank = "vasp-a") =>
+  api<{ tJPY: string; tUSD: string; mockUsdc: string }>(
+    bank,
+    "/v1/me/balances",
+    { token: user.token },
+  );
+function settle(user: User, row: Swap, status = "confirmed") {
+  return waitFor(async () => {
+    const result = await api<Swap>(
+      "vasp-a",
+      `/v1/me/requests/${row.requestId}`,
+      { token: user.token },
+    );
+    if (result.status === status) return result;
+    assert.equal(result.status, "submitted", result.errorCode ?? result.status);
+  }, "Exchange did not settle");
+}
+
 export async function verifySwaps(
   client: PublicClient,
-  user: { address: Address; token: string },
+  user: User,
   otherToken: string,
 ) {
-  const bank = "vasp-a";
-  const token = user.token;
-  const overview = () =>
-    api<{ settings: { rate: string }; swaps: Swap[] }>(bank, "/v1/admin/swaps");
-  const rate = (rate: string) =>
-    api(bank, "/v1/admin/swaps/settings", { body: { enabled: true, rate } });
-  const quote = (reverse = false) =>
-    api<{ quoteId: string; sellAmount: string; rate: string }>(
-      bank,
-      "/v1/me/swaps/quote",
-      {
-        token,
-        body: reverse
-          ? { sellToken: "tUSD", buyToken: "tJPY", buyAmount: "750000" }
-          : { sellToken: "tJPY", buyToken: "tUSD", buyAmount: "5000" },
-      },
-    );
-  const submit = (quoteId: string, id = requestId(), status = 202) =>
-    api<Swap>(bank, "/v1/me/swaps", {
-      token,
-      body: { quoteId, requestId: id },
-      status,
-    });
-  const decide = (id: string, action: string, status = 200) =>
-    api<Swap>(bank, `/v1/admin/swaps/${id}/${action}`, {
-      method: "POST",
-      status,
-    });
-  const cancel = (id: string, session = token, status = 200) =>
-    api<Swap>(bank, `/v1/me/swaps/${id}/cancel`, {
-      token: session,
-      method: "POST",
-      status,
-    });
-  const balances = () =>
-    api<{ tUSD: string; tJPY: string }>(bank, "/v1/me/balances", { token });
+  const before = await balances(user);
   const initial = await treasuryStatus("a");
-  const before = await balances();
-  const old = await quote();
-  await rate("150");
-  assert.equal(
-    (await api<{ settings: { rate: string } }>("vasp-b", "/v1/admin/swaps"))
-      .settings.rate,
-    "155.20",
+  const input = {
+    sellToken: "tJPY",
+    buyToken: "tUSD",
+    buyAmount: "5000",
+    vaspId: 1,
+  };
+  await offer(user, input, 409);
+  await settings("vasp-a", "150");
+  const excess = await offer(user, { ...input, buyAmount: "10000" });
+  const unfunded = await settle(
+    user,
+    await submit(user, excess.quoteId),
+    "failed",
   );
-  await submit(old.quoteId, requestId(), 409);
-  const cancelled = await submit((await quote()).quoteId);
-  await cancel(cancelled.id, otherToken, 404);
-  assert.equal((await cancel(cancelled.id)).status, "cancelled");
-  await decide(cancelled.id, "approve", 409);
-  const rejected = await submit((await quote()).quoteId);
-  assert.equal((await decide(rejected.id, "reject")).status, "rejected");
-  await cancel(rejected.id, token, 409);
-  const offer = await quote();
-  assert.equal(offer.sellAmount, "750000");
-  const first = await submit(offer.quoteId);
-  assert.equal(first.status, "pending");
-  assert.equal(first.txHash, null);
+  assert.equal(unfunded.errorCode, "INSUFFICIENT_AVAILABLE_BALANCE");
+  assert.equal(unfunded.txHash, null);
+  const stale = await offer(user, input);
+  assert.equal(stale.sellAmount, "750000");
+  await settings("vasp-a", "160");
+  const rejected = await settle(
+    user,
+    await submit(user, stale.quoteId),
+    "failed",
+  );
+  assert.equal(rejected.errorCode, "QUOTE_CHANGED");
+  assert.deepEqual(await balances(user), before);
+  const improved = await offer(user, input);
+  await settings("vasp-a", "150");
+  await submit(
+    { ...user, token: otherToken },
+    improved.quoteId,
+    requestId(),
+    404,
+  );
+  const first = await submit(user, improved.quoteId);
+  assert.equal(first.status, "submitted");
   assert.equal(first.quote.maker, initial.address);
   assert.equal(first.quote.taker, user.address);
-  assert(Math.abs(first.quote.expiry - Date.now() / 1000 - 600) < 5);
-  assert.equal((await submit(offer.quoteId, first.requestId)).id, first.id);
-  const excess = await submit((await quote()).quoteId);
-  await rate("160");
   assert.equal(
-    (await overview()).swaps.find((r) => r.id === first.id)?.rate,
-    "150",
+    (await submit(user, improved.quoteId, first.requestId)).id,
+    first.id,
   );
-  assert.deepEqual(await balances(), before);
-  assert.deepEqual((await treasuryStatus("a")).balances, initial.balances);
-  async function settle(row: Swap) {
-    const reply = await decide(row.id, "approve");
-    assert.equal(reply.status, "submitted", JSON.stringify(reply));
-    await decide(row.id, "approve", 409);
-    await cancel(row.id, token, 409);
-    const settled = await waitFor(async () => {
-      const state = await api<Swap>(bank, `/v1/me/requests/${row.requestId}`, {
-        token,
-      });
-      assert.notEqual(state.status, "failed", String(state.errorCode));
-      if (state.status === "confirmed") return state;
-    }, "swap not confirmed");
-    assert(settled.txHash);
-    const txn = await client.getTransaction({ hash: settled.txHash });
-    const decoded = decodeFunctionData({
-      abi: ledgerForwarderAbi,
-      data: txn.input,
-    });
-    assert(decoded.functionName === "executeAll");
-    const calls = decoded.args[0];
-    assert.deepEqual(
-      calls.map((c) => c.from),
-      [user.address, initial.address, user.address],
-    );
-    for (const approval of calls.slice(0, 2)) {
-      const allowance = await client.readContract({
-        address: approval.to,
-        abi: parseAbi([
-          "function allowance(address,address) view returns (uint256)",
-        ]),
-        functionName: "allowance",
-        args: [approval.from, calls[2].to],
-      });
-      assert.equal(allowance, 0n);
-    }
-  }
-  await settle(first);
-  assert.deepEqual(await balances(), { tJPY: "250000", tUSD: "1005000" });
-  assert.deepEqual((await treasuryStatus("a")).balances, {
-    tJPY: "750000",
-    tUSD: "2451789",
+  const settled = await settle(user, first);
+  assert.equal(settled.settledIn, "750000");
+  assert.equal(settled.settledOut, "5000");
+  const tx = await client.getTransaction({ hash: settled.txHash });
+  const decoded = decodeFunctionData({
+    abi: ledgerForwarderAbi,
+    data: tx.input,
   });
-  assert.equal((await decide(excess.id, "approve")).status, "failed");
-  await rate("150");
-  await settle(await submit((await quote(true)).quoteId));
-  assert.deepEqual(await balances(), before);
+  assert(decoded.functionName === "executeAll");
+  const calls = decoded.args[0];
+  assert.deepEqual(
+    calls.map((c) => c.from),
+    [user.address, user.address, user.address],
+  );
+  assert.equal(
+    await client.readContract({
+      address: calls[0].to,
+      abi: ledgerTokenAbi,
+      functionName: "allowance",
+      args: [user.address, calls[1].to],
+    }),
+    0n,
+  );
+  assert.deepEqual(await balances(user), {
+    tJPY: "250000",
+    tUSD: "1005000",
+    mockUsdc: "0",
+  });
+  const reverse = await offer(user, {
+    sellToken: "tUSD",
+    buyToken: "tJPY",
+    sellAmount: "5000",
+  });
+  await settle(user, await submit(user, reverse.quoteId));
+  assert.deepEqual(await balances(user), before);
   assert.deepEqual((await treasuryStatus("a")).balances, initial.balances);
   console.log(
-    "Manual swaps: self treasury, rates, decisions, no reservation, atomic settlement and zero allowances passed",
+    "Automatic exchange: exact input/output, signed limits, rate improvement and temporary approvals passed",
+  );
+}
+
+export async function verifyExchangeTransfer(a: User, b: User) {
+  await settings("vasp-b", "150");
+  const q = await offer(a, {
+    sellToken: "tUSD",
+    buyToken: "tJPY",
+    sellAmount: "10",
+    vaspId: 2,
+    recipient: b.address,
+    beneficiaryName: {
+      primaryIdentifier: "RaftPrivacyTest",
+      secondaryIdentifier: "Test",
+    },
+  });
+  const row = await submit(a, q.quoteId);
+  assert.equal(row.quote.maker, (await treasuryStatus("b")).address);
+  const ref = await waitFor(async () => {
+    const { messages } = await api<{
+      messages: { refId: Hex; requestId: string; status: string }[];
+    }>("vasp-b", "/v1/admin/travel-rule?direction=in");
+    return messages.find(
+      (m) => m.requestId === row.requestId && m.status === "pending",
+    )?.refId;
+  }, "Exchange approval was not requested");
+  assert.equal((await balances(a)).tUSD, "969993");
+  await api("vasp-b", `/v1/admin/travel-rule/${ref}/approve`, {
+    method: "POST",
+  });
+  const done = await settle(a, row);
+  assert.equal(done.settledOut, "1500");
+  assert.equal((await balances(b, "vasp-b")).tJPY, "1001500");
+  assert.equal((await balances(a)).tUSD, "969983");
+  await waitFor(async () => {
+    const { messages } = await api<{ messages: { refId: Hex; txHash: Hex }[] }>(
+      "vasp-a",
+      "/v1/admin/travel-rule?direction=out",
+    );
+    return messages.some((m) => m.refId === ref && m.txHash === done.txHash)
+      ? true
+      : undefined;
+  }, "Exchange approval was not reconciled");
+  console.log(
+    "Exchange transfer through another VASP, beneficiary approval and reconciliation passed",
+  );
+}
+
+export async function verifyExternal(a: User) {
+  const before = await balances(a);
+  const buy = await offer(a, {
+    sellToken: "mockUsdc",
+    buyToken: "tUSD",
+    sellAmount: "100",
+  });
+  await settle(a, await submit(a, buy.quoteId));
+  assert.equal((await balances(a)).mockUsdc, "0");
+  const sell = await offer(a, {
+    sellToken: "tUSD",
+    buyToken: "mockUsdc",
+    buyAmount: "100",
+  });
+  await settle(a, await submit(a, sell.quoteId));
+  assert.deepEqual(await balances(a), before);
+  await api("vasp-a", "/v1/me/transfers", {
+    token: a.token,
+    body: { token: "mockUsdc", amount: "1", toAddress: a.address },
+    status: 400,
+  });
+  await settings("vasp-a", "150", false);
+  await offer(
+    a,
+    { sellToken: "mockUsdc", buyToken: "tUSD", sellAmount: "100" },
+    409,
+  );
+  console.log(
+    "ERC-3009, inventory allowance, terms deactivation and standalone transfer rejection passed",
   );
 }

@@ -23,7 +23,6 @@ import {
 import {
   customers,
   processedBlocks,
-  quotesIssued,
   swaps,
   transfers,
   travelRuleMessages,
@@ -410,11 +409,7 @@ export class TransferStore {
     return row ? { number: row.number, hash: bytesToHex(row.hash) } : undefined;
   }
 
-  async saveBlock(
-    block: TransferBlock,
-    events: IncomingTransfer[],
-    fills: Array<{ quoteHash: Hex; transactionHash: Hex }> = [],
-  ) {
+  async saveBlock(block: TransferBlock, events: IncomingTransfer[]) {
     await this.db.transaction(async (tx) => {
       await tx
         .insert(processedBlocks)
@@ -431,15 +426,6 @@ export class TransferStore {
         .limit(1);
       if (conflict)
         throw new Error("Block conflicts with finalized wallet registration");
-      for (const fill of fills) {
-        await tx
-          .update(quotesIssued)
-          .set({
-            filledTxHash: transferBytes(fill.transactionHash),
-            filledBlockNumber: block.number,
-          })
-          .where(eq(quotesIssued.quoteHash, transferBytes(fill.quoteHash)));
-      }
       if (!events.length) return;
       const addresses = [
         ...new Set(events.map((event) => event.to.toLowerCase() as Address)),

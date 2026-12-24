@@ -16,7 +16,9 @@ ForwardRequest(address from,address to,uint256 value,uint256 gas,bytes32 prevCha
 
 `requestId` は UUID のハイフンを除いた 16 バイト。署名対象のダイジェストが次の取引連鎖ハッシュになる。初期値はゼロで、署名者ごとに全通貨で 1 本を共有する。通常の操作は `to` と `data` で指定する。キャンセルだけは `to` がゼロアドレス、`gas` が 0、`data` が空で、外部コントラクトを呼ばない。どちらも `value` は 0 である。
 
-開発環境の `AtomicSwap` では、双方の承認と約定をまとめて署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。各署名者は `ForwardBatch(address from,bytes32 requestsHash)` に署名する。同じ署名者が複数回登場してもハッシュは 1 回だけ進む。承認だけを取り出して実行することはできない。
+管理通貨を支払う両替では、顧客が `approve`、`exchange` または `exchangeTransfer`、残りの承認枠をゼロにする `approve` をまとめて署名する。両替事業者の自己勘定は、条件の登録時に各通貨の在庫承認枠と `setTerms` を一括で署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。各署名者は `ForwardBatch(address from,bytes32 requestsHash)` に署名する。同じ署名者が複数回登場してもハッシュは 1 回だけ進む。承認だけを取り出して実行することはできない。
+
+Mock USDC を支払う顧客は、[両替指図のハッシュ](../packages/shared/src/quote.ts)を nonce に使い、`ReceiveWithAuthorization` にも署名する。受取先は `ExchangeExecutor` に限定する。両替指図のハッシュにはチェーン ID、執行コントラクト、事業者、在庫口座、支払者、最終受取人、通貨ペア、数量条件、期限、乱数を含める。必要なトラベルルール承認は、同じハッシュを参照 ID とする `ExchangeAttestation` に署名し、通常送金の承認と区別する。
 
 ## Gateway への提出
 

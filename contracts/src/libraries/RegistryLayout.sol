@@ -20,6 +20,7 @@ library RegistryLayout {
         mapping(uint32 => string) vaspName;
         mapping(uint32 => string) vaspEndpoint;
         mapping(address => uint32) adminVaspIdPlus1;
+        mapping(uint32 => uint8) permissions;
     }
 
     function get() internal pure returns (Layout storage layout) {

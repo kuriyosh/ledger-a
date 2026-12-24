@@ -1,9 +1,12 @@
 import {
-  atomicSwapAbi,
   consortiumSafeAbi,
+  currencyRegistryAbi,
+  exchangeExecutorAbi,
+  exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
+  mockUsdcAbi,
   travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
@@ -58,7 +61,10 @@ export type Event = {
 };
 
 const abis: Record<Contract, Abi> = {
-  atomicSwap: atomicSwapAbi,
+  exchangeExecutor: exchangeExecutorAbi,
+  exchangeRegistry: exchangeRegistryAbi,
+  currencyRegistry: currencyRegistryAbi,
+  mockUsdc: mockUsdcAbi,
   consortiumSafe: consortiumSafeAbi,
   kycRegistry: kycRegistryAbi,
   ledgerForwarder: ledgerForwarderAbi,
@@ -68,7 +74,10 @@ const abis: Record<Contract, Abi> = {
 };
 
 const labels: Record<Contract, string> = {
-  atomicSwap: "AtomicSwap",
+  exchangeExecutor: "ExchangeExecutor",
+  exchangeRegistry: "ExchangeRegistry",
+  currencyRegistry: "CurrencyRegistry",
+  mockUsdc: "MockUSDC",
   consortiumSafe: "ConsortiumSafe",
   kycRegistry: "KycRegistry",
   ledgerForwarder: "LedgerForwarder",
@@ -96,8 +105,10 @@ function named(inputs: readonly AbiParameter[], values: readonly unknown[]) {
   );
 }
 
-export function isToken(contract: Contract): contract is "tJPY" | "tUSD" {
-  return contract === "tJPY" || contract === "tUSD";
+export function isToken(
+  contract: Contract,
+): contract is "tJPY" | "tUSD" | "mockUsdc" {
+  return contract === "tJPY" || contract === "tUSD" || contract === "mockUsdc";
 }
 
 function kind(
@@ -113,10 +124,13 @@ function kind(
   const calls = call?.inner ?? (call ? [call] : []);
   if (
     calls.some(
-      (item) => item.contract === "atomicSwap" && item.function === "fill",
+      (item) =>
+        item.contract === "exchangeExecutor" &&
+        (item.function === "exchange" || item.function === "exchangeTransfer"),
     ) ||
     events.some(
-      (item) => item.contract === "atomicSwap" && item.name === "Filled",
+      (item) =>
+        item.contract === "exchangeExecutor" && item.name === "Exchanged",
     )
   )
     return "SWAP";

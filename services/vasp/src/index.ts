@@ -77,19 +77,24 @@ const sequencer = sequencerRelay(
 const maker = env.TREASURY_PRIVATE_KEY
   ? privateKeyToAccount(env.TREASURY_PRIVATE_KEY)
   : undefined;
-await swapStore.initialize(env.RFQ_RATE_JPY_PER_USD);
+
 const quotes = quoteService(
   swapStore,
   chain,
   deployments,
   env.VASP_ID,
-  maker?.address,
+  maker,
+  intents,
+  database.db,
+  env.RFQ_RATE_JPY_PER_USD,
 );
 const swaps = swapService(
   swapStore,
   transferStore,
-  swapChain(chain.client, deployments, transferReader, maker),
+  swapChain(chain.client, deployments, transferReader),
   sequencer,
+  travelRule,
+  env.VASP_ID,
 );
 const transfers = transferService(
   transferStore,
@@ -105,6 +110,7 @@ const alerts = alertService(
   {
     tUSD: deployments.contracts.tUSD,
     tJPY: deployments.contracts.tJPY,
+    mockUsdc: deployments.contracts.mockUsdc,
   },
   {
     ownId: env.VASP_ID,
@@ -114,6 +120,7 @@ const alerts = alertService(
       thresholds: {
         tUSD: env.AML_THRESHOLD_TUSD,
         tJPY: env.AML_THRESHOLD_TJPY,
+        mockUsdc: env.AML_THRESHOLD_TUSD,
       },
       watchlist: env.AML_WATCHLIST,
     },
@@ -137,6 +144,7 @@ const app = vaspApp(
   quotes,
   alerts,
   intents,
+  env.VASP_ID,
 );
 intents.routes(app, env.INTENT_AUDIT_KEY);
 if (env.DEMO_KEY && maker)

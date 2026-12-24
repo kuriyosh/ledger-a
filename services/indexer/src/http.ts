@@ -82,7 +82,9 @@ export function indexerRoutes(
   contracts: Deployment["contracts"],
 ) {
   const token = z.union([
-    z.enum(["tJPY", "tUSD"]).transform((symbol) => contracts[symbol]),
+    z
+      .enum(["tJPY", "tUSD", "mockUsdc"])
+      .transform((symbol) => contracts[symbol]),
     address,
   ]);
   app.get("/v1/status", async (c) => c.json(await chain.status()));

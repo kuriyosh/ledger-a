@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export type AlertRule = "LARGE_AMOUNT" | "WATCHLIST";
-export type TokenSymbol = "tUSD" | "tJPY";
+export type TokenSymbol = "tUSD" | "tJPY" | "mockUsdc";
 export type AmlSettings = {
   thresholds: Readonly<Record<TokenSymbol, bigint>>;
   watchlist: readonly string[];

@@ -29,6 +29,7 @@ const name = z.object({
 const expiry = z.int().positive();
 
 export const travelMessage = z.object({
+  exchange: z.literal(true).optional(),
   refId: refIdInput,
   requestId: z.uuidv7().lowercase().optional(),
   originatorVaspId: vaspId,
@@ -55,6 +56,7 @@ export const travelMessage = z.object({
 });
 
 export const attestationInput = z.object({
+  exchange: z.literal(true).optional(),
   refId: refIdInput,
   originator: checkedAddress,
   beneficiary: checkedAddress,
@@ -91,6 +93,7 @@ export function proofOf(message: TravelMessage): AttestationWire {
     token,
     amount,
     expiry,
+    ...(message.exchange && { exchange: true as const }),
     originator: message.originator.address,
     beneficiary: message.beneficiary.address,
   };

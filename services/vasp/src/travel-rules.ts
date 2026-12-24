@@ -20,6 +20,7 @@ import {
 } from "viem";
 import type { registryChain } from "./chain.ts";
 import type { VaspStore } from "./db/store.ts";
+import type { Swap } from "./db/swaps.ts";
 import { outgoingRequestId, type Transfer } from "./db/transfers.ts";
 import { peerView, type TravelRuleStore } from "./db/travel-rules.ts";
 import type { transferChain } from "./transfer-chain.ts";
@@ -32,6 +33,9 @@ import {
   proofTyped,
   type TravelMessage,
 } from "./travel-rule-model.ts";
+
+const managesCustomers = (vasp: { status: number; permissions: number }) =>
+  vasp.status === 1 && (vasp.permissions & 1) !== 0;
 
 const root = "/vasp/v1/travel-rule/transfers";
 const now = () => Math.floor(Date.now() / 1000);
@@ -73,7 +77,7 @@ export function travelRuleService(
   const confirmationBatchSize = 20;
   let confirmationCursor: Buffer | undefined;
   const tokens = new Map(
-    (["tJPY", "tUSD"] as const).map((symbol) => [
+    (["tJPY", "tUSD", "mockUsdc"] as const).map((symbol) => [
       deployment.contracts[symbol].toLowerCase(),
       symbol,
     ]),
@@ -161,10 +165,106 @@ export function travelRuleService(
       : peerView(row);
   }
 
+  function originator(
+    customer: Awaited<ReturnType<typeof customers.customer>>,
+  ) {
+    if (!customer.address) throw Error("Missing originator");
+    return {
+      address: customer.address,
+      naturalPerson: {
+        name: {
+          primaryIdentifier: customer.familyName,
+          secondaryIdentifier: customer.givenName,
+        },
+        dateOfBirth: customer.dateOfBirth,
+        geographicAddress: {
+          country: customer.country,
+          addressLine: customer.addressLine,
+        },
+        customerIdentification: customer.id,
+      },
+    };
+  }
+  async function advance(
+    stored: Awaited<ReturnType<TravelRuleStore["message"]>>,
+    row?: Transfer,
+  ) {
+    const refId = stored.payload.refId;
+    if (stored.payload.expiry <= now()) {
+      await store.advance(row, refId, { status: "expired" });
+      return;
+    }
+    const [local, peer] = await Promise.all([
+      registry.vasp(ownId),
+      registry.vasp(stored.counterpartyVaspId),
+    ]);
+    if (!managesCustomers(local) || !managesCustomers(peer)) return;
+    const exchange = stored.deliveredAt
+      ? await transmit(peer.endpoint, `${root}/${refId}`)
+      : await transmit(peer.endpoint, root, stored.payload);
+    if (exchange?.response.status !== 200) return;
+    const body = await verifyHttpResponse(exchange.response, exchange.digest, {
+      vaspId: stored.counterpartyVaspId,
+      signer: peer.travelRuleSigner,
+    });
+    const result = peerReply.safeParse(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)),
+    );
+    if (!result.success || result.data.refId !== refId) return;
+    if (stored.payload.expiry <= now()) {
+      await store.advance(row, refId, { status: "expired" });
+      return;
+    }
+    if (result.data.status === "pending") await store.advance(row, refId);
+    if (result.data.status === "rejected")
+      await store.advance(row, refId, { status: "rejected" });
+    if (
+      result.data.status === "approved" &&
+      (await approved(stored.payload, result.data, peer.travelRuleSigner))
+    )
+      await store.advance(row, refId, result.data);
+  }
+
   return {
+    async exchangeProof(row: Swap) {
+      const q = row.quote;
+      if (!row.requestId || !q.beneficiaryName)
+        throw Error("Missing exchange beneficiary");
+      const refId = bytesToHex(row.quoteHash);
+      let message = await store.exchange({
+        exchange: true,
+        refId,
+        requestId: row.requestId,
+        originatorVaspId: ownId,
+        beneficiaryVaspId: q.beneficiaryVaspId,
+        token: q.makerToken,
+        amount: q.makerAmount,
+        expiry: Math.min(q.expiry, now() + ttl),
+        originator: originator(await customers.customer(row.customerId)),
+        beneficiary: {
+          address: q.recipient,
+          naturalPerson: { name: q.beneficiaryName },
+        },
+      });
+      if (message.status === "pending") {
+        await advance(message);
+        message = await store.message(refId, "out");
+      }
+      if (message.status === "pending") return;
+      if (
+        !message.attestation ||
+        !message.signature ||
+        message.payload.expiry <= now()
+      )
+        return null;
+      return {
+        attestation: proofTyped(message.attestation),
+        signature: bytesToHex(message.signature),
+      };
+    },
     async resolveVasp(id: number) {
       const vasp = await registry.vasp(id);
-      return { active: vasp.status === 1, signer: vasp.travelRuleSigner };
+      return { active: managesCustomers(vasp), signer: vasp.travelRuleSigner };
     },
     responseHeaders(requestDigest: Hex, status: number, body: string) {
       return signHttpResponse(
@@ -260,21 +360,7 @@ export function travelRuleService(
         token: getAddress(bytesToHex(row.token)),
         amount: row.amount.toString(),
         expiry: now() + ttl,
-        originator: {
-          address: customer.address,
-          naturalPerson: {
-            name: {
-              primaryIdentifier: customer.familyName,
-              secondaryIdentifier: customer.givenName,
-            },
-            dateOfBirth: customer.dateOfBirth,
-            geographicAddress: {
-              country: customer.country,
-              addressLine: customer.addressLine,
-            },
-            customerIdentification: customer.id,
-          },
-        },
+        originator: originator(customer),
         beneficiary: {
           address: getAddress(bytesToHex(row.counterpartyAddress)),
           naturalPerson: { name: row.beneficiaryName },
@@ -286,40 +372,7 @@ export function travelRuleService(
       if (!row.refId) throw new Error("Travel Rule transfer has no reference");
       const refId = bytesToHex(row.refId);
       const stored = await store.message(refId, "out");
-      if (stored.payload.expiry <= now()) {
-        await store.advance(row, refId, { status: "expired" });
-        return;
-      }
-      const peer = await registry.vasp(stored.counterpartyVaspId);
-      if (peer.status !== 1) return;
-      const exchange = stored.deliveredAt
-        ? await transmit(peer.endpoint, `${root}/${refId}`)
-        : await transmit(peer.endpoint, root, stored.payload);
-      if (exchange?.response.status !== 200) return;
-      const body = await verifyHttpResponse(
-        exchange.response,
-        exchange.digest,
-        {
-          vaspId: stored.counterpartyVaspId,
-          signer: peer.travelRuleSigner,
-        },
-      );
-      const result = peerReply.safeParse(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)),
-      );
-      if (!result.success || result.data.refId !== refId) return;
-      if (stored.payload.expiry <= now()) {
-        await store.advance(row, refId, { status: "expired" });
-        return;
-      }
-      if (result.data.status === "pending") await store.advance(row, refId);
-      if (result.data.status === "rejected")
-        await store.advance(row, refId, { status: "rejected" });
-      if (
-        result.data.status === "approved" &&
-        (await approved(stored.payload, result.data, peer.travelRuleSigner))
-      )
-        await store.advance(row, refId, result.data);
+      await advance(stored, row);
     },
     async approval(row: Transfer) {
       if (!row.refId)
@@ -352,7 +405,7 @@ export function travelRuleService(
         const refId = bytesToHex(row.refId);
         const hash = bytesToHex(row.hash);
         const peer = await registry.vasp(row.peer);
-        if (peer.status !== 1) continue;
+        if (!managesCustomers(peer)) continue;
         const exchange = await transmit(
           peer.endpoint,
           `${root}/${refId}/confirm`,

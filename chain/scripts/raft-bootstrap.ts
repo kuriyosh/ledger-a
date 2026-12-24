@@ -76,7 +76,9 @@ export async function initialize(dir: string) {
       tokens: [6n, 7n].map((nonce) =>
         getContractAddress({ from: admin, nonce }),
       ),
-      swap: getContractAddress({ from: admin, nonce: 8n }),
+      exchangeRegistry: getContractAddress({ from: admin, nonce: 9n }),
+      exchangeExecutor: getContractAddress({ from: admin, nonce: 10n }),
+      mockUsdc: getContractAddress({ from: admin, nonce: 11n }),
       forwarder: getContractAddress({ from: admin, nonce: 4n }),
       salt: `0x${randomBytes(32).toString("hex")}` as Hex,
     },
@@ -116,11 +118,25 @@ export async function deploy(dir: string, url: string) {
       "LedgerForwarder",
       "TravelRuleCompliance",
       "LedgerToken",
-      "AtomicSwap",
+      "CurrencyRegistry",
+      "ExchangeRegistry",
+      "ExchangeExecutor",
+      "MockUSDC",
     ].map(artifact),
   );
-  const [kyc, proxy, safe, safeProxy, forwarder, compliance, token, swap] =
-    constructors;
+  const [
+    kyc,
+    proxy,
+    safe,
+    safeProxy,
+    forwarder,
+    compliance,
+    token,
+    currency,
+    market,
+    executor,
+    external,
+  ] = constructors;
   const plan: { data: Hex; to?: Address; gas: bigint }[] = [];
   function create(contract: typeof kyc, ...args: unknown[]) {
     const address = getContractAddress({
@@ -195,10 +211,28 @@ export async function deploy(dir: string, url: string) {
     ledgerForwarder,
     admin.address,
   );
-  const atomicSwap = create(swap, ledgerForwarder, admin.address);
+  const currencyRegistry = create(currency, registry);
+  const exchangeRegistry = create(market, currencyRegistry, ledgerForwarder);
+  const exchangeExecutor = create(
+    executor,
+    exchangeRegistry,
+    travelRuleCompliance,
+    ledgerForwarder,
+  );
+  const mockUsdc = create(external, address("ISSUER"), ledgerForwarder);
+  assert.deepEqual(
+    { exchangeRegistry, exchangeExecutor, mockUsdc },
+    {
+      exchangeRegistry: relay.exchangeRegistry,
+      exchangeExecutor: relay.exchangeExecutor,
+      mockUsdc: relay.mockUsdc,
+    },
+  );
+  call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
+  call(travelRuleCompliance, compliance, "bindExecutor", exchangeExecutor);
   for (const target of [tJPY, tUSD]) {
     call(travelRuleCompliance, compliance, "bindToken", target);
-    call(atomicSwap, swap, "setSupportedToken", target, true);
+    call(currencyRegistry, currency, "setCurrency", target, 1);
     call(target, token, "addAgent", address("ISSUER"));
     call(target, token, "transferOwnership", address("ISSUER"));
   }
@@ -217,6 +251,7 @@ export async function deploy(dir: string, url: string) {
     admin.address,
     "ledgerA Network",
     "",
+    0,
   );
   for (const [i, name] of ["A", "B"].entries()) {
     call(
@@ -228,6 +263,7 @@ export async function deploy(dir: string, url: string) {
       address(`VASP_${name}_SIGNER`),
       `VASP ${name}`,
       `http://vasp-${name.toLowerCase()}:${8621 + i}`,
+      3,
     );
   }
   call(registry, kyc, "registerOperatorAccount", relay.gateway, 0, 3);
@@ -295,7 +331,10 @@ export async function deploy(dir: string, url: string) {
       travelRuleCompliance,
       tJPY,
       tUSD,
-      atomicSwap,
+      currencyRegistry,
+      exchangeRegistry,
+      exchangeExecutor,
+      mockUsdc,
       consortiumSafe,
     },
     vasps: { network: 0, a: 1, b: 2 },

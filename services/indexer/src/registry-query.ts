@@ -308,6 +308,9 @@ export function registryQuery(
           current.set(vaspId, {
             ...previous,
             blockNumber: row.blockNumber.toString(),
+            ...(row.event === "VaspPermissionsChanged" && {
+              permissions: args.permissions,
+            }),
             ...(row.event === "VaspStatusChanged" && { status: args.status }),
             ...(row.event === "VaspKeysChanged" && {
               admin: args.admin,
@@ -346,7 +349,7 @@ export function registryQuery(
           );
         return { block, indexed };
       });
-      async function tokenBalance(symbol: "tJPY" | "tUSD") {
+      async function tokenBalance(symbol: "tJPY" | "tUSD" | "mockUsdc") {
         const token = contracts[symbol];
         const row = indexed.find((row) => row.token.equals(bytes(token)));
         const amount =
@@ -356,14 +359,15 @@ export function registryQuery(
             : 0n);
         return amount.toString();
       }
-      const [tJPY, tUSD] = await Promise.all([
+      const [tJPY, tUSD, mockUsdc] = await Promise.all([
         tokenBalance("tJPY"),
         tokenBalance("tUSD"),
+        tokenBalance("mockUsdc"),
       ]);
       return {
         address: account,
         blockNumber: block.at.toString(),
-        balances: { tJPY, tUSD },
+        balances: { tJPY, tUSD, mockUsdc },
       };
     },
   };

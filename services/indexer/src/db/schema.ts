@@ -212,10 +212,12 @@ export const swaps = indexer.table(
     ...eventDetails(),
     maker: bytes("maker").notNull(),
     taker: bytes("taker").notNull(),
+    recipient: bytes("recipient").notNull(),
   },
   (row) => [
     primaryKey({ columns: [row.blockNumber, row.logIndex] }),
     index("swaps_maker").on(row.maker, row.blockNumber, row.logIndex),
+    index("swaps_recipient").on(row.recipient, row.blockNumber, row.logIndex),
     index("swaps_taker").on(row.taker, row.blockNumber, row.logIndex),
   ],
 );

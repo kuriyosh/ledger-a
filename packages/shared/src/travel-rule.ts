@@ -14,6 +14,7 @@ export const travelRuleTypes = {
 } as const;
 
 export type TravelRuleAttestation = {
+  exchange?: boolean;
   refId: Hex;
   originator: Address;
   beneficiary: Address;
@@ -32,8 +33,13 @@ function attestationData(
 ) {
   return {
     domain: { ...domain, name: "ledgerA TravelRule", version: "1" },
-    types: travelRuleTypes,
-    primaryType: "TravelRuleAttestation",
+    types: {
+      ...travelRuleTypes,
+      ExchangeAttestation: travelRuleTypes.TravelRuleAttestation,
+    },
+    primaryType: message.exchange
+      ? "ExchangeAttestation"
+      : "TravelRuleAttestation",
     message,
   } as const;
 }

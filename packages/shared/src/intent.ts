@@ -18,7 +18,8 @@ import {
 } from "viem";
 import { z } from "zod";
 import {
-  atomicSwapAbi,
+  exchangeExecutorAbi,
+  exchangeRegistryAbi,
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
@@ -28,7 +29,6 @@ import {
   hashForwardBatch,
   hashForwardRequest,
 } from "./forward-request.ts";
-import { hashQuote } from "./quote.ts";
 
 export type RelayConfig = {
   gateway: Address;
@@ -37,7 +37,9 @@ export type RelayConfig = {
   signers: Record<string, Address>;
   registry: Address;
   tokens: Address[];
-  swap: Address;
+  exchangeExecutor: Address;
+  exchangeRegistry: Address;
+  mockUsdc: Address;
 };
 export type Network = { chainId: number; relay: RelayConfig };
 export function requestId() {
@@ -96,6 +98,9 @@ export const rejection = z.strictObject({
     "EXECUTION_REVERTED",
     "ACCOUNT_NOT_ELIGIBLE",
     "QUOTE_EXPIRED",
+    "QUOTE_CHANGED",
+    "SWAP_UNAVAILABLE",
+    "INSUFFICIENT_ALLOWANCE",
     "INVALID_CHAIN_HASH",
     "REVERTED",
     "ACCOUNT_FROZEN",
@@ -103,6 +108,7 @@ export const rejection = z.strictObject({
   ]),
   signature,
 });
+export type RejectionCode = z.infer<typeof rejection>["errorCode"];
 export const submission = z.strictObject({
   intentHash: hash,
   rawTx: data,
@@ -227,7 +233,7 @@ export function calldata(payload: ForwardPayload | ForwardPayload[]) {
   const calls = [payload]
     .flat()
     .map((p) => ({ ...p, gas: BigInt(p.gas), value: BigInt(p.value) }));
-  return Array.isArray(payload)
+  return calls.length > 1
     ? encodeFunctionData({
         abi: ledgerForwarderAbi,
         functionName: "executeAll",
@@ -265,16 +271,17 @@ export async function validateCalls(
   );
   const calls =
     decoded.functionName === "execute" ? [decoded.args[0]] : decoded.args[0];
-  assert.equal(calls.length, decoded.functionName === "execute" ? 1 : 3);
+  assert(
+    decoded.functionName === "execute" ||
+      (calls.length >= 2 && calls.length <= 4),
+  );
   const domain = { chainId, verifyingContract: relay.forwarder };
   const prevChainHash = calls[0].prevChainHash;
   let total = 0n;
-  for (const [index, call] of calls.entries()) {
+  for (const call of calls) {
     assert(
-      (index === 1
-        ? call.from !== intent.sender
-        : call.from === intent.sender &&
-          call.prevChainHash === prevChainHash) &&
+      call.from === intent.sender &&
+        call.prevChainHash === prevChainHash &&
         call.deadline === intent.deadline &&
         call.requestId === forwardId(intent.requestId) &&
         call.value === 0n &&
@@ -298,15 +305,14 @@ export async function validateCalls(
     100000 * calls.length +
     20 * (input.length - 2);
   assert(gas <= 60000000);
-  const a = calls[0],
-    b = calls[2];
+  const a = calls[0];
   if (a.to === zeroAddress)
     return { gas, role: "cancel", prevChainHash } as const;
   if (a.to === relay.registry) {
     const call = decodeFunctionData({ abi: kycRegistryAbi, data: a.data });
     canonical(kycRegistryAbi, a.data, call);
     assert(
-      !b &&
+      calls.length === 1 &&
         [
           "registerAccount",
           "suspendAccount",
@@ -320,68 +326,89 @@ export async function validateCalls(
       assert([1, 2].includes(call.args[1]));
     return { gas, prevChainHash, role: "admin" } as const;
   }
-  assert(relay.tokens.includes(a.to));
+  const allTokens = [...relay.tokens, relay.mockUsdc];
+  const approval = (entry: typeof a, token: Address, amount?: bigint) => {
+    assert(entry.to === token);
+    const call = decodeFunctionData({ abi: ledgerTokenAbi, data: entry.data });
+    canonical(ledgerTokenAbi, entry.data, call);
+    assert(
+      call.functionName === "approve" &&
+        call.args[0] === relay.exchangeExecutor &&
+        call.args[1] < maxUint256,
+    );
+    if (amount !== undefined) assert.equal(call.args[1], amount);
+  };
+  const last = calls[calls.length - 1];
+  if (last.to === relay.exchangeRegistry) {
+    assert(calls.length === allTokens.length + 1);
+    for (const [i, token] of allTokens.entries()) approval(calls[i], token);
+    const call = decodeFunctionData({
+      abi: exchangeRegistryAbi,
+      data: last.data,
+    });
+    canonical(exchangeRegistryAbi, last.data, call);
+    assert(call.functionName === "setTerms" && call.args[0].length > 0);
+    for (const o of call.args[0])
+      assert(
+        allTokens.includes(o.tokenIn) &&
+          allTokens.includes(o.tokenOut) &&
+          o.tokenIn !== o.tokenOut,
+      );
+    return { gas, prevChainHash, role: "inventory" } as const;
+  }
+  const execution = calls.length === 3 ? calls[1] : a;
+  if (execution.to === relay.exchangeExecutor) {
+    const call = decodeFunctionData({
+      abi: exchangeExecutorAbi,
+      data: execution.data,
+    });
+    canonical(exchangeExecutorAbi, execution.data, call);
+    assert(
+      call.functionName === "exchange" ||
+        call.functionName === "exchangeTransfer",
+    );
+    const [order, authorization] = call.args;
+    assert(
+      order.payer === intent.sender &&
+        (order.payer === order.recipient) ===
+          (call.functionName === "exchange") &&
+        order.recipient !== zeroAddress &&
+        order.inventory !== zeroAddress &&
+        order.tokenIn !== order.tokenOut &&
+        allTokens.includes(order.tokenOut) &&
+        order.deadline === BigInt(intent.deadline) &&
+        order.amount > 0n &&
+        order.limit > 0n,
+    );
+    if (order.tokenIn === relay.mockUsdc)
+      assert(calls.length === 1 && authorization.length === 132);
+    else {
+      assert(
+        calls.length === 3 &&
+          relay.tokens.includes(order.tokenIn) &&
+          authorization === "0x",
+      );
+      approval(
+        a,
+        order.tokenIn,
+        order.exactOutput ? order.limit : order.amount,
+      );
+      approval(last, order.tokenIn, 0n);
+    }
+    return { gas, prevChainHash, role: "exchange" } as const;
+  }
+  assert(calls.length === 1 && relay.tokens.includes(a.to));
   const call = decodeFunctionData({ abi: ledgerTokenAbi, data: a.data });
   canonical(ledgerTokenAbi, a.data, call);
-  if (!b) {
-    assert(
-      call.functionName === "transfer" ||
-        call.functionName === "transferWithTravelRule",
-    );
-    return {
-      gas,
-      prevChainHash,
-      role: call.functionName,
-      recipient: call.args[0],
-    } as const;
-  }
   assert(
-    b.to === relay.swap &&
-      call.functionName === "approve" &&
-      call.args[0] === relay.swap,
+    call.functionName === "transfer" ||
+      call.functionName === "transferWithTravelRule",
   );
-  const swap = decodeFunctionData({ abi: atomicSwapAbi, data: b.data });
-  assert(swap.functionName === "fill");
-  canonical(atomicSwapAbi, b.data, swap);
-  const quote = swap.args[0];
-  assert(
-    quote.taker === intent.sender &&
-      quote.takerToken === a.to &&
-      quote.takerAmount === call.args[1] &&
-      relay.tokens.includes(quote.makerToken) &&
-      quote.makerToken !== a.to &&
-      BigInt(intent.deadline) <= BigInt(quote.expiry),
-  );
-  {
-    // ERC-20 treats the maximum allowance as permanent, even after transferFrom.
-    assert(
-      quote.makerAmount > 0n &&
-        quote.makerAmount < maxUint256 &&
-        quote.takerAmount > 0n &&
-        quote.takerAmount < maxUint256,
-    );
-    const approval = calls[1];
-    assert(approval.from === quote.maker && approval.to === quote.makerToken);
-    assert.equal(
-      approval.data,
-      encodeFunctionData({
-        abi: ledgerTokenAbi,
-        functionName: "approve",
-        args: [relay.swap, quote.makerAmount],
-      }),
-    );
-    await verify(
-      quote.maker,
-      hashQuote({ chainId, verifyingContract: relay.swap }, quote),
-      swap.args[1],
-    );
-  }
   return {
     gas,
     prevChainHash,
-    role: "swap",
-    maker: quote.maker,
-    makerPrevChainHash: calls[1].prevChainHash,
+    role: call.functionName,
+    recipient: call.args[0],
   } as const;
 }
 export class RpcFailure extends Error {

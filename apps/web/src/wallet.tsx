@@ -16,7 +16,11 @@ import {
   Status,
   shortAddress,
 } from "./ui";
-import { WalletBalances } from "./wallet-balances";
+import {
+  type ExchangeToken,
+  exchangeTokens,
+  WalletBalances,
+} from "./wallet-balances";
 
 type Token = "tJPY" | "tUSD";
 type Customer = {
@@ -39,6 +43,8 @@ type Operation = {
 };
 type Quote = {
   quoteId: string;
+  vaspId: number;
+  recipient: string;
   sellAmount: string;
   buyAmount: string;
   rate: string;
@@ -344,19 +350,31 @@ function SwapForm({
   busy: boolean;
 }) {
   const cache = useQueryClient();
-  const [sell, setSell] = useState<Token>("tJPY");
-  const buy = sell === "tJPY" ? "tUSD" : "tJPY";
+  const [sell, setSell] = useState<ExchangeToken>("tJPY");
+  const [buy, setBuy] = useState<ExchangeToken>("tUSD");
+  const [transfer, setTransfer] = useState(false);
+  const [exactOutput, setExactOutput] = useState(true);
   const [time, setTime] = useState(0);
   const quote = useMutation({
-    mutationFn: ({ token, amount }: { token: Token; amount: string }) =>
+    mutationFn: (input: Record<string, string>) =>
       api<Quote>(
         service,
         "/v1/me/swaps/quote",
         jsonPost(
           {
-            sellToken: token,
-            buyToken: token === "tJPY" ? "tUSD" : "tJPY",
-            buyAmount: baseAmount(amount),
+            sellToken: sell,
+            buyToken: buy,
+            vaspId: Number(input.provider),
+            [exactOutput ? "buyAmount" : "sellAmount"]: baseAmount(
+              input.amount,
+            ),
+            ...(transfer && {
+              recipient: input.recipient,
+              beneficiaryName: {
+                primaryIdentifier: input.family,
+                secondaryIdentifier: input.given,
+              },
+            }),
           },
           headers,
         ),
@@ -394,41 +412,119 @@ function SwapForm({
     : 0;
 
   return (
-    <Section title="スワップ">
-      <p className="small-note">
-        所属 VASP
-        の自己勘定と交換します。申請後の承認期限は10分です。承認待ちの間は残高を拘束しません。
-      </p>
+    <Section title="両替・異通貨送金">
       <form
         className="form-grid"
+        onChange={() => {
+          execute.reset();
+          quote.reset();
+        }}
         onSubmit={(event) => {
           const input = fields(formData(event));
           execute.reset();
-          quote.mutate({ token: sell, amount: input.amount });
+          quote.mutate(input);
         }}
       >
         <label>
-          売るトークン
+          両替事業者
+          <select
+            name="provider"
+            defaultValue={service === "vasp-b" ? "2" : "1"}
+            disabled={quote.isPending || execute.isPending}
+          >
+            <option value="1">VASP A</option>
+            <option value="2">VASP B</option>
+          </select>
+        </label>
+        <label>
+          受取人
+          <select
+            value={transfer ? "other" : "self"}
+            disabled={quote.isPending || execute.isPending}
+            onChange={(e) => setTransfer(e.target.value === "other")}
+          >
+            <option value="self">本人（両替）</option>
+            <option value="other">第三者（異通貨送金）</option>
+          </select>
+        </label>
+        {transfer && (
+          <>
+            <label className="full">
+              受取人のアドレス
+              <input
+                name="recipient"
+                required
+                disabled={quote.isPending || execute.isPending}
+              />
+            </label>
+            <label>
+              受取人の姓
+              <input
+                name="family"
+                required
+                disabled={quote.isPending || execute.isPending}
+              />
+            </label>
+            <label>
+              受取人の名
+              <input
+                name="given"
+                required
+                disabled={quote.isPending || execute.isPending}
+              />
+            </label>
+          </>
+        )}
+        <label>
+          支払通貨
           <select
             value={sell}
             disabled={quote.isPending || execute.isPending}
-            onChange={(event) => {
-              setSell(event.target.value as Token);
-              quote.reset();
+            onChange={(e) => {
+              if (e.target.value === buy) setBuy(sell);
+              setSell(e.target.value as ExchangeToken);
             }}
           >
-            {symbols.map((symbol) => (
-              <option key={symbol}>{symbol}</option>
+            {exchangeTokens.map((t) => (
+              <option key={t} value={t}>
+                {t === "mockUsdc" ? "Mock USDC" : t}
+              </option>
             ))}
           </select>
         </label>
         <label>
-          買う金額（{buy}）
+          受取通貨
+          <select
+            value={buy}
+            disabled={quote.isPending || execute.isPending}
+            onChange={(e) => setBuy(e.target.value as ExchangeToken)}
+          >
+            {exchangeTokens
+              .filter((t) => t !== sell)
+              .map((t) => (
+                <option key={t} value={t}>
+                  {t === "mockUsdc" ? "Mock USDC" : t}
+                </option>
+              ))}
+          </select>
+        </label>
+        <label>
+          金額の指定
+          <select
+            disabled={quote.isPending || execute.isPending}
+            value={exactOutput ? "buy" : "sell"}
+            onChange={(e) => setExactOutput(e.target.value === "buy")}
+          >
+            <option value="buy">受取額を固定</option>
+            <option value="sell">支払額を固定</option>
+          </select>
+        </label>
+        <label>
+          {exactOutput ? "受取額" : "支払額"}（{exactOutput ? buy : sell}）
           <input
             name="amount"
             inputMode="decimal"
             disabled={quote.isPending || execute.isPending}
-            onChange={() => quote.reset()}
             required
           />
         </label>
@@ -445,11 +541,17 @@ function SwapForm({
       {offer && (
         <div className="quote">
           <p>
-            {displayAmount(offer.sellAmount)} {sell} を支払い、
-            {displayAmount(offer.buyAmount)} {buy} を受け取る
+            支払額{exactOutput ? "（上限）" : ""}：
+            {displayAmount(offer.sellAmount)} {sell} → 受取額
+            {!exactOutput ? "（下限）" : ""}：{displayAmount(offer.buyAmount)}{" "}
+            {buy}
           </p>
           <p>
-            1 tUSD = {offer.rate} tJPY · 見積もりの有効期限まで {seconds} 秒
+            VASP {offer.vaspId === 1 ? "A" : "B"} · 1 {sell} = {offer.rate}{" "}
+            {buy} · 残り {seconds} 秒
+          </p>
+          <p>
+            受取人：<code>{offer.recipient}</code>
           </p>
           <div className="button-row">
             <button
@@ -462,7 +564,7 @@ function SwapForm({
               }
               onClick={() => execute.mutate({ quoteId: offer.quoteId })}
             >
-              交換を申請する
+              {transfer ? "異通貨送金を依頼する" : "両替を依頼する"}
             </button>
           </div>
         </div>
@@ -470,7 +572,7 @@ function SwapForm({
       <ErrorNotice error={execute.error} />
       {execute.data && (
         <p role="status">
-          申請を受け付けました。状況はスワップ履歴で確認できます。
+          依頼を受け付けました。両替・異通貨送金履歴で確認できます。
         </p>
       )}
     </Section>
@@ -498,7 +600,9 @@ function Account({
   const balances = useQuery({
     queryKey: [service, "wallet", token, "balances"],
     queryFn: () =>
-      api<Record<Token, string>>(service, "/v1/me/balances", { headers }),
+      api<Record<ExchangeToken, string>>(service, "/v1/me/balances", {
+        headers,
+      }),
     enabled: ready,
     refetchInterval: 2_000,
   });
@@ -569,14 +673,8 @@ function Account({
           />
           <TransferForm service={service} headers={headers} busy={busy} />
           <SwapForm service={service} headers={headers} busy={swapBusy} />
-          <Section title="スワップ履歴">
-            {swaps.data && (
-              <SwapHistory
-                service={service}
-                rows={swaps.data.swaps}
-                headers={headers}
-              />
-            )}
+          <Section title="両替・異通貨送金履歴">
+            {swaps.data && <SwapHistory rows={swaps.data.swaps} />}
             <ErrorNotice error={swaps.error} />
           </Section>
           <Section title="送金・入金履歴">

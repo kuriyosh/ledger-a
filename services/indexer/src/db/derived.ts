@@ -28,7 +28,7 @@ type Entry = {
 export type Derived = {
   decode: ReturnType<typeof decoder>;
   state: ReturnType<typeof chainState>;
-  tokens: { tJPY: Address; tUSD: Address };
+  tokens: { tJPY: Address; tUSD: Address; mockUsdc: Address };
 };
 
 const zero = { enforcementEnabled: false, registryVersion: 0n };
@@ -42,6 +42,7 @@ const adminEvents = new Set([
 ]);
 const vaspEvents = new Set([
   "VaspRegistered",
+  "VaspPermissionsChanged",
   "VaspStatusChanged",
   "VaspKeysChanged",
   "VaspEndpointChanged",
@@ -309,11 +310,12 @@ export async function indexDerived(
         await tx
           .insert(travelRuleAttestations)
           .values({ ...record, refId: bytes(args.refId) });
-      } else if (contract === "atomicSwap" && name === "Filled") {
+      } else if (contract === "exchangeExecutor" && name === "Exchanged") {
         await tx.insert(swaps).values({
           ...record,
-          maker: bytes(args.maker),
-          taker: bytes(args.taker),
+          maker: bytes(args.inventory),
+          taker: bytes(args.payer),
+          recipient: bytes(args.recipient),
         });
       } else if (contract === "consortiumSafe" && safeKinds.has(name)) {
         await tx.insert(safeEvents).values({

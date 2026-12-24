@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { openDatabase } from "@ledgera/shared/db";
 import { requestId } from "@ledgera/shared/intent";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type Hex, toHex, zeroAddress } from "viem";
 import { expect, test } from "vitest";
 import { customers, swaps } from "../src/db/schema.ts";
@@ -9,7 +9,7 @@ import { SwapStore } from "../src/db/swaps.ts";
 
 const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
 test.skipIf(!url)(
-  "only one decision wins; expired requests cannot settle",
+  "a wallet cannot submit competing orders; expiry and retries retain the signed terms",
   async () => {
     if (!url)
       throw new Error("Set a disposable TEST_VASP_TRANSFERS_DATABASE_URL");
@@ -20,7 +20,6 @@ test.skipIf(!url)(
     );
     try {
       const store = new SwapStore(db.db);
-      await store.initialize("150");
       const customerId = requestId();
       await db.db.insert(customers).values({
         id: customerId,
@@ -35,6 +34,10 @@ test.skipIf(!url)(
         const nonce: Hex = toHex(crypto.getRandomValues(new Uint8Array(32)));
         const quote = {
           maker: zeroAddress,
+          recipient: zeroAddress,
+          vaspId: 1,
+          beneficiaryVaspId: 1,
+          exactOutput: false,
           taker: zeroAddress,
           makerToken: zeroAddress,
           takerToken: zeroAddress,
@@ -44,7 +47,7 @@ test.skipIf(!url)(
           expiry: Math.floor(Date.now() / 1000) + 60,
         };
         const id = await store.quote(customerId, quote, "150", nonce);
-        return store.submit(customerId, id, requestId(), () => nonce);
+        return store.get(id);
       }
       const expired = await submit();
       await db.db
@@ -52,22 +55,32 @@ test.skipIf(!url)(
         .set({ quote: { ...expired.quote, expiry: 1 } })
         .where(eq(swaps.id, expired.id));
       await expect(
-        store.decide(expired, { status: "submitted" }),
+        store.submit(customerId, expired.id, requestId()),
       ).rejects.toMatchObject({ status: 409 });
       await store.recordExpired(Math.floor(Date.now() / 1000));
       expect((await store.get(expired.id)).status).toBe("expired");
-      const row = await submit();
-      const decisions = await Promise.allSettled([
-        store.decide(row, { status: "submitted" }),
-        store.decide(row, { status: "cancelled" }),
-        store.decide(row, { status: "rejected" }),
-      ]);
+      const a = await submit(),
+        b = await submit();
+      const decisions = await Promise.allSettled(
+        [a, b].map((row) => store.submit(customerId, row.id, requestId())),
+      );
       const success = decisions.filter((d) => d.status === "fulfilled");
       expect(success).toHaveLength(1);
-      for (const decision of decisions)
-        if (decision.status === "rejected")
-          expect(decision.reason).toMatchObject({ status: 409 });
-      expect((await store.get(row.id)).status).toBe(success[0].value.status);
+      const row = success[0].value;
+      await db.db.execute(
+        sql`insert into wallets(customer_id,address,encrypted_private_key,suspended,valid_until) values(${customerId},decode(repeat('01',20),'hex'),decode('00','hex'),true,now()+interval '1 day')`,
+      );
+      await store.prepare(row, async () => {
+        throw Error("Must not sign while suspended");
+      });
+      expect((await store.get(row.id)).errorCode).toBe("ACCOUNT_SUSPENDED");
+      expect(row.status).toBe("submitted");
+      expect(
+        (await store.submit(customerId, row.id, row.requestId ?? "")).quote,
+      ).toEqual(row.quote);
+      expect(
+        decisions.find((d) => d.status === "rejected")?.reason,
+      ).toMatchObject({ status: 409 });
     } finally {
       await db.close();
     }

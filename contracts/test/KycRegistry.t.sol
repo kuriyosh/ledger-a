@@ -28,9 +28,9 @@ contract KycRegistryTest is Test {
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
-        registry.registerVasp(0, address(this), address(this), "ledgerA Network", "");
-        registry.registerVasp(1, VASP_A_ADMIN, address(0xA3), "VASP A", "https://a.example");
-        registry.registerVasp(2, VASP_B_ADMIN, address(0xB3), "VASP B", "https://b.example");
+        registry.registerVasp(0, address(this), address(this), "ledgerA Network", "", 1);
+        registry.registerVasp(1, VASP_A_ADMIN, address(0xA3), "VASP A", "https://a.example", 1);
+        registry.registerVasp(2, VASP_B_ADMIN, address(0xB3), "VASP B", "https://b.example", 1);
     }
 
     function testForwardedAdminIsScopedToVaspAndCannotActAsConsortium() public {
@@ -141,7 +141,7 @@ contract KycRegistryTest is Test {
         bytes memory notConsortium = abi.encodeWithSelector(IKycRegistry.NotConsortium.selector, VASP_A_ADMIN);
         vm.startPrank(VASP_A_ADMIN);
         vm.expectRevert(notConsortium);
-        registry.registerVasp(3, OTHER, OTHER, "", "");
+        registry.registerVasp(3, OTHER, OTHER, "", "", 1);
         vm.expectRevert(notConsortium);
         registry.setVaspStatus(1, VaspStatus.SUSPENDED);
         vm.expectRevert(notConsortium);
@@ -283,7 +283,7 @@ contract KycRegistryTest is Test {
 
     function testMaximumVaspIdAndRotation() public {
         uint32 id = type(uint32).max;
-        registry.registerVasp(id, OTHER, OTHER, "Last", "");
+        registry.registerVasp(id, OTHER, OTHER, "Last", "", 1);
         (bool found, uint32 returned) = registry.vaspIdOfAdmin(OTHER);
         assertTrue(found);
         assertEq(returned, id);

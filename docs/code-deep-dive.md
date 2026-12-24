@@ -262,45 +262,21 @@ HTTP のハンドラは送金を DB に保存して応答を返す。宛先の�
 
 ## 6. tJPY と tUSD の交換
 
-顧客の交換相手は所属 VASP の自己勘定である。各社は[管理画面](../apps/web/src/swap-history.tsx)でレートと新規申請の受付可否を設定する。外部への見積もり依頼は行わない。[交換の操作手順](demo.md#交換を試す場合)も参照。
+顧客は[ウォレット](../apps/web/src/wallet.tsx)で両替事業者を指定し、自分の口座で受け取るか、第三者に送るかを選ぶ。
 
-```text
-[HTTP] POST /v1/me/swaps/quote                 services/vasp/src/http.ts
-└─ quoteService.acquire                         services/vasp/src/quotes.ts
-   ├─ priceTrade                               services/vasp/src/quote-model.ts
-   └─ SwapStore.quote                           services/vasp/src/db/swaps.ts
+### 交換条件の登録と見積もり
 
-[HTTP] POST /v1/me/swaps                        services/vasp/src/http.ts
-└─ quoteService.submit → SwapStore.submit        承認待ち
+1. 両替事業者が[管理画面](../apps/web/src/swap-history.tsx)から `POST /v1/admin/swaps/settings` を呼ぶ。自己勘定の鍵で各通貨の在庫承認枠と [ExchangeRegistry.setTerms](../contracts/src/ExchangeRegistry.sol) をまとめて署名する。登録簿は両替権限、自己勘定の資格、[対象通貨](../contracts/src/CurrencyRegistry.sol)を確認する。
+2. 顧客が `POST /v1/me/swaps/quote` で売買通貨と固定する金額を指定する。[quoteService.acquire](../services/vasp/src/quotes.ts) は同じ確定ブロックの交換条件と受取人を調べ、登録簿の `quote` を呼ぶ。見積もりの期限は最長 10 分で、交換条件の有効期限を超えない。
+3. 顧客が見積もりを選んで `POST /v1/me/swaps` を呼ぶ。[SwapStore.submit](../services/vasp/src/db/swaps.ts) は依頼 ID と見積もりを対応付け、同じ顧客の送金・両替との競合を検査する。
 
-[HTTP] POST /v1/admin/swaps/:id/approve         管理者による承認
-└─ quoteService.decide → SwapStore.decide        決済処理中
+### 署名と約定
 
-[ワーカー] poll → swapService.sweep → process   services/vasp/src/swaps.ts
-├─ 未送信
-│  ├─ swapChain.plan                            services/vasp/src/swap-chain.ts
-│  └─ sequencerRelay.forward → Gateway → Sequencer POST /rpc（フロー 7）
-│        └─ EVM: LedgerForwarder.executeAll → 顧客 approve、自己勘定 approve、顧客 fill
-└─ 送信済み
-   └─ settle → swapChain.receipt → confirm      services/vasp/src/swaps.ts
-```
+4. [ワーカー](../services/vasp/src/swaps.ts)は、異なる VASP の顧客間の異通貨送金なら、[受取側の承認](../services/vasp/src/travel-rules.ts)を待つ。電文の参照 ID は両替指図のハッシュで、承認対象は最終受取人、受取通貨、受取数量である。両替事業者の個別承認は求めない。
+5. [swapChain.plan](../services/vasp/src/swap-chain.ts) が支払通貨に応じて[署名付き依頼](vasp-intent.md)を作る。[ExchangeExecutor](../contracts/src/ExchangeExecutor.sol) は本人宛てなら `exchange`、第三者宛てなら `exchangeTransfer` で執行する。現在の交換条件で再計算し、署名した限度と承認内容を検証した後、両通貨を移転する。どちらかが失敗すると、承認の消費も含めて全体が巻き戻る。
+6. `swapChain.receipt` は提出した calldata と `ChainHashUpdated`、`Exchanged` を照合する。VASP は取引の確定を確認し、実際の支払額と受取額を履歴に保存する。
 
-### 見積もりと手動承認
-
-1. [見積もり処理](../services/vasp/src/quotes.ts)は売買通貨と金額を検証し、自己勘定を `maker`、顧客を `taker` とする未署名の見積もりを保存する。購入額を指定した場合、支払額は最小単位で切り上げる。
-2. 申請時に双方の所属・口座種別・利用可能残高と現在のレートを確認する。見積もりから申請までにレートが変われば再見積もりが必要。申請が受理されるとレートは固定され、承認期限は申請から 10 分になる。双方の残高は拘束しない。
-3. 管理者は `approve` または `reject`、顧客は `POST /v1/me/swaps/:id/cancel` で取り消しを選ぶ。[SwapStore](../services/vasp/src/db/swaps.ts) は期限内かつ `pending` の行だけを更新する。承認時に残高などを再確認し、不足すれば `failed`、承認されたら `submitted` となる。
-
-### ワーカーがチェーンに送る
-
-4. [ワーカー](../services/vasp/src/swaps.ts)は同じ自己勘定の取引連鎖ハッシュを使うため、承認済みの申請を 1 件ずつ処理する。[swapChain.plan](../services/vasp/src/swap-chain.ts) は見積もりに自己勘定の鍵で署名し、双方の `approve` と顧客の `fill` を作る。許可先は `AtomicSwap`、許可額はそれぞれの支払額に限る。
-5. [署名と取引連鎖ハッシュの検証](vasp-intent.md)を経て [LedgerForwarder](../contracts/src/LedgerForwarder.sol) の `executeAll` が 3 操作を順に実行する。[AtomicSwap.fill](../contracts/src/AtomicSwap.sol) は依頼者、期限、見積もりの未使用と自己勘定の署名を検証し、両通貨を移転する。失敗すれば両方の移転と移転許可がすべて巻き戻る。
-
-### 結果を確かめる
-
-6. 送信済みの交換では、`process` は [`services/vasp/src/swaps.ts:41`](../services/vasp/src/swaps.ts#L41) の `settle` を呼ぶ。`settle` は [`services/vasp/src/swap-chain.ts:73`](../services/vasp/src/swap-chain.ts#L73) の `receipt` でチェーンの実行結果を読み、見積もりに対応する `Filled` イベントがあれば、[`services/vasp/src/swaps.ts:56`](../services/vasp/src/swaps.ts#L56) の `confirm` で状態を `confirmed` にする。
-
-**テスト**　[コントラクトテスト](../contracts/test/AtomicSwap.t.sol)で両通貨の移転と失敗時の巻き戻し、[E2E](../e2e/swaps.ts)で手動承認、レートの固定、両方向の交換を確認する。
+**テスト**　[コントラクトテスト](../contracts/test/ExchangeExecutor.t.sol)で丸め、権限、承認の再利用と失敗時の巻き戻しを、[E2E](../e2e/swaps.ts)でレート変更、他社を指定した異通貨送金と外部通貨の両替を確認する。
 
 ## 7. Sequencer の受付
 

@@ -18,17 +18,17 @@ const vasp: Rule[] = [
   },
   {
     method: "POST",
-    path: /^\/v1\/me\/(transfers|swaps(?:\/quote|\/q_[0-9a-f]{32}\/cancel)?)$/,
+    path: /^\/v1\/me\/(transfers|swaps(?:\/quote)?)$/,
     auth: "user",
   },
   {
     method: "GET",
-    path: /^\/v1\/admin\/(customers|addresses|transfers|travel-rule|alerts|disclosure-requests|swaps(?:\/q_[0-9a-f]{32}\/balances)?)$/,
+    path: /^\/v1\/admin\/(customers|addresses|transfers|travel-rule|alerts|disclosure-requests|swaps)$/,
     auth: "admin",
   },
   {
     method: "POST",
-    path: /^\/v1\/admin\/swaps\/(settings|q_[0-9a-f]{32}\/(approve|reject))$/,
+    path: /^\/v1\/admin\/swaps\/settings$/,
     auth: "admin",
   },
   {

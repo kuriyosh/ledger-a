@@ -13,7 +13,10 @@ export const address = (index: number) =>
   `0x${index.toString(16).padStart(40, "0")}` as Address;
 
 export const contracts = {
-  atomicSwap: address(1),
+  exchangeExecutor: address(1),
+  exchangeRegistry: address(21),
+  currencyRegistry: address(22),
+  mockUsdc: address(23),
   consortiumSafe: address(2),
   kycRegistry: address(4),
   ledgerForwarder: address(5),

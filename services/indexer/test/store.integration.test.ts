@@ -32,7 +32,10 @@ const contracts = {
   travelRuleCompliance: address(3),
   tJPY: address(4),
   tUSD: address(5),
-  atomicSwap: address(6),
+  exchangeExecutor: address(6),
+  exchangeRegistry: address(21),
+  currencyRegistry: address(22),
+  mockUsdc: address(23),
   consortiumSafe: address(9),
 };
 const sender = address(11);

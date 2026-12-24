@@ -38,18 +38,34 @@ function calls(tx: ChainTransaction) {
 
 export function transactionParticipants(tx: ChainTransaction) {
   const call = calls(tx).find((entry) =>
-    ["transfer", "transferWithTravelRule", "mint", "burn", "fill"].includes(
-      entry.function,
-    ),
+    [
+      "transfer",
+      "transferWithTravelRule",
+      "mint",
+      "burn",
+      "exchange",
+      "exchangeTransfer",
+    ].includes(entry.function),
   );
+  const order = call?.args?.order;
+  if (
+    order &&
+    typeof order === "object" &&
+    "recipient" in order &&
+    typeof order.recipient === "string"
+  )
+    return { from: call?.signer ?? tx.from, to: order.recipient };
   const to = typeof call?.args?.to === "string" ? call.args.to : tx.to;
   return { from: call?.signer ?? tx.from, to };
 }
 
 export function transactionAmount(tx: ChainTransaction) {
+  // An approval is a cap, not the amount paid at settlement.
+  if (tx.kind === "SWAP" || calls(tx).some((c) => c.function === "setTerms"))
+    return null;
   const token = calls(tx).find(
     (entry) =>
-      ["tJPY", "tUSD"].includes(entry.contract) &&
+      ["tJPY", "tUSD", "MockUSDC"].includes(entry.contract) &&
       [
         "transfer",
         "transferWithTravelRule",
