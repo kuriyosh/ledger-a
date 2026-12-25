@@ -24,7 +24,7 @@ type Chain = ReturnType<typeof transferChain>;
 type Sequencer = ReturnType<typeof sequencerRelay>;
 type Travel = Pick<
   ReturnType<typeof travelRuleService>,
-  "advance" | "approval" | "begin" | "report"
+  "advance" | "approvalExpiry" | "begin" | "report"
 >;
 
 export function transferService(
@@ -197,18 +197,21 @@ export function transferService(
     if (!requested || initial === null) {
       const signer = await store.signer(row.customerId);
       const counterparty = getAddress(bytesToHex(row.counterpartyAddress));
-      let vaspId = row.counterpartyVaspId ?? undefined;
+      let vaspId = row.counterpartyVaspId;
       if (row.status === "created") {
-        const recipient = await chain.recipient(counterparty);
-        if (!recipient.eligible) {
+        const { payerEligible, recipient, needsTravelRule } =
+          await chain.parties(signer.address, counterparty);
+        if (!payerEligible || !recipient.eligible) {
           await store.update(row, {
             status: "failed",
-            errorCode: "BENEFICIARY_NOT_ELIGIBLE",
+            errorCode: payerEligible
+              ? "BENEFICIARY_NOT_ELIGIBLE"
+              : "ACCOUNT_NOT_ELIGIBLE",
           });
           return;
         }
         vaspId = recipient.vaspId;
-        if (await chain.needsTravelRule(signer.address, counterparty)) {
+        if (needsTravelRule) {
           if (row.beneficiaryName) await travelRule.begin(row, vaspId);
           else
             await store.update(row, {
@@ -219,17 +222,18 @@ export function transferService(
           return;
         }
       }
-      const approval =
+      if (vaspId === null) throw Error("Missing beneficiary VASP");
+      const approvalExpiry =
         row.status === "tr_approved"
-          ? await travelRule.approval(row)
+          ? await travelRule.approvalExpiry(row, signer.address)
           : undefined;
-      if (row.status === "tr_approved" && !approval) return;
+      if (row.status === "tr_approved" && !approvalExpiry) return;
       initial = (await sequencer.head()) + 1n;
       const retained = await store.prepare(
         row,
         chain,
         signer,
-        approval,
+        approvalExpiry,
         initial,
         vaspId,
       );

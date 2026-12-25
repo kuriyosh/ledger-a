@@ -3,7 +3,6 @@ import {
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
-  travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
@@ -12,7 +11,6 @@ import {
   signForwardBatch,
   signForwardRequest,
 } from "@ledgera/shared/forward-request";
-import type { TravelRuleAttestation } from "@ledgera/shared/travel-rule";
 import {
   type Address,
   encodeFunctionData,
@@ -26,18 +24,13 @@ import {
 import type { registryChain } from "./chain.ts";
 import type { ForwardPayload, IncomingTransfer } from "./db/transfers.ts";
 import { matchesForwardCall } from "./sequencer-relay.ts";
-import type { AttestationWire } from "./travel-rule-model.ts";
+import { type AttestationWire, transferRef } from "./travel-rule-model.ts";
 
 const exchangeEvent = getAbiItem({
   abi: exchangeExecutorAbi,
   name: "Exchanged",
 });
 const transferEvent = getAbiItem({ abi: ledgerTokenAbi, name: "Transfer" });
-const travelRuleEvent = getAbiItem({
-  abi: ledgerTokenAbi,
-  name: "TravelRuleTransfer",
-});
-
 const forwardEvent = getAbiItem({
   abi: ledgerForwarderAbi,
   name: "ChainHashUpdated",
@@ -47,6 +40,7 @@ const recoverySpan = 1_000n;
 export function transferChain(
   client: ReturnType<typeof registryChain>["client"],
   deployment: Deployment,
+  ownId: number,
 ) {
   const contracts = deployment.contracts;
   const tokens = { tJPY: contracts.tJPY, tUSD: contracts.tUSD };
@@ -58,6 +52,21 @@ export function transferChain(
       args: [address],
       ...(blockHash && { blockHash, requireCanonical: true }),
     });
+  }
+
+  async function holder(address: Address, blockHash: Hex) {
+    const options = {
+      address: contracts.kycRegistry,
+      abi: kycRegistryAbi,
+      blockHash,
+      requireCanonical: true,
+      args: [address],
+    } as const;
+    const [eligible, account] = await Promise.all([
+      client.readContract({ ...options, functionName: "isHolder" }),
+      client.readContract({ ...options, functionName: "getAccount" }),
+    ]);
+    return { eligible, vaspId: account.vaspId, customer: account.kind === 1 };
   }
 
   const domain = {
@@ -157,26 +166,21 @@ export function transferChain(
     },
     async recipient(address: Address) {
       const block = await client.getBlock({ blockTag: "latest" });
-      const options = {
-        address: contracts.kycRegistry,
-        abi: kycRegistryAbi,
-        blockHash: block.hash,
-        requireCanonical: true,
-        args: [address],
-      } as const;
-      const [eligible, vaspId] = await Promise.all([
-        client.readContract({ ...options, functionName: "isHolder" }),
-        client.readContract({ ...options, functionName: "vaspOf" }),
-      ]);
-      return { eligible, vaspId };
+      return holder(address, block.hash);
     },
-    needsTravelRule(from: Address, to: Address) {
-      return client.readContract({
-        address: contracts.travelRuleCompliance,
-        abi: travelRuleComplianceAbi,
-        functionName: "requiresTravelRule",
-        args: [from, to],
-      });
+    async parties(from: Address, to: Address, blockHash?: Hex) {
+      const hash =
+        blockHash ?? (await client.getBlock({ blockTag: "latest" })).hash;
+      const [payer, recipient] = await Promise.all([
+        holder(from, hash),
+        holder(to, hash),
+      ]);
+      return {
+        payerEligible:
+          payer.eligible && payer.customer && payer.vaspId === ownId,
+        recipient,
+        needsTravelRule: recipient.customer && recipient.vaspId !== ownId,
+      };
     },
     async plan(
       signer: LocalAccount,
@@ -184,25 +188,17 @@ export function transferChain(
       token: Address,
       to: Address,
       amount: bigint,
-      travel?: { attestation: TravelRuleAttestation; signature: Hex },
+      approvalExpiry?: number,
       base?: Snapshot,
     ) {
-      const data = travel
-        ? encodeFunctionData({
-            abi: ledgerTokenAbi,
-            functionName: "transferWithTravelRule",
-            args: [to, amount, travel.attestation, travel.signature],
-          })
-        : encodeFunctionData({
-            abi: ledgerTokenAbi,
-            functionName: "transfer",
-            args: [to, amount],
-          });
-      const gas = travel ? 300_000n : 200_000n;
+      const data = encodeFunctionData({
+        abi: ledgerTokenAbi,
+        functionName: "transfer",
+        args: [to, amount],
+      });
+      const gas = 200_000n;
       const localDeadline = Math.floor(Date.now() / 1000) + 300;
-      const deadline = travel
-        ? Math.min(localDeadline, Number(travel.attestation.expiry))
-        : localDeadline;
+      const deadline = Math.min(localDeadline, approvalExpiry ?? localDeadline);
       return sign(signer, id, { to: token, data, gas }, deadline, base);
     },
     sign,
@@ -217,17 +213,11 @@ export function transferChain(
         blockHash,
         requireCanonical: true,
       } as const;
-      const [eligible, balance, frozen] = await Promise.all([
-        client.readContract({
-          ...options,
-          address: contracts.kycRegistry,
-          abi: kycRegistryAbi,
-          functionName: "isHolder",
-        }),
+      const [balance, frozen] = await Promise.all([
         client.readContract({ ...options, functionName: "balanceOf" }),
         client.readContract({ ...options, functionName: "getFrozenTokens" }),
       ]);
-      return { balance, frozen, eligible };
+      return { balance, frozen };
     },
     async finalizedRequest(request: ForwardPayload, firstBlock: bigint) {
       const finalized = await client.getBlock({ blockTag: "finalized" });
@@ -346,7 +336,11 @@ export function transferChain(
         const canonical = await client.getBlock({
           blockNumber: receipt.blockNumber,
         });
-        if (canonical.hash !== receipt.blockHash) return false;
+        if (
+          canonical.hash !== receipt.blockHash ||
+          canonical.timestamp > BigInt(proof.expiry)
+        )
+          return false;
         if (proof.exchange)
           return parseEventLogs({
             abi: [exchangeEvent],
@@ -364,19 +358,39 @@ export function transferChain(
               args.tokenOut === proof.token &&
               args.amountOut === BigInt(proof.amount),
           );
-        return parseEventLogs({
-          abi: [travelRuleEvent],
-          eventName: "TravelRuleTransfer",
+        const transfers = parseEventLogs({
+          abi: [transferEvent],
           logs: receipt.logs.filter(
             (log) => log.address.toLowerCase() === proof.token.toLowerCase(),
           ),
           strict: true,
-        }).some(
-          ({ args }) =>
-            args.refId === proof.refId &&
-            args.from.toLowerCase() === proof.originator.toLowerCase() &&
-            args.to.toLowerCase() === proof.beneficiary.toLowerCase() &&
-            args.amount === BigInt(proof.amount),
+        });
+        const updates = parseEventLogs({
+          abi: [forwardEvent],
+          logs: receipt.logs.filter(
+            (log) =>
+              log.address.toLowerCase() ===
+              contracts.ledgerForwarder.toLowerCase(),
+          ),
+          strict: true,
+        });
+        return transfers.some(
+          ({ args, logIndex }) =>
+            args.from === proof.originator &&
+            args.to === proof.beneficiary &&
+            args.value === BigInt(proof.amount) &&
+            updates.some(
+              (update) =>
+                update.logIndex === logIndex + 1 &&
+                update.args.signer === args.from &&
+                transferRef(
+                  update.args.requestId,
+                  args.from,
+                  args.to,
+                  proof.token,
+                  args.value,
+                ) === proof.refId,
+            ),
         );
       } catch (error) {
         if (error instanceof TransactionReceiptNotFoundError) return false;
@@ -389,9 +403,10 @@ export function transferChain(
           ...Object.values(tokens),
           contracts.exchangeExecutor,
           contracts.mockUsdc,
+          contracts.ledgerForwarder,
         ],
         blockHash,
-        events: [transferEvent, travelRuleEvent, exchangeEvent],
+        events: [transferEvent, forwardEvent, exchangeEvent],
         strict: true,
       });
       const entries: IncomingTransfer[] = [];
@@ -439,15 +454,25 @@ export function transferChain(
           if (log.address.toLowerCase() !== contracts.mockUsdc.toLowerCase())
             entries.push(entry);
           latest.set(identity, entry);
-        } else {
-          const entry = latest.get(identity);
+        } else if (
+          log.address.toLowerCase() === contracts.ledgerForwarder.toLowerCase()
+        ) {
+          // Single transfers emit Transfer immediately before the signed request's ChainHashUpdated.
+          const entry = entries.at(-1);
           if (
             entry &&
-            entry.from === log.args.from &&
-            entry.to === log.args.to &&
-            entry.amount === log.args.amount
+            !entry.refId &&
+            entry.txHash === log.transactionHash &&
+            entry.logIndex + 1 === log.logIndex &&
+            entry.from === log.args.signer
           ) {
-            entry.refId = log.args.refId;
+            entry.refId = transferRef(
+              log.args.requestId,
+              entry.from,
+              entry.to,
+              entry.token,
+              entry.amount,
+            );
           }
         }
       }

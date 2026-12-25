@@ -45,7 +45,7 @@ mise run raft-apps
 | --- | --- |
 | `raft-init` | `chain/runtime/raft/` に `genesis.json`、受付署名鍵 `receipt.key`、開発用の鍵と認証情報 `roles.env` を生成します。既存の環境には実行しません。生成物を Git に追加しないでください。 |
 | `raft-up` | [Compose 構成](docker-compose.raft.yml)に従い、etcd 3 メンバー、実行ノード 3 台、HAProxy を起動します。初回は Rust のビルドに時間がかかります。 |
-| `raft-deploy` | 管理者の nonce から配備先を決めるため、ほかの取引を送る前に実行します。事業者・通貨・交換条件の登録簿、代理送信、トラベルルール、tJPY・tUSD、Mock USDC、両替、Safe を設定して `deployments.json` を保存します。 |
+| `raft-deploy` | 管理者の nonce から配備先を決めるため、ほかの取引を送る前に実行します。事業者・通貨・交換条件の登録簿、代理送信、tJPY・tUSD、Mock USDC、両替、Safe を設定して `deployments.json` を保存します。 |
 | `raft-apps` | PostgreSQL、Gateway、VASP A・B、コンソーシアム、Indexer、監査サービス、Web を起動します。`DEMO_MODE=true` のときだけ `demo-tools` も起動します。自動で通貨を発行することはありません。 |
 
 Docker のネットワークが重複する場合は `RAFT_CONSENSUS_SUBNET`、`RAFT_RPC_SUBNET`、`RAFT_APP_SUBNET` に空いている CIDR を指定します。起動時のシェルで設定し、各タスクで同じ値を使ってください。

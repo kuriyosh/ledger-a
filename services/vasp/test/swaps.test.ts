@@ -118,7 +118,7 @@ function fixture(initial: Partial<Swap> = {}) {
     wallet,
     chain,
     sequencer,
-    { exchangeProof: vi.fn() },
+    { exchangeApprovalExpiry: vi.fn() },
     1,
   );
   const tracked = vi.fn().mockResolvedValue(true);

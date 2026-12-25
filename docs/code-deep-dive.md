@@ -35,7 +35,7 @@
 | --- | --- |
 | [apps/web](../apps/web) | 顧客・事業者・監査者の画面、各サービスへの HTTP 中継 |
 | [services](../services) | VASP、Gateway、コンソーシアム、Indexer、監査、発行体デモ |
-| [contracts/src](../contracts/src) | 登録簿、トークン、代理送信、交換、トラベルルール |
+| [contracts/src](../contracts/src) | 登録簿、トークン、代理送信、交換 |
 | [packages](../packages) | ABI、配備設定、受付証と署名データの共通処理 |
 | [chain/execution](../chain/execution) | Sequencer、etcd、RPC、Rust 実行プロセス、公開データの再構築 |
 | [chain/scripts](../chain/scripts) | 初期化、配備、Raft の E2E、性能・障害試験 |
@@ -139,7 +139,7 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
 1. ハンドラは顧客 ID、操作名 `register`、`requestId` を [`services/vasp/src/customers.ts:55`](../services/vasp/src/customers.ts#L55) の `mutate` に渡す。`mutate` は登録簿への操作を 1 件ずつ順番に実行する。
 2. `mutate` は [prepareRegistry](../services/vasp/src/db/store.ts#L226) を呼ぶ。同じ `requestId` の登録要求があれば再利用し、完了済みなら記録した結果を参照する。却下済みの顧客は登録できない。別の登録要求が処理中なら、他の顧客の要求でも `REGISTRY_OPERATION_PENDING` を返す。
 3. 顧客にウォレットがなければ、`prepareRegistry` は [`services/vasp/src/wallet-vault.ts:17`](../services/vasp/src/wallet-vault.ts#L17) の `create` で顧客の鍵を生成し、アドレスと暗号化した秘密鍵を保存する。
-4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:53`](../services/vasp/src/chain.ts#L53) の `build` を呼ぶ。`build` は `KycRegistry.registerAccount(顧客アドレス, 種別, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId` と `prevChainHash` を含む署名済み依頼を登録要求として保存する。
+4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:54`](../services/vasp/src/chain.ts#L54) の `build` を呼ぶ。`build` は `KycRegistry.registerAccount(顧客アドレス, 種別, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId` と `prevChainHash` を含む署名済み依頼を登録要求として保存する。
 5. `mutate` は登録要求を [`services/vasp/src/customers.ts:24`](../services/vasp/src/customers.ts#L24) の `processRequest` に渡す。`processRequest` は [intents.forward](../services/vasp/src/intents.ts#L239) で Gateway に依頼を送る（[フロー 7](#7-sequencer-の受付)）。
 6. 取引がチェーンで実行されると、[`contracts/src/KycRegistry.sol:173`](../contracts/src/KycRegistry.sol#L173) の `registerAccount` が動く。送信者が有効な VASP の管理者で、その VASP に顧客口座の登録権限があることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
 7. `processRequest` は [intents.finality](../services/vasp/src/intents.ts#L327) でチェーンの実行結果を最長 6 秒待ち、[`services/vasp/src/db/store.ts:312`](../services/vasp/src/db/store.ts#L312) の `settleRegistry` に渡す。成功していれば顧客を `approved` に更新し、登録取引のハッシュとブロック位置を保存する。登録が拒否・除外された場合や実行に失敗した場合は `error` にする。
@@ -203,7 +203,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 - **きっかけ**　顧客がウォレット画面で宛先・通貨・金額を入力して送金する。画面は VASP の `POST /v1/me/transfers` を呼ぶ。 [`apps/web/src/wallet.tsx:263`](../apps/web/src/wallet.tsx#L263)
 - **エントリポイント**　2 つある。
   - 受付: [`services/vasp/src/http.ts:155`](../services/vasp/src/http.ts#L155) にある `POST /v1/me/transfers` のハンドラ。
-  - 未完了の送金を進める処理: [`services/vasp/src/transfers.ts:380`](../services/vasp/src/transfers.ts#L380) にある送金ワーカーの `poll`。VASP の起動時に [`services/vasp/src/index.ts:134`](../services/vasp/src/index.ts#L134) で開始する。
+  - 未完了の送金を進める処理: [`services/vasp/src/transfers.ts:384`](../services/vasp/src/transfers.ts#L384) にある送金ワーカーの `poll`。VASP の起動時に [`services/vasp/src/index.ts:134`](../services/vasp/src/index.ts#L134) で開始する。
 
 送金の処理は HTTP ハンドラとワーカーの両方から [route](../services/vasp/src/transfers.ts#L176) に入る。ハンドラは送金を保存し、`created` なら応答前に一度 `route` を呼ぶ。承認が不要な送金では、この時点で Sequencer の受付証が返ることもある。
 
@@ -228,7 +228,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 [共通] route
 ├─ created
-│  ├─ transferChain.recipient / needsTravelRule services/vasp/src/transfer-chain.ts
+│  ├─ transferChain.recipient                  services/vasp/src/transfer-chain.ts
 │  └─ travelRuleService.begin                   services/vasp/src/travel-rules.ts
 ├─ tr_pending
 │  └─ travelRuleService.advance ──HTTP──▶ 受取側 VASP POST /vasp/v1/travel-rule/transfers
@@ -236,64 +236,64 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ├─ created（承認が不要）または tr_approved
 │  ├─ TransferStore.prepare → plan → sign → reserve
 │  └─ sequencerRelay.forward → Gateway → Sequencer POST /rpc（フロー 7）
-│        └─ EVM: LedgerForwarder.execute → LedgerToken.transfer / transferWithTravelRule
+│        └─ EVM: LedgerForwarder.execute → LedgerToken.transfer
 └─ submitted
    └─ resolveInclusion → confirm                services/vasp/src/transfers.ts
 ```
 
-![送金側と受取側の VASP の間を流れる電文と、チェーンに渡す署名付き承認](figures/travel-rule-data-flow.drawio.svg)
+![VASP 間で交換する電文・署名付き承認と、チェーンに送る送金依頼](figures/travel-rule-data-flow.drawio.svg)
 
 ### 受付
 
-1. ハンドラはログイン中の顧客を特定し、入力を検証して [`services/vasp/src/transfers.ts:399`](../services/vasp/src/transfers.ts#L399) の `create` を呼ぶ。
-2. [TransferStore.create](../services/vasp/src/db/transfers.ts#L140) は顧客のウォレットをロックし、同じ依頼なら保存済みの送金を返す。新規の送金なら KYC、停止・キャンセルの有無、[処理中の操作](../services/vasp/src/db/transfers.ts#L78)を確認し、`created` で保存する。先行する送金が `submitted` なら、確定前でも次の送金を受け付ける。処理中の交換があれば受け付けない。
+1. ハンドラはログイン中の顧客を特定し、入力を検証して [`services/vasp/src/transfers.ts:403`](../services/vasp/src/transfers.ts#L403) の `create` を呼ぶ。
+2. [TransferStore.create](../services/vasp/src/db/transfers.ts#L145) は顧客のウォレットをロックし、同じ依頼なら保存済みの送金を返す。新規の送金なら KYC、停止・キャンセルの有無、[処理中の操作](../services/vasp/src/db/transfers.ts#L83)を確認し、`created` で保存する。先行する送金が `submitted` なら、確定前でも次の送金を受け付ける。処理中の交換があれば受け付けない。
 
 初回の処理後に `failed` で受付通番がなければ、ハンドラは応答の状態を `rejected` にして HTTP 422 を返す。DB 上は `failed` のままである。それ以外の送金レコードは HTTP 202 で返す。
 
 ### 宛先を確かめる
 
-3. ワーカーの `poll` は [sweep](../services/vasp/src/transfers.ts#L345) で未完了の送金を一度に最大 50 件取り出し、順に `route` を呼ぶ。`submitted` なら手順 15 に進む。まだ `submitted` でなくても、署名済み依頼があれば作り直さず手順 13 に進む。
-4. 署名の準備に入ると、`route` は [signer](../services/vasp/src/db/transfers.ts#L241) で顧客の鍵を復元する。`created` なら [`services/vasp/src/transfer-chain.ts:158`](../services/vasp/src/transfer-chain.ts#L158) の `recipient` で、宛先が登録簿で保有資格を持つことと所属 VASP を調べる。資格がなければ送金を `failed` にする。
-5. 続いて [`services/vasp/src/transfer-chain.ts:173`](../services/vasp/src/transfer-chain.ts#L173) の `needsTravelRule` を呼ぶ。この関数はチェーンの [`contracts/src/TravelRuleCompliance.sol:29`](../contracts/src/TravelRuleCompliance.sol#L29) にある `requiresTravelRule` を読む。送り手と受け手がどちらも顧客で、所属 VASP が異なるときに承認が必要になる。承認が必要なのに受取人の氏名がなければ `BENEFICIARY_NAME_REQUIRED` で失敗する。承認が不要なら手順 11 に進む。
+3. ワーカーの `poll` は [sweep](../services/vasp/src/transfers.ts#L349) で未完了の送金を一度に最大 50 件取り出し、順に `route` を呼ぶ。`submitted` なら手順 15 に進む。まだ `submitted` でなくても、署名済み依頼があれば作り直さず手順 13 に進む。
+4. 署名の準備に入ると、`route` は [signer](../services/vasp/src/db/transfers.ts#L246) で顧客の鍵を復元する。`created` なら [`services/vasp/src/transfer-chain.ts:171`](../services/vasp/src/transfer-chain.ts#L171) の `parties` で、送金人が自社の顧客であることと、両口座の保有資格を確認する。資格がなければ送金を `failed` にする。
+5. [parties](../services/vasp/src/transfer-chain.ts#L171) は同じブロックの登録簿から両口座の種別と所属を取得し、送付側 VASP が `needsTravelRule` を判定する。送り手と受け手がどちらも顧客で、所属 VASP が異なるときに承認が必要になる。承認が必要なのに受取人の氏名がなければ `BENEFICIARY_NAME_REQUIRED` で失敗する。承認が不要なら手順 11 に進む。
 
 ### トラベルルールの承認を得る（VASP をまたぐ送金のみ）
 
-6. `route` は [`services/vasp/src/travel-rules.ts:351`](../services/vasp/src/travel-rules.ts#L351) の `begin` を呼ぶ。`begin` は送金人の氏名・生年月日・住所と受取人の氏名・アドレスを入れた電文を作り、ランダムな参照 ID を付ける。[`services/vasp/src/db/travel-rules.ts:184`](../services/vasp/src/db/travel-rules.ts#L184) の `TravelRuleStore.begin` が電文を保存し、送金を `tr_pending` にする。
-7. `tr_pending` の送金では [advance](../services/vasp/src/travel-rules.ts#L371) が[電文の送信と照会](../services/vasp/src/travel-rules.ts#L188)を行う。受取側から応答を得るまでは `POST /vasp/v1/travel-rule/transfers` で同じ電文を送る。受取側が `pending` を返した後は `GET /vasp/v1/travel-rule/transfers/:refId` で照会する。送付側はリクエストに、受取側は応答に HTTP 署名を付ける。
-8. 受取側 VASP では、[`services/vasp/src/http.ts:347`](../services/vasp/src/http.ts#L347) のハンドラが HTTP 署名を検証し、[`services/vasp/src/travel-rules.ts:278`](../services/vasp/src/travel-rules.ts#L278) の `receive` を呼ぶ。`receive` は受取人が自社の承認済み顧客であることを確かめ、電文の氏名と登録氏名を照合して、[`services/vasp/src/db/travel-rules.ts:91`](../services/vasp/src/db/travel-rules.ts#L91) の `inbox` で保存する。氏名の一致・不一致は記録するが、それだけで承認の可否は決めない。
-9. [TRAVEL_RULE_AUTO_APPROVE](../services/vasp/src/env.ts#L45) が有効なら `receive` が署名付き承認を作る。既定では管理者が判断する。承認すると、`POST /v1/admin/travel-rule/:refId/approve` のハンドラ（[`services/vasp/src/http.ts:396`](../services/vasp/src/http.ts#L396)）が [`services/vasp/src/travel-rules.ts:324`](../services/vasp/src/travel-rules.ts#L324) の `decide` を呼ぶ。`decide` は [`services/vasp/src/travel-rules.ts:86`](../services/vasp/src/travel-rules.ts#L86) の `proof` で「署名付き承認」を作る。これは参照 ID・当事者・通貨・金額・期限に、受取側 VASP のトラベルルール用の鍵で署名したものである。
-10. 送付側の `advance` は、受取側から返された署名付き承認を [`services/vasp/src/travel-rules.ts:99`](../services/vasp/src/travel-rules.ts#L99) の `approved` で検証する。承認内容が電文と一致し、署名を登録簿の受取側 VASP の鍵で検証できれば、[`services/vasp/src/db/travel-rules.ts:231`](../services/vasp/src/db/travel-rules.ts#L231) の `TravelRuleStore.advance` が送金を `tr_approved` にする。受取側から拒否が返れば `tr_rejected`、送付側で期限切れを検知すれば `tr_expired` で終了する。
+6. `route` は [`services/vasp/src/travel-rules.ts:400`](../services/vasp/src/travel-rules.ts#L400) の `begin` を呼ぶ。`begin` は送金人の氏名・生年月日・住所と受取人の氏名・アドレスを入れた電文を作り、依頼 ID・送金元・送金先・通貨・金額から [参照 ID](../services/vasp/src/travel-rule-model.ts) を計算する。[`services/vasp/src/db/travel-rules.ts:184`](../services/vasp/src/db/travel-rules.ts#L184) の `TravelRuleStore.begin` が電文を保存し、送金を `tr_pending` にする。
+7. `tr_pending` の送金では [advance](../services/vasp/src/travel-rules.ts#L426) が[電文の送信と照会](../services/vasp/src/travel-rules.ts#L215)を行う。受取側から応答を得るまでは `POST /vasp/v1/travel-rule/transfers` で同じ電文を送る。受取側が `pending` を返した後は `GET /vasp/v1/travel-rule/transfers/:refId` で照会する。送付側はリクエストに、受取側は応答に HTTP 署名を付ける。
+8. 受取側 VASP では、[`services/vasp/src/http.ts:347`](../services/vasp/src/http.ts#L347) のハンドラが HTTP 署名を検証し、[`services/vasp/src/travel-rules.ts:314`](../services/vasp/src/travel-rules.ts#L314) の `receive` を呼ぶ。`receive` は受取人が自社の承認済み顧客であることを確かめ、電文の氏名と登録氏名を照合して、[`services/vasp/src/db/travel-rules.ts:91`](../services/vasp/src/db/travel-rules.ts#L91) の `inbox` で保存する。氏名の一致・不一致は記録するが、それだけで承認の可否は決めない。
+9. [TRAVEL_RULE_AUTO_APPROVE](../services/vasp/src/env.ts#L45) が有効なら `receive` が署名付き承認を作る。既定では管理者が判断する。承認すると、`POST /v1/admin/travel-rule/:refId/approve` のハンドラ（[`services/vasp/src/http.ts:396`](../services/vasp/src/http.ts#L396)）が [`services/vasp/src/travel-rules.ts:373`](../services/vasp/src/travel-rules.ts#L373) の `decide` を呼ぶ。`decide` は [`services/vasp/src/travel-rules.ts:89`](../services/vasp/src/travel-rules.ts#L89) の `proof` で「署名付き承認」を作る。これは参照 ID・当事者・通貨・金額・期限に、受取側 VASP のトラベルルール用の鍵で署名したものである。
+10. 送付側の `advance` は、受取側から返された署名付き承認を [`services/vasp/src/travel-rules.ts:102`](../services/vasp/src/travel-rules.ts#L102) の `approved` で検証する。承認内容が電文と一致し、署名を登録簿の受取側 VASP の鍵で検証できれば、[`services/vasp/src/db/travel-rules.ts:231`](../services/vasp/src/db/travel-rules.ts#L231) の `TravelRuleStore.advance` が送金を `tr_approved` にする。受取側から拒否が返れば `tr_rejected`、送付側で期限切れを検知すれば `tr_expired` で終了する。
 
 ### チェーンに送る
 
-11. `tr_approved` なら [approval](../services/vasp/src/travel-rules.ts#L377) が署名付き承認の期限を再確認する。`route` は受付ログの末尾の次の通番を、再開時の検索開始位置として取得する。
-12. [TransferStore.prepare](../services/vasp/src/db/transfers.ts#L273) は、確定残高から凍結額と同じ通貨の[予約額](../services/vasp/src/db/pending.ts#L52)を引く。支払える場合は [plan](../services/vasp/src/transfer-chain.ts#L181) が承認の有無に応じて `transferWithTravelRule` か `transfer` を選ぶ。[sign](../services/vasp/src/transfer-chain.ts#L77) が顧客の鍵で署名し、[reserve](../services/vasp/src/db/pending.ts#L73) が支払額を予約する。署名済み依頼、検索開始位置、次の署名に使うハッシュは同じ DB トランザクションで保存する。
+11. `tr_approved` なら [approvalExpiry](../services/vasp/src/travel-rules.ts#L432) が依頼内容、受取側の署名鍵と承認期限を再確認する。`route` は受付ログの末尾の次の通番を、再開時の検索開始位置として取得する。
+12. [TransferStore.prepare](../services/vasp/src/db/transfers.ts#L278) は、残高を取得する確定ブロックで両口座の資格、所属、承認の要否を再確認する。受取人の所属が変わっていれば署名しない。確定残高から凍結額と同じ通貨の[予約額](../services/vasp/src/db/pending.ts#L52)を引く。支払える場合は [plan](../services/vasp/src/transfer-chain.ts#L185) が `transfer` の呼び出しを作る。依頼の期限は 5 分後と承認期限のうち早い方にする。[sign](../services/vasp/src/transfer-chain.ts#L86) が顧客の鍵で署名し、[reserve](../services/vasp/src/db/pending.ts#L73) が支払額を予約する。署名済み依頼、検索開始位置、次の署名に使うハッシュは同じ DB トランザクションで保存する。
 13. 新規の依頼は [sequencerRelay.forward](../services/vasp/src/sequencer-relay.ts#L93) から Gateway に送る（[フロー 7](#7-sequencer-の受付)）。再開時は [find](../services/vasp/src/sequencer-relay.ts#L124) で同じ呼び出しデータを持つ受付証を探し、なければ確定結果を調べてから再送する。受付証があれば `txHash` と `receiptSeq` を保存して `submitted` にする。応答が不明なら状態を変えずに次の処理を待つ。
-14. チェーンでは [`contracts/src/LedgerForwarder.sol:127`](../contracts/src/LedgerForwarder.sol#L127) の `execute` が、署名者である顧客の資格と直前の取引連鎖ハッシュを確かめ、顧客の名義でトークンを呼ぶ。VASP をまたぐ送金では [`contracts/src/LedgerToken.sol:60`](../contracts/src/LedgerToken.sol#L60) の `transferWithTravelRule` が、[`contracts/src/TravelRuleCompliance.sol:40`](../contracts/src/TravelRuleCompliance.sol#L40) の `consume` を呼ぶ。`consume` は承認の内容が実際の送金と一致すること、期限内であること、未使用であること、署名者が受取側 VASP の鍵であることを確かめる。その後 [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update` が保有資格と凍結を確かめて残高を移す。承認が必要な送金を通常の `transfer` で送ると、`_update` が `TravelRuleRequired` で取引を失敗させる。
+14. チェーンでは [`contracts/src/LedgerForwarder.sol:127`](../contracts/src/LedgerForwarder.sol#L127) の `execute` が、署名者である顧客の資格と直前の取引連鎖ハッシュを確かめ、顧客の名義でトークンを呼ぶ。[LedgerToken._update](../contracts/src/LedgerToken.sol#L131) が保有資格と凍結を確かめて残高を移す。トラベルルールの承認署名は VASP が保管し、Gateway やチェーンには渡さない。
 
 ### 結果を確かめる
 
-15. `route` は受付後、HTTP 応答を待たせずに [finality](../services/vasp/src/intents.ts#L327) で最長 6 秒待って再び `route` を呼ぶ。受付後の除外は `EXCLUDED` として失敗にする。[resolveInclusion](../services/vasp/src/transfers.ts#L72) は [execution](../services/vasp/src/transfer-chain.ts#L269) で呼び出しデータ、`ChainHashUpdated` と `Transfer` の内容を照合する。実行が成功し、移転先・金額が一致してブロックの確定も確認できれば、[confirm](../services/vasp/src/transfers.ts#L90) が `confirmed` とブロック位置を記録する。取引ハッシュだけで判定できないときは [finalizedRequest](../services/vasp/src/transfer-chain.ts#L232) が署名者と `prevChainHash` から確定イベントを探す。
-16. VASP をまたぐ送金では、送付側の [`services/vasp/src/travel-rules.ts:393`](../services/vasp/src/travel-rules.ts#L393) の `report` が、受取側 VASP に取引ハッシュを通知する。[受取側のハンドラ](../services/vasp/src/http.ts#L377) は [confirm](../services/vasp/src/travel-rules.ts#L314) で入金記録と確定イベントの両方を照合する。
+15. `route` は受付後、HTTP 応答を待たせずに [finality](../services/vasp/src/intents.ts#L327) で最長 6 秒待って再び `route` を呼ぶ。受付後の除外は `EXCLUDED` として失敗にする。[resolveInclusion](../services/vasp/src/transfers.ts#L72) は [execution](../services/vasp/src/transfer-chain.ts#L259) で呼び出しデータ、`ChainHashUpdated` と `Transfer` の内容を照合する。実行が成功し、移転先・金額が一致してブロックの確定も確認できれば、[confirm](../services/vasp/src/transfers.ts#L90) が `confirmed` とブロック位置を記録する。取引ハッシュだけで判定できないときは [finalizedRequest](../services/vasp/src/transfer-chain.ts#L222) が署名者と `prevChainHash` から確定イベントを探す。
+16. VASP をまたぐ送金では、送付側の [`services/vasp/src/travel-rules.ts:466`](../services/vasp/src/travel-rules.ts#L466) の `report` が、受取側 VASP に取引ハッシュを通知する。[受取側のハンドラ](../services/vasp/src/http.ts#L377) は [confirm](../services/vasp/src/travel-rules.ts#L363) で入金記録と確定イベントの両方を照合する。通常送金では `Transfer` と直後の `ChainHashUpdated` から参照 ID を再計算する。
 
 ### 受取側で入金を記録する
 
-17. 受取側 VASP でも同じワーカーが動いている。`sweep` は最初に [`services/vasp/src/transfers.ts:268`](../services/vasp/src/transfers.ts#L268) の `track` を呼ぶ。`track` は新しいブロックごとに [`services/vasp/src/transfer-chain.ts:386`](../services/vasp/src/transfer-chain.ts#L386) の `events` で移転イベントを読み、[`services/vasp/src/db/transfers.ts:412`](../services/vasp/src/db/transfers.ts#L412) の `saveBlock` に渡す。`saveBlock` は宛先が自社顧客のイベントを入金として保存する。この入金はフロー 9 の AML 検知の対象になる。
+17. 受取側 VASP でも同じワーカーが動いている。`sweep` は最初に [`services/vasp/src/transfers.ts:272`](../services/vasp/src/transfers.ts#L272) の `track` を呼ぶ。`track` は新しいブロックごとに [`services/vasp/src/transfer-chain.ts:400`](../services/vasp/src/transfer-chain.ts#L400) の `events` で移転イベントを読み、[`services/vasp/src/db/transfers.ts:435`](../services/vasp/src/db/transfers.ts#L435) の `saveBlock` に渡す。`saveBlock` は宛先が自社顧客のイベントを入金として保存する。執行ブロックの時刻が承認期限を過ぎていれば、入金を承認電文に紐付けない。入金はフロー 9 の AML 検知の対象になる。
 18. `track` は確定ブロックを順番に読む。保存済みの確定高を下回る応答やハッシュの不一致を検出した場合は、送金・入金の履歴を巻き戻さずにその回の取り込みを中断する。
 
-異通貨送金では [events](../services/vasp/src/transfer-chain.ts#L386) が `Exchanged` と受取通貨の `Transfer` を照合する。第三者宛てなら、在庫を出した自己勘定ではなく支払人を入金の相手として記録し、両替指図のハッシュを参照 ID にする。Mock USDC は交換による受け取りだけを入金として扱う。
+異通貨送金では [events](../services/vasp/src/transfer-chain.ts#L400) が `Exchanged` と受取通貨の `Transfer` を照合する。第三者宛てなら、在庫を出した自己勘定ではなく支払人を入金の相手として記録し、両替指図のハッシュを参照 ID にする。Mock USDC は交換による受け取りだけを入金として扱う。
 
 ### 連続送金と失敗時のキャンセル
 
 同じ顧客が続けて送金するとき、2 件目は 1 件目の実行後に見込まれるハッシュを `prevChainHash` に使う。確定後は [settle](../services/vasp/src/db/pending.ts#L100) が署名順に確定ハッシュを進め、予約を解放する。チェーンだけが先に進んだ場合、`reservation` は DB の照合が済むまで次の署名を待つ。確定残高から同じ支払いを二度引かないためである。
 
-署名後に失敗した場合、VASP はすぐには予約を解放しない。未精算の署名がすべて失敗すると、[invalidate](../services/vasp/src/transfers.ts#L295) が [cancellation](../services/vasp/src/db/pending.ts#L153) で宛先ゼロ・ガス指定ゼロ・データなしの依頼に署名する。`LedgerForwarder.execute` は資産を動かさずにハッシュだけを進める。VASP は確定イベントと新しいハッシュを確認してから [finishCancellation](../services/vasp/src/db/pending.ts#L184) で予約を解放する。元の送金は `failed` のまま残る。
+署名後に失敗した場合、VASP はすぐには予約を解放しない。未精算の署名がすべて失敗すると、[invalidate](../services/vasp/src/transfers.ts#L299) が [cancellation](../services/vasp/src/db/pending.ts#L153) で宛先ゼロ・ガス指定ゼロ・データなしの依頼に署名する。`LedgerForwarder.execute` は資産を動かさずにハッシュだけを進める。VASP は確定イベントと新しいハッシュを確認してから [finishCancellation](../services/vasp/src/db/pending.ts#L184) で予約を解放する。元の送金は `failed` のまま残る。
 
 ### 履歴を表示する
 
 [ウォレット](../apps/web/src/wallet.tsx#L177) は [GET /v1/me/requests/:id](../services/vasp/src/http.ts#L260) を `requestId` で照会する。送金と交換のどちらも、通常の JSON 応答と、変更時に状態を送る `text/event-stream`（SSE）に対応する。送金 ID で 1 件を読む場合は [GET /v1/me/transfers/:id](../services/vasp/src/http.ts#L181) を使う。
 
-管理画面は VASP の `GET /v1/admin/transfers` を呼ぶ。ハンドラ（[`services/vasp/src/http.ts:193`](../services/vasp/src/http.ts#L193)）は [`services/vasp/src/transfers.ts:419`](../services/vasp/src/transfers.ts#L419) の `history` を呼び、`history` は [`services/vasp/src/db/transfers.ts:211`](../services/vasp/src/db/transfers.ts#L211) の `TransferStore.history` で自社の DB から送金と入金の明細を読む。
+管理画面は VASP の `GET /v1/admin/transfers` を呼ぶ。ハンドラ（[`services/vasp/src/http.ts:193`](../services/vasp/src/http.ts#L193)）は [`services/vasp/src/transfers.ts:423`](../services/vasp/src/transfers.ts#L423) の `history` を呼び、`history` は [`services/vasp/src/db/transfers.ts:216`](../services/vasp/src/db/transfers.ts#L216) の `TransferStore.history` で自社の DB から送金と入金の明細を読む。
 
 **テスト**　[`chain/scripts/e2e-raft.ts:209`](../chain/scripts/e2e-raft.ts#L209) の `status` で送金の状態を追い、承認後に残高と監査を確認する。履歴のページ送りと確定済みの登録情報との不一致の検出は [`services/vasp/test/transfers.integration.test.ts:15`](../services/vasp/test/transfers.integration.test.ts#L15) を参照。[連続送金のテスト](../services/vasp/test/continuous-transfers.integration.test.ts#L21) は通貨別の予約と二重署名の防止を、[Raft E2E](../chain/scripts/e2e-raft.ts#L376) は Gateway の拒否後にキャンセルして送金を再開できることを確かめる。
 
@@ -302,7 +302,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ## 6. 両替と異通貨送金
 
 - **きっかけ**　顧客が[ウォレット](../apps/web/src/wallet.tsx#L362)で両替事業者と通貨を選び、見積もりを取って[交換を依頼する](../apps/web/src/wallet.tsx#L389)。本人宛ての両替と第三者宛ての異通貨送金は同じ API を使う。対象は tJPY、tUSD、Mock USDC（`mockUsdc`）の 3 通貨である。通常の送金 API で指定できるのは tJPY と tUSD だけである。
-- **エントリポイント**　VASP の [POST /v1/me/swaps/quote](../services/vasp/src/http.ts#L228)、[POST /v1/me/swaps](../services/vasp/src/http.ts#L245) と、送金ワーカーから呼ぶ [swapService.sweep](../services/vasp/src/swaps.ts#L197)。
+- **エントリポイント**　VASP の [POST /v1/me/swaps/quote](../services/vasp/src/http.ts#L228)、[POST /v1/me/swaps](../services/vasp/src/http.ts#L245) と、送金ワーカーから呼ぶ [swapService.sweep](../services/vasp/src/swaps.ts#L205)。
 
 ```text
 [管理者] POST /v1/admin/swaps/settings → configure → signBatch → Gateway
@@ -310,7 +310,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
          POST /v1/me/swaps → submit → SwapStore.submit
 
 [ワーカー] transfers.poll → swaps.sweep → process   services/vasp/src/swaps.ts
-├─ 必要なら travelRule.exchangeProof
+├─ 必要なら travelRule.exchangeApprovalExpiry
 ├─ SwapStore.prepare → swapChain.funding → plan
 ├─ sequencerRelay.forward → Gateway → Sequencer（フロー 7）
 │  └─ EVM: LedgerForwarder → ExchangeExecutor.exchange / exchangeTransfer
@@ -326,10 +326,10 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 ### 署名と約定
 
-5. [process](../services/vasp/src/swaps.ts#L104) は支払人と受取人の所属 VASP が異なる場合に [exchangeProof](../services/vasp/src/travel-rules.ts#L229) で受取側の承認を得る。参照 ID は両替指図のハッシュで、承認対象には最終受取人・受取通貨・受取額が含まれる。両替事業者の個別承認は求めない。
-6. [funding](../services/vasp/src/swap-chain.ts#L48) で支払人の資格と使える残高を調べ、[plan](../services/vasp/src/swap-chain.ts#L78) が支払通貨に応じて署名済み依頼を作る。tJPY・tUSD は 支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L141) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
-7. 本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L77) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L82) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L94) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。トラベルルールの承認が必要な場合は、[consumeExchange](../contracts/src/TravelRuleCompliance.sol#L57) で承認済みの受取額と約定額の一致も確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると承認の消費も含めて全体が巻き戻る。
-8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L158) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
+5. [process](../services/vasp/src/swaps.ts#L104) は支払人と受取人の所属 VASP が異なる場合に [exchangeApprovalExpiry](../services/vasp/src/travel-rules.ts#L256) で受取側の承認を得る。両替指図から再計算したハッシュを、見積時に保存したハッシュと承認電文の参照 ID の両方に照らして確認する。両替事業者の個別承認は求めない。
+6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が支払通貨に応じて署名済み依頼を作る。tJPY・tUSD は支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L141) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
+7. 本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L72) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L77) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L86) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。異なる VASP の顧客間では、受取額が指図と一致することも確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると在庫や承認枠の変更も含めて全体が巻き戻る。
+8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L137) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
 
 **テスト**　[コントラクトテスト](../contracts/test/ExchangeExecutor.t.sol)で丸め、権限、承認の再利用と失敗時の巻き戻しを、[E2E](../e2e/swaps.ts)でレート変更、他社を指定した異通貨送金と外部通貨の両替を確認する。
 

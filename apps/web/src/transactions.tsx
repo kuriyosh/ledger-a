@@ -38,14 +38,9 @@ function calls(tx: ChainTransaction) {
 
 export function transactionParticipants(tx: ChainTransaction) {
   const call = calls(tx).find((entry) =>
-    [
-      "transfer",
-      "transferWithTravelRule",
-      "mint",
-      "burn",
-      "exchange",
-      "exchangeTransfer",
-    ].includes(entry.function),
+    ["transfer", "mint", "burn", "exchange", "exchangeTransfer"].includes(
+      entry.function,
+    ),
   );
   const order = call?.args?.order;
   if (
@@ -66,13 +61,7 @@ export function transactionAmount(tx: ChainTransaction) {
   const token = calls(tx).find(
     (entry) =>
       ["tJPY", "tUSD", "MockUSDC"].includes(entry.contract) &&
-      [
-        "transfer",
-        "transferWithTravelRule",
-        "mint",
-        "burn",
-        "approve",
-      ].includes(entry.function),
+      ["transfer", "mint", "burn", "approve"].includes(entry.function),
   );
   const value =
     token?.args?.amount ?? token?.args?.value ?? token?.args?._value;

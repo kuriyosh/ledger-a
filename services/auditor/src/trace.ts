@@ -49,7 +49,6 @@ const transfersReply = z.object({
       from: address,
       to: address,
       amount: unsigned,
-      travelRuleRef: hash.nullable(),
     }),
   ),
   nextBefore: z.string().nullable(),

@@ -21,7 +21,6 @@ import {
   swaps,
   tokenTransfers,
   transactions,
-  travelRuleAttestations,
 } from "./db/schema.ts";
 import type { IndexerDatabase } from "./db/store.ts";
 import type { decoder } from "./decode.ts";
@@ -147,7 +146,6 @@ function transferView(row: typeof tokenTransfers.$inferSelect) {
     from: bytesToHex(row.fromAddress),
     to: bytesToHex(row.toAddress),
     amount: row.amount.toString(),
-    travelRuleRef: row.travelRuleRef && bytesToHex(row.travelRuleRef),
   };
 }
 
@@ -350,38 +348,6 @@ export function chainQuery(
         (row) => `${row.blockNumber}:${row.logIndex}`,
       );
       return { transfers: page.items, nextBefore: page.nextBefore };
-    },
-    travelRule(refId: Hex) {
-      return snapshot(async (reader) => {
-        const ref = bytes(refId);
-        const attestations = await reader
-          .select()
-          .from(travelRuleAttestations)
-          .where(eq(travelRuleAttestations.refId, ref))
-          .orderBy(
-            asc(travelRuleAttestations.blockNumber),
-            asc(travelRuleAttestations.logIndex),
-          );
-        const transfers = await reader
-          .select()
-          .from(tokenTransfers)
-          .where(eq(tokenTransfers.travelRuleRef, ref))
-          .orderBy(
-            asc(tokenTransfers.blockNumber),
-            asc(tokenTransfers.logIndex),
-          );
-        if (!attestations.length && !transfers.length)
-          throw new ServiceError(
-            "TRAVEL_RULE_NOT_FOUND",
-            "Travel Rule reference not found",
-            404,
-          );
-        return {
-          refId,
-          attestations: attestations.map(knownEvent),
-          transfers: transfers.map(transferView),
-        };
-      });
     },
     async swaps(account: Address | undefined, limit: number) {
       const address = account && bytes(account);

@@ -104,7 +104,6 @@ export const rejection = z.strictObject({
     "INVALID_CHAIN_HASH",
     "REVERTED",
     "ACCOUNT_FROZEN",
-    "TRAVEL_RULE_REQUIRED",
   ]),
   signature,
 });
@@ -376,7 +375,8 @@ export async function validateCalls(
         order.inventory !== zeroAddress &&
         order.tokenIn !== order.tokenOut &&
         allTokens.includes(order.tokenOut) &&
-        order.deadline === BigInt(intent.deadline) &&
+        // A peer's approval can expire before the quoted order.
+        order.deadline >= BigInt(intent.deadline) &&
         order.amount > 0n &&
         order.limit > 0n,
     );
@@ -400,10 +400,7 @@ export async function validateCalls(
   assert(calls.length === 1 && relay.tokens.includes(a.to));
   const call = decodeFunctionData({ abi: ledgerTokenAbi, data: a.data });
   canonical(ledgerTokenAbi, a.data, call);
-  assert(
-    call.functionName === "transfer" ||
-      call.functionName === "transferWithTravelRule",
-  );
+  assert(call.functionName === "transfer");
   return {
     gas,
     prevChainHash,

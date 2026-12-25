@@ -23,7 +23,6 @@ import {
   hashForwardRequest,
   signForwardRequest,
 } from "../../packages/shared/src/forward-request.ts";
-import { signTravelRuleAttestation } from "../../packages/shared/src/travel-rule.ts";
 
 export const tps = 100;
 const seconds = 30;
@@ -61,7 +60,6 @@ export async function fixture(users = accounts) {
 
 export async function prepare(
   token: Address,
-  compliance: Address,
   forwarder: Address,
   users = accounts,
 ) {
@@ -74,21 +72,6 @@ export async function prepare(
     const index = i % users.length;
     const { sender, relayer } = users[index];
     const nonce = Math.floor(i / users.length);
-    const attestation = {
-      refId: toHex(i + 1, { size: 32 }),
-      originator: sender.address,
-      beneficiary: recipient.address,
-      token,
-      amount,
-      originatorVaspId: 1,
-      beneficiaryVaspId: 2,
-      expiry: BigInt(deadline),
-    };
-    const approval = await signTravelRuleAttestation(
-      signer,
-      { chainId, verifyingContract: compliance },
-      attestation,
-    );
     const request = {
       from: sender.address,
       to: token,
@@ -99,8 +82,8 @@ export async function prepare(
       requestId: toHex(i + 1, { size: 16 }),
       data: encodeFunctionData({
         abi: ledgerTokenAbi,
-        functionName: "transferWithTravelRule",
-        args: [recipient.address, amount, attestation, approval],
+        functionName: "transfer",
+        args: [recipient.address, amount],
       }),
     };
     const signature = await signForwardRequest(
@@ -165,7 +148,6 @@ export async function benchmark(url: string) {
   const token = await addressOf("token");
   const transactions = await prepare(
     token,
-    await addressOf("compliance"),
     await addressOf("forwarder"),
     users,
   );

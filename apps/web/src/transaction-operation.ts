@@ -190,13 +190,9 @@ export function transactionOperation(tx: Transaction): Operation {
   ];
   const fields: Field[] = [];
   const transfer = calls.find((call) =>
-    [
-      "transfer",
-      "transferWithTravelRule",
-      "transferFrom",
-      "forcedTransfer",
-      "mint",
-    ].includes(call.function),
+    ["transfer", "transferFrom", "forcedTransfer", "mint"].includes(
+      call.function,
+    ),
   );
   if (typeof transfer?.args?.to === "string")
     fields.push({

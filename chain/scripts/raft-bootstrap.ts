@@ -73,12 +73,12 @@ export async function initialize(dir: string) {
       gateway,
       signers,
       registry: getContractAddress({ from: admin, nonce: 1n }),
-      tokens: [6n, 7n].map((nonce) =>
+      tokens: [5n, 6n].map((nonce) =>
         getContractAddress({ from: admin, nonce }),
       ),
-      exchangeRegistry: getContractAddress({ from: admin, nonce: 9n }),
-      exchangeExecutor: getContractAddress({ from: admin, nonce: 10n }),
-      mockUsdc: getContractAddress({ from: admin, nonce: 11n }),
+      exchangeRegistry: getContractAddress({ from: admin, nonce: 8n }),
+      exchangeExecutor: getContractAddress({ from: admin, nonce: 9n }),
+      mockUsdc: getContractAddress({ from: admin, nonce: 10n }),
       forwarder: getContractAddress({ from: admin, nonce: 4n }),
       salt: `0x${randomBytes(32).toString("hex")}` as Hex,
     },
@@ -116,7 +116,6 @@ export async function deploy(dir: string, url: string) {
       "GnosisSafeL2",
       "InitializedSafeProxy",
       "LedgerForwarder",
-      "TravelRuleCompliance",
       "LedgerToken",
       "CurrencyRegistry",
       "ExchangeRegistry",
@@ -130,7 +129,6 @@ export async function deploy(dir: string, url: string) {
     safe,
     safeProxy,
     forwarder,
-    compliance,
     token,
     currency,
     market,
@@ -192,13 +190,11 @@ export async function deploy(dir: string, url: string) {
   );
   const ledgerForwarder = create(forwarder, registry, relay.gateway);
   assert.equal(ledgerForwarder, relay.forwarder);
-  const travelRuleCompliance = create(compliance, registry, admin.address);
   const tJPY = create(
     token,
     "Test Yen",
     "tJPY",
     registry,
-    travelRuleCompliance,
     ledgerForwarder,
     admin.address,
   );
@@ -207,18 +203,12 @@ export async function deploy(dir: string, url: string) {
     "Test Dollar",
     "tUSD",
     registry,
-    travelRuleCompliance,
     ledgerForwarder,
     admin.address,
   );
   const currencyRegistry = create(currency, registry);
   const exchangeRegistry = create(market, currencyRegistry, ledgerForwarder);
-  const exchangeExecutor = create(
-    executor,
-    exchangeRegistry,
-    travelRuleCompliance,
-    ledgerForwarder,
-  );
+  const exchangeExecutor = create(executor, exchangeRegistry, ledgerForwarder);
   const mockUsdc = create(external, address("ISSUER"), ledgerForwarder);
   assert.deepEqual(
     { exchangeRegistry, exchangeExecutor, mockUsdc },
@@ -229,19 +219,11 @@ export async function deploy(dir: string, url: string) {
     },
   );
   call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
-  call(travelRuleCompliance, compliance, "bindExecutor", exchangeExecutor);
   for (const target of [tJPY, tUSD]) {
-    call(travelRuleCompliance, compliance, "bindToken", target);
     call(currencyRegistry, currency, "setCurrency", target, 1);
     call(target, token, "addAgent", address("ISSUER"));
     call(target, token, "transferOwnership", address("ISSUER"));
   }
-  call(
-    travelRuleCompliance,
-    compliance,
-    "transferOwnership",
-    address("ISSUER"),
-  );
   call(
     registry,
     kyc,
@@ -328,7 +310,6 @@ export async function deploy(dir: string, url: string) {
     contracts: {
       kycRegistry,
       ledgerForwarder,
-      travelRuleCompliance,
       tJPY,
       tUSD,
       currencyRegistry,

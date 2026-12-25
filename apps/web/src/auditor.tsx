@@ -61,7 +61,6 @@ type Transfer = {
   token: string;
   amount: string;
   blockNumber: string;
-  travelRuleRef: string | null;
 };
 type Trace = Balances & {
   address: string;
@@ -420,14 +419,6 @@ function AddressTrace({ address }: { address: string }) {
                     ブロック {row.blockNumber} · 取引{" "}
                     <code title={row.txHash}>{shortAddress(row.txHash)}</code>
                   </p>
-                  {row.travelRuleRef && (
-                    <p>
-                      参照 ID{" "}
-                      <code title={row.travelRuleRef}>
-                        {shortAddress(row.travelRuleRef)}
-                      </code>
-                    </p>
-                  )}
                 </li>
               ))}
             </ul>

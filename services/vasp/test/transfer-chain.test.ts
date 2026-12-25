@@ -10,6 +10,7 @@ import {
 import { expect, test } from "vitest";
 import type { ForwardPayload } from "../src/db/transfers.ts";
 import { transferChain } from "../src/transfer-chain.ts";
+import { transferRef } from "../src/travel-rule-model.ts";
 
 const forwarder: Hex = "0x1111111111111111111111111111111111111111";
 const sender = "0x2222222222222222222222222222222222222222";
@@ -63,7 +64,7 @@ function forward(logIndex: number, valid: boolean) {
     data: encodeAbiParameters([{ type: "bytes32" }], [valid ? next : zeroHash]),
   };
 }
-function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
+function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
   const deployment: Deployment = {
     environment: "raft",
     receiptSigner: wrapper,
@@ -87,7 +88,6 @@ function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       tUSD: token,
       tJPY: sender,
       kycRegistry: wrapper,
-      travelRuleCompliance: wrapper,
       exchangeExecutor: wrapper,
       exchangeRegistry: wrapper,
       currencyRegistry: wrapper,
@@ -96,6 +96,10 @@ function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
     },
   };
   const client = {
+    getBlock: async () => ({
+      hash: zeroHash,
+      timestamp: BigInt(payload.deadline),
+    }),
     getTransaction: async () => ({
       hash: zeroHash,
       blockHash: zeroHash,
@@ -110,13 +114,53 @@ function read(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       logs,
     }),
   } as unknown as Parameters<typeof transferChain>[0];
-  return transferChain(client, deployment).execution(
-    zeroHash,
-    payload,
-    beneficiary,
-    25n,
-  );
+  return transferChain(client, deployment, 1);
 }
+
+function read(logs: Parameters<typeof reader>[0]) {
+  return reader(logs).execution(zeroHash, payload, beneficiary, 25n);
+}
+
+test("requires the matching signer and request ID for an identical ERC-20 payment", async () => {
+  const proof = {
+    refId: transferRef(payload.requestId, sender, beneficiary, token, 25n),
+    originator: sender,
+    beneficiary,
+    token,
+    amount: "25",
+    originatorVaspId: 1,
+    beneficiaryVaspId: 2,
+    expiry: payload.deadline,
+  } as const;
+  const movement = transfer(1);
+  const update = forward(2, true);
+  const chain = reader([movement, update]);
+  await expect(chain.travelEvent(zeroHash, proof)).resolves.toBe(true);
+  await expect(
+    chain.travelEvent(zeroHash, { ...proof, expiry: payload.deadline - 1 }),
+  ).resolves.toBe(false);
+  await expect(
+    chain.travelEvent(zeroHash, {
+      ...proof,
+      refId: transferRef(
+        "0x00000000000000000000000000000002",
+        sender,
+        beneficiary,
+        token,
+        25n,
+      ),
+    }),
+  ).resolves.toBe(false);
+  await expect(
+    reader([movement, { ...update, address: wrapper }]).travelEvent(
+      zeroHash,
+      proof,
+    ),
+  ).resolves.toBe(false);
+  await expect(
+    reader([movement, forward(3, true)]).travelEvent(zeroHash, proof),
+  ).resolves.toBe(false);
+});
 
 test("binds a forwarded movement to the exact chain update even for an indirect call", async () => {
   await expect(

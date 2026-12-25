@@ -10,9 +10,7 @@ import {Test} from "forge-std/Test.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
 import {LedgerToken} from "../src/LedgerToken.sol";
-import {TravelRuleCompliance} from "../src/TravelRuleCompliance.sol";
 import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegistry.sol";
-import {ITravelRuleCompliance, TravelRuleAttestation} from "../src/interfaces/ITravelRuleCompliance.sol";
 
 contract LedgerTokenTest is Test {
     uint256 private constant ALICE_KEY = 1;
@@ -27,7 +25,6 @@ contract LedgerTokenTest is Test {
 
     KycRegistry private registry;
     LedgerForwarder private forwarder;
-    TravelRuleCompliance private compliance;
     LedgerToken private token;
     address private alice;
 
@@ -52,11 +49,7 @@ contract LedgerTokenTest is Test {
         vm.stopPrank();
 
         forwarder = new LedgerForwarder(address(registry), address(this));
-        compliance = new TravelRuleCompliance(address(registry), address(this));
-        token = new LedgerToken(
-            "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)
-        );
-        compliance.bindToken(address(token));
+        token = new LedgerToken("Test Yen", "tJPY", address(registry), address(forwarder), address(this));
         token.addAgent(ISSUER);
         vm.prank(ISSUER);
         token.mint(alice, 1_000);
@@ -65,7 +58,6 @@ contract LedgerTokenTest is Test {
     function testTokenMetadataAndUnregisteredRecipient() public {
         assertEq(token.decimals(), 6);
         assertEq(token.identityRegistry(), address(registry));
-        assertEq(token.compliance(), address(compliance));
         assertEq(token.onchainID(), address(0));
         assertEq(token.balanceOf(alice), 1_000);
 
@@ -97,48 +89,11 @@ contract LedgerTokenTest is Test {
         assertEq(token.balanceOf(CAROL), 0);
     }
 
-    function testCrossVaspTransferRequiresOneFreshApproval() public {
-        _expectTravelRuleRequired();
+    function testCrossVaspStandardTransfer() public {
         vm.prank(alice);
         token.transfer(BOB, 100);
-
-        TravelRuleAttestation memory attestation = _attestation(100);
-        bytes memory signature = _signAttestation(attestation);
-        vm.expectEmit(true, true, true, true, address(token));
-        emit LedgerToken.TravelRuleTransfer(attestation.refId, alice, BOB, 100);
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
         assertEq(token.balanceOf(BOB), 100);
         assertEq(token.balanceOf(alice), 900);
-        assertTrue(compliance.isUsed(attestation.refId));
-
-        vm.expectRevert(
-            abi.encodeWithSelector(ITravelRuleCompliance.AttestationAlreadyUsed.selector, attestation.refId)
-        );
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
-        _expectTravelRuleRequired();
-        vm.prank(alice);
-        token.transfer(BOB, 1);
-    }
-
-    function testRejectedTransferRollsBackAttestationConsumption() public {
-        TravelRuleAttestation memory attestation = _attestation(100);
-        bytes memory signature = _signAttestation(attestation);
-        vm.prank(ISSUER);
-        token.pause();
-
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
-        assertFalse(compliance.isUsed(attestation.refId));
-        assertEq(token.balanceOf(BOB), 0);
-
-        vm.prank(ISSUER);
-        token.unpause();
-        vm.prank(alice);
-        token.transferWithTravelRule(BOB, 100, attestation, signature);
-        assertTrue(compliance.isUsed(attestation.refId));
     }
 
     function testTreasuryTransfersAndUnregisteredSpender() public {
@@ -149,15 +104,15 @@ contract LedgerTokenTest is Test {
         vm.prank(TREASURY);
         token.transfer(alice, 40);
 
-        _expectTravelRuleRequired();
         vm.prank(OUTSIDER);
         token.transferFrom(alice, BOB, 1);
 
         vm.prank(OUTSIDER);
-        token.transferFrom(alice, CAROL, 50);
+        token.transferFrom(alice, CAROL, 49);
         assertEq(token.balanceOf(alice), 890);
         assertEq(token.balanceOf(TREASURY), 60);
-        assertEq(token.balanceOf(CAROL), 50);
+        assertEq(token.balanceOf(CAROL), 49);
+        assertEq(token.balanceOf(BOB), 1);
         assertEq(token.allowance(alice, OUTSIDER), 0);
     }
 
@@ -213,7 +168,6 @@ contract LedgerTokenTest is Test {
         token.unfreezePartialTokens(alice, 500);
         vm.stopPrank();
         registry.unblockAccount(alice);
-        _expectTravelRuleRequired();
         vm.prank(alice);
         token.transfer(BOB, 1);
     }
@@ -264,28 +218,6 @@ contract LedgerTokenTest is Test {
         forwarder.execute(transfer);
         assertEq(token.balanceOf(alice), 990);
         assertEq(token.balanceOf(CAROL), 10);
-    }
-
-    function _expectTravelRuleRequired() private {
-        vm.expectRevert(abi.encodeWithSelector(LedgerToken.TravelRuleRequired.selector, alice, BOB));
-    }
-
-    function _attestation(uint256 amount) private view returns (TravelRuleAttestation memory) {
-        return TravelRuleAttestation({
-            refId: bytes32(uint256(7)),
-            originator: alice,
-            beneficiary: BOB,
-            token: address(token),
-            amount: amount,
-            originatorVaspId: 1,
-            beneficiaryVaspId: 2,
-            expiry: 2_000
-        });
-    }
-
-    function _signAttestation(TravelRuleAttestation memory attestation) private view returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(VASP_B_SIGNER_KEY, compliance.hashAttestation(attestation));
-        return abi.encodePacked(r, s, v);
     }
 
     function _signRequest(bytes memory data) private view returns (LedgerForwarder.ForwardRequestData memory request) {

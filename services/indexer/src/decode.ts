@@ -7,7 +7,6 @@ import {
   ledgerForwarderAbi,
   ledgerTokenAbi,
   mockUsdcAbi,
-  travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
@@ -70,7 +69,6 @@ const abis: Record<Contract, Abi> = {
   ledgerForwarder: ledgerForwarderAbi,
   tJPY: ledgerTokenAbi,
   tUSD: ledgerTokenAbi,
-  travelRuleCompliance: travelRuleComplianceAbi,
 };
 
 const labels: Record<Contract, string> = {
@@ -83,7 +81,6 @@ const labels: Record<Contract, string> = {
   ledgerForwarder: "LedgerForwarder",
   tJPY: "tJPY",
   tUSD: "tUSD",
-  travelRuleCompliance: "TravelRuleCompliance",
 };
 
 function json(value: unknown): unknown {
@@ -145,7 +142,6 @@ function kind(
     if (item.function === "burn") return "TOKEN_BURN";
     if (
       item.function === "transfer" ||
-      item.function === "transferWithTravelRule" ||
       item.function === "transferFrom" ||
       item.function === "forcedTransfer"
     )

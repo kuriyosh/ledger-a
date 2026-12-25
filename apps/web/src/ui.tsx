@@ -48,7 +48,6 @@ const reasons: Record<string, string> = {
   EXECUTION_REVERTED: "事前実行で取引が拒否されました。",
   SignerNotAllowed: "あなたのアドレスは現在取引できません。",
   AccountNotEligible: "相手、またはあなたのアドレスは取引できません。",
-  TravelRuleRequired: "相手の事業者の確認が必要な送金です。",
   QuoteExpired: "見積もりの有効期限が切れました。",
   QUOTE_EXPIRED: "見積もりの有効期限が切れました。",
   AccountFrozen: "このトークンは現在動かせません。",

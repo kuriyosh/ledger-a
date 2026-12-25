@@ -12,7 +12,7 @@ test("exports the Forge ABI for the Registry, token, and Safe", () => {
   expect(ledgerTokenAbi).toContainEqual(
     expect.objectContaining({
       type: "function",
-      name: "transferWithTravelRule",
+      name: "transfer",
     }),
   );
   expect(consortiumSafeAbi).toContainEqual(

@@ -29,7 +29,6 @@ const address = (index: number) =>
 const contracts = {
   kycRegistry: address(1),
   ledgerForwarder: address(2),
-  travelRuleCompliance: address(3),
   tJPY: address(4),
   tUSD: address(5),
   exchangeExecutor: address(6),
@@ -40,16 +39,11 @@ const contracts = {
 };
 const sender = address(11);
 const beneficiary = address(12);
-const refId = `0x${"d".repeat(64)}` as Hex;
 type ChainLog = ChainBlock["transactions"][number]["receipt"]["logs"][number];
 
 function event(
   abi: "token" | "registry",
-  name:
-    | "Transfer"
-    | "TravelRuleTransfer"
-    | "EnforcementEnabled"
-    | "VaspEndpointChanged",
+  name: "Transfer" | "EnforcementEnabled" | "VaspEndpointChanged",
   topicArgs: Record<string, Address | number>,
   data: Hex,
 ) {
@@ -150,12 +144,6 @@ test.skipIf(!databaseUrl)(
               encodeAbiParameters([{ type: "uint256" }], [4n]),
             ),
             event(
-              "token",
-              "TravelRuleTransfer",
-              { refId, from: sender, to: beneficiary },
-              encodeAbiParameters([{ type: "uint256" }], [4n]),
-            ),
-            event(
               "registry",
               "EnforcementEnabled",
               { actor: sender },
@@ -195,9 +183,7 @@ test.skipIf(!databaseUrl)(
           .sort(),
       ).toEqual([10n, 4n, 6n]);
       const changes = await database.db.select().from(tokenTransfers);
-      expect(
-        changes.find((row) => row.blockNumber === 1n)?.travelRuleRef,
-      ).toEqual(Buffer.from(refId.slice(2), "hex"));
+      expect(changes.find((row) => row.blockNumber === 1n)?.amount).toBe(4n);
 
       const query = chainQuery(database.db, decoder(contracts), async () => []);
       const recent = await query.transactions({

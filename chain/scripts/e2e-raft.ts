@@ -256,6 +256,15 @@ assert.equal(
 );
 const receipt = await client.getTransactionReceipt({ hash: tx.txHash });
 assert.equal(receipt.from.toLowerCase(), gateway.toLowerCase());
+await waitFor(async () => {
+  const { messages } = await api<{
+    messages: { refId: Hex; txHash: Hex | null }[];
+  }>(bankA, "/v1/admin/travel-rule?direction=out");
+  return (
+    messages.some((m) => m.refId === refId && m.txHash === tx.txHash) ||
+    undefined
+  );
+}, "Receiver did not confirm the approved ERC-20 transfer");
 assert((await balance()) < before);
 for (const address of [
   a.address,
@@ -315,6 +324,9 @@ async function confirmed(row: Movement) {
   });
   assert(call.functionName === "execute" && transaction.to);
   const message = call.args[0];
+  const inner = decodeFunctionData({ abi: ledgerTokenAbi, data: message.data });
+  assert.equal(inner.functionName, "transfer");
+  assert.equal(message.data.length, 2 + 68 * 2);
   assert.equal(message.requestId, forwardId(row.requestId));
   assert.equal(message.from, a.address);
   return {

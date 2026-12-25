@@ -16,7 +16,6 @@ import {
   tokenAdminEvents,
   tokenTransfers,
   transactions,
-  travelRuleAttestations,
 } from "./schema.ts";
 import type { IndexerDatabase, IndexerTransaction } from "./store.ts";
 
@@ -260,17 +259,6 @@ export async function indexDerived(
             await move(address, from, -amount, event.logIndex);
             await move(address, to, amount, event.logIndex);
           }
-        } else if (name === "TravelRuleTransfer") {
-          const transfer = transfers.at(-1);
-          if (
-            transfer &&
-            transfer.logIndex + 1 === event.logIndex &&
-            transfer.token.equals(token) &&
-            transfer.fromAddress.equals(bytes(args.from)) &&
-            transfer.toAddress.equals(bytes(args.to)) &&
-            transfer.amount === BigInt(args.amount as string)
-          )
-            transfer.travelRuleRef = bytes(args.refId);
         } else if (adminEvents.has(name)) {
           await tx.insert(tokenAdminEvents).values({ ...record, token });
         }
@@ -303,13 +291,6 @@ export async function indexDerived(
           await tx
             .insert(registryVaspEvents)
             .values({ ...record, vaspId: BigInt(args.vaspId as number) });
-      } else if (
-        contract === "travelRuleCompliance" &&
-        name === "TravelRuleAttestationConsumed"
-      ) {
-        await tx
-          .insert(travelRuleAttestations)
-          .values({ ...record, refId: bytes(args.refId) });
       } else if (contract === "exchangeExecutor" && name === "Exchanged") {
         await tx.insert(swaps).values({
           ...record,

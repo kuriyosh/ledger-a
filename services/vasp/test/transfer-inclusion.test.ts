@@ -106,7 +106,7 @@ function fixture() {
         {} as ReturnType<typeof sequencerRelay>,
         {
           advance: vi.fn(),
-          approval: vi.fn(),
+          approvalExpiry: vi.fn(),
           begin: vi.fn(),
           report: vi.fn(),
         },

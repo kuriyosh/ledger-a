@@ -1,10 +1,12 @@
 import { fileURLToPath } from "node:url";
 import { openDatabase } from "@ledgera/shared/db";
-import { type Address, type Hex, zeroHash } from "viem";
+import { type Address, type Hex, toHex, zeroHash } from "viem";
 import { expect, test } from "vitest";
 import { AlertStore } from "../src/db/alerts.ts";
 import { VaspStore } from "../src/db/store.ts";
 import { TransferStore, transferBytes } from "../src/db/transfers.ts";
+import { TravelRuleStore } from "../src/db/travel-rules.ts";
+import { proofOf, transferRef } from "../src/travel-rule-model.ts";
 import { createWalletVault } from "../src/wallet-vault.ts";
 
 const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
@@ -98,7 +100,7 @@ test.skipIf(!url)(
         txHash: zeroHash,
       };
       await store.saveBlock(
-        { number: 10n, hash: firstHash, parentHash: zeroHash },
+        { number: 10n, hash: firstHash, parentHash: zeroHash, timestamp: 100n },
         [event],
       );
       const prior = (await store.list(owner.id, 10)).find(
@@ -114,6 +116,73 @@ test.skipIf(!url)(
       expect(older.map(({ transfer }) => transfer.id)).toEqual([
         accepted.value.id,
       ]);
+      const messages = new TravelRuleStore(database.db);
+      const name = {
+        primaryIdentifier: "fixture",
+        secondaryIdentifier: "fixture",
+      };
+      const deposits = [];
+      for (const expiry of [100, 101]) {
+        const refId = transferRef(
+          toHex(expiry, { size: 16 }),
+          sender,
+          wallet.address,
+          token,
+          event.amount,
+        );
+        const message = {
+          refId,
+          originatorVaspId: 2,
+          beneficiaryVaspId: 1,
+          token,
+          amount: String(event.amount),
+          expiry,
+          originator: {
+            address: sender,
+            naturalPerson: {
+              name,
+              dateOfBirth: "1980-01-01",
+              geographicAddress: { country: "JP", addressLine: "test" },
+              customerIdentification: "B-1",
+            },
+          },
+          beneficiary: { address: wallet.address, naturalPerson: { name } },
+        };
+        await messages.inbox(message, true, {
+          status: "approved",
+          attestation: proofOf(message),
+          signature: toHex(1, { size: 65 }),
+        });
+        deposits.push({
+          ...event,
+          txHash: toHex(expiry, { size: 32 }),
+          logIndex: deposits.length,
+          refId,
+        });
+      }
+      await store.saveBlock(
+        {
+          number: 11n,
+          hash: toHex(11, { size: 32 }),
+          parentHash: firstHash,
+          timestamp: 101n,
+        },
+        deposits,
+      );
+      const history = await store.list(owner.id, 10);
+      for (const [index, deposit] of deposits.entries()) {
+        const payment = history.find((item) =>
+          item.txHash?.equals(transferBytes(deposit.txHash)),
+        );
+        expect(payment).toMatchObject({
+          status: "confirmed",
+          refId: index === 0 ? null : transferBytes(deposit.refId),
+          counterpartyVaspId: index === 0 ? null : 2,
+        });
+        expect((await messages.message(deposit.refId, "in")).txHash).toEqual(
+          index === 0 ? null : transferBytes(deposit.txHash),
+        );
+      }
       const peer = await openDatabase(url, "vasp_b", migrations);
       try {
         const peerStore = new TransferStore(peer.db, vault);
@@ -135,7 +204,7 @@ test.skipIf(!url)(
       await alerts.attach(alert.id, "p_fixture");
       await expect(
         store.saveBlock(
-          { number: 4n, hash: firstHash, parentHash: zeroHash },
+          { number: 4n, hash: firstHash, parentHash: zeroHash, timestamp: 94n },
           [],
         ),
       ).rejects.toThrow("conflicts with finalized wallet registration");
