@@ -8,7 +8,7 @@ import {
   type TravelRuleAttestation,
 } from "../src/travel-rule.ts";
 
-test("reproduces the Solidity attestation vector with viem", async () => {
+test("reproduces the off-chain attestation vector with viem", async () => {
   const raw = JSON.parse(
     readFileSync(new URL("vectors/attestation.json", import.meta.url), "utf8"),
   ) as {

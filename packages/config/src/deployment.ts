@@ -32,7 +32,6 @@ export const deploymentSchema = z.object({
   contracts: z.object({
     kycRegistry: address,
     ledgerForwarder: address,
-    travelRuleCompliance: address,
     tJPY: address,
     tUSD: address,
     exchangeExecutor: address,

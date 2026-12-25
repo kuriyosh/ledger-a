@@ -106,8 +106,6 @@ function reason(data?: Hex): import("@ledgera/shared/intent").RejectionCode {
         case "AccountNotEligible":
         case "SignerNotAllowed":
           return "ACCOUNT_NOT_ELIGIBLE";
-        case "TravelRuleRequired":
-          return "TRAVEL_RULE_REQUIRED";
         case "Unavailable":
           return "SWAP_UNAVAILABLE";
         case "LimitExceeded":

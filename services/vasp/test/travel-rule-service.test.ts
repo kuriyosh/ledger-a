@@ -1,14 +1,16 @@
 import type { Deployment } from "@ledgera/config";
+import { forwardId } from "@ledgera/shared/forward-request";
 import { type Address, type Hex, zeroHash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test, vi } from "vitest";
 import type { registryChain } from "../src/chain.ts";
 import type { VaspStore } from "../src/db/store.ts";
-import { transferBytes } from "../src/db/transfers.ts";
+import { type Transfer, transferBytes } from "../src/db/transfers.ts";
 import type { TravelRuleStore } from "../src/db/travel-rules.ts";
 import {
   maximumTravelRuleTtlSeconds,
   type TravelMessage,
+  transferRef,
 } from "../src/travel-rule-model.ts";
 import { travelRuleService } from "../src/travel-rules.ts";
 
@@ -39,7 +41,6 @@ const deployment: Deployment = {
   contracts: {
     kycRegistry: sender,
     ledgerForwarder: sender,
-    travelRuleCompliance: recipient,
     tJPY: recipient,
     tUSD: token,
     exchangeExecutor: recipient,
@@ -49,8 +50,17 @@ const deployment: Deployment = {
     consortiumSafe: recipient,
   },
 };
+const requestId = "0193f836-a000-7000-8000-000000000001";
+const refId = transferRef(
+  forwardId(requestId),
+  sender,
+  recipient,
+  token,
+  1000000n,
+);
 const message: TravelMessage = {
-  refId: zeroHash,
+  requestId,
+  refId,
   originatorVaspId: 1,
   beneficiaryVaspId: 2,
   token,
@@ -99,7 +109,7 @@ function fixture(auto: boolean) {
   >;
   const chain = {
     async recipient() {
-      return { eligible: true, vaspId: 2 };
+      return { eligible: true, vaspId: 2, needsTravelRule: false };
     },
     async travelEvent(_transaction: Hex) {
       return false;
@@ -136,17 +146,78 @@ test("rejects a different originator or excessive signed lifetime before saving"
   expect(inbox).not.toHaveBeenCalled();
 });
 
+test("refuses to approve a changed payment under the same reference", async () => {
+  const { rules, inbox } = fixture(true);
+  for (const change of [
+    { amount: "2" },
+    { requestId: "0193f836-a000-7000-8000-000000000002" },
+    { refId: zeroHash },
+  ]) {
+    await expect(
+      rules.receive(1, { ...message, ...change }, signedAt),
+    ).rejects.toMatchObject({ status: 403 });
+  }
+  expect(inbox).not.toHaveBeenCalled();
+});
+
+test("checks stored approval against the outgoing transfer and current peer key before signing", async () => {
+  const peer = fixture(true);
+  const reply = await peer.rules.receive(1, message, signedAt);
+  if (reply.status !== "approved") throw Error("Expected approval");
+  const entry = {
+    ...reply,
+    counterpartyVaspId: 2,
+    refId: transferBytes(refId),
+    payload: { ...message },
+    signature: transferBytes(reply.signature),
+  };
+  const row = {
+    id: `tr_${requestId}`,
+    refId: entry.refId,
+    amount: 1000000n,
+    token: transferBytes(token),
+    counterpartyAddress: transferBytes(recipient),
+    counterpartyVaspId: 2,
+  } as Transfer;
+  const advance = vi.fn();
+  const vasp = { status: 1, permissions: 1, travelRuleSigner: signer.address };
+  const service = travelRuleService(
+    { message: async () => entry, advance } as unknown as TravelRuleStore,
+    {} as VaspStore,
+    { vasp: vi.fn().mockResolvedValue(vasp) },
+    { recipient: vi.fn(), travelEvent: vi.fn() },
+    deployment,
+    1,
+    signer,
+    false,
+    600,
+  );
+  await expect(service.approvalExpiry(row, sender)).resolves.toBe(
+    message.expiry,
+  );
+  expect(advance).not.toHaveBeenCalled();
+  await expect(
+    service.approvalExpiry({ ...row, amount: 1n }, sender),
+  ).resolves.toBeUndefined();
+  vasp.travelRuleSigner = recipient;
+  await expect(service.approvalExpiry(row, sender)).resolves.toBeUndefined();
+  expect(advance).toHaveBeenCalledWith(row, refId, { status: "rejected" });
+  entry.payload.expiry = signedAt;
+  await expect(service.approvalExpiry(row, sender)).resolves.toBeUndefined();
+  expect(advance).toHaveBeenCalledWith(row, refId, { status: "expired" });
+});
+
 test("records the mismatch without disclosing it and follows the configured approval mode", async () => {
   const manual = fixture(false);
   await expect(manual.rules.receive(1, message, signedAt)).resolves.toEqual({
-    refId: zeroHash,
+    refId,
     status: "pending",
   });
   expect(manual.inbox).toHaveBeenCalledWith(message, false, undefined);
   const demo = fixture(true);
   await expect(demo.rules.receive(1, message, signedAt)).resolves.toMatchObject(
     {
-      refId: zeroHash,
+      refId,
       status: "approved",
       attestation: { beneficiary: recipient },
     },

@@ -96,7 +96,7 @@ test.skipIf(!url)(
           forward,
           finality,
         },
-        { exchangeProof: approval },
+        { exchangeApprovalExpiry: approval },
         1,
       );
       const sweep = () =>

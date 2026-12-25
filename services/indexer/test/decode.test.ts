@@ -22,7 +22,6 @@ export const contracts = {
   ledgerForwarder: address(5),
   tJPY: address(7),
   tUSD: address(8),
-  travelRuleCompliance: address(9),
 };
 
 test("decodes known calls, Forwarder signers, and ABI amounts with full precision", () => {

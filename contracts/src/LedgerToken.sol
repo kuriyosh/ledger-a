@@ -8,10 +8,8 @@ import {Context} from "@openzeppelin/contracts/utils/Context.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 
 import {IKycRegistry} from "./interfaces/IKycRegistry.sol";
-import {ITravelRuleCompliance, TravelRuleAttestation} from "./interfaces/ITravelRuleCompliance.sol";
 
 contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
-    event TravelRuleTransfer(bytes32 indexed refId, address indexed from, address indexed to, uint256 amount);
     event AddressFrozen(address indexed account, bool indexed isFrozen, address indexed agent);
     event TokensFrozen(address indexed account, uint256 amount);
     event TokensUnfrozen(address indexed account, uint256 amount);
@@ -23,17 +21,14 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     error InsufficientUnfrozenBalance(address account, uint256 available, uint256 needed);
     error InsufficientFrozenBalance(address account, uint256 frozen, uint256 needed);
     error AccountNotEligible(address account);
-    error TravelRuleRequired(address from, address to);
 
     IKycRegistry private immutable _registry;
-    ITravelRuleCompliance private immutable _compliance;
 
     mapping(address account => bool authorized) private _agents;
     mapping(address account => bool frozen) private _frozenAccounts;
     mapping(address account => uint256 amount) private _frozenTokens;
 
     bool private transient _forcedTransfer;
-    bool private transient _attestationConsumed;
 
     modifier onlyAgent() {
         address caller = _msgSender();
@@ -45,31 +40,14 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         string memory name_,
         string memory symbol_,
         address registry_,
-        address compliance_,
         address trustedForwarder_,
         address owner_
     ) ERC20(name_, symbol_) ERC2771Context(trustedForwarder_) Ownable(owner_) {
         _registry = IKycRegistry(registry_);
-        _compliance = ITravelRuleCompliance(compliance_);
     }
 
     function decimals() public pure override returns (uint8) {
         return 6;
-    }
-
-    function transferWithTravelRule(
-        address to,
-        uint256 amount,
-        TravelRuleAttestation calldata attestation,
-        bytes calldata signature
-    ) external returns (bool) {
-        address from = _msgSender();
-        _compliance.consume(attestation, signature, from, to, amount);
-        _attestationConsumed = true;
-        _transfer(from, to, amount);
-        _attestationConsumed = false;
-        emit TravelRuleTransfer(attestation.refId, from, to, amount);
-        return true;
     }
 
     function mint(address to, uint256 amount) external onlyAgent {
@@ -142,10 +120,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         return address(_registry);
     }
 
-    function compliance() external view returns (address) {
-        return address(_compliance);
-    }
-
     function onchainID() external pure returns (address) {
         return address(0);
     }
@@ -170,9 +144,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
             _requireUnfrozenBalance(from, amount);
             _requireHolder(from);
             _requireHolder(to);
-            if (!_attestationConsumed && _compliance.requiresTravelRule(from, to)) {
-                revert TravelRuleRequired(from, to);
-            }
         }
         super._update(from, to, amount);
     }

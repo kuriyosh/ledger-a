@@ -274,7 +274,7 @@ export class TransferStore {
     row: Transfer,
     chain: Pick<Chain, "snapshot" | "spendable" | "plan">,
     signer: Awaited<ReturnType<TransferStore["signer"]>>,
-    approval: Parameters<Chain["plan"]>[5],
+    approvalExpiry: number | undefined,
     firstReceiptSeq: bigint,
     vaspId?: number,
   ) {
@@ -321,7 +321,7 @@ export class TransferStore {
         token,
         getAddress(bytesToHex(row.counterpartyAddress)),
         row.amount,
-        approval,
+        approvalExpiry,
         { ...base, prevChainHash: state.prevChainHash },
       );
       const retained = await this.write(tx, row, {
@@ -478,7 +478,10 @@ export class TransferStore {
             blockNumber: block.number,
             blockHash: transferBytes(block.hash),
             logIndex: event.logIndex,
-            refId: event.refId && transferBytes(event.refId),
+            refId:
+              event.refId && peers.has(event.refId)
+                ? transferBytes(event.refId)
+                : undefined,
           },
         ];
       });

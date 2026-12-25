@@ -24,7 +24,7 @@ type Chain = ReturnType<typeof transferChain>;
 type Sequencer = ReturnType<typeof sequencerRelay>;
 type Travel = Pick<
   ReturnType<typeof travelRuleService>,
-  "advance" | "approval" | "begin" | "report"
+  "advance" | "approvalExpiry" | "begin" | "report"
 >;
 
 export function transferService(
@@ -199,7 +199,7 @@ export function transferService(
       const counterparty = getAddress(bytesToHex(row.counterpartyAddress));
       let vaspId = row.counterpartyVaspId ?? undefined;
       if (row.status === "created") {
-        const recipient = await chain.recipient(counterparty);
+        const recipient = await chain.recipient(counterparty, signer.address);
         if (!recipient.eligible) {
           await store.update(row, {
             status: "failed",
@@ -208,7 +208,7 @@ export function transferService(
           return;
         }
         vaspId = recipient.vaspId;
-        if (await chain.needsTravelRule(signer.address, counterparty)) {
+        if (recipient.needsTravelRule) {
           if (row.beneficiaryName) await travelRule.begin(row, vaspId);
           else
             await store.update(row, {
@@ -219,17 +219,17 @@ export function transferService(
           return;
         }
       }
-      const approval =
+      const approvalExpiry =
         row.status === "tr_approved"
-          ? await travelRule.approval(row)
+          ? await travelRule.approvalExpiry(row, signer.address)
           : undefined;
-      if (row.status === "tr_approved" && !approval) return;
+      if (row.status === "tr_approved" && !approvalExpiry) return;
       initial = (await sequencer.head()) + 1n;
       const retained = await store.prepare(
         row,
         chain,
         signer,
-        approval,
+        approvalExpiry,
         initial,
         vaspId,
       );

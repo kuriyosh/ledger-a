@@ -5,7 +5,6 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
 import {LedgerToken} from "../src/LedgerToken.sol";
-import {TravelRuleCompliance} from "../src/TravelRuleCompliance.sol";
 import {AccountKind, IKycRegistry} from "../src/interfaces/IKycRegistry.sol";
 
 contract BenchmarkVasp {
@@ -25,7 +24,6 @@ contract BenchmarkForwarder is LedgerForwarder {
 contract TransferBenchmark {
     LedgerForwarder public immutable forwarder;
     LedgerToken public immutable token;
-    TravelRuleCompliance public immutable compliance;
 
     constructor(
         address[] memory senders,
@@ -51,11 +49,9 @@ contract TransferBenchmark {
         registry.enableEnforcement();
 
         forwarder = new BenchmarkForwarder(address(registry));
-        compliance = new TravelRuleCompliance(address(registry), address(this));
         token = new LedgerToken(
-            "Test Yen", "tJPY", address(registry), address(compliance), address(forwarder), address(this)
+            "Test Yen", "tJPY", address(registry), address(forwarder), address(this)
         );
-        compliance.bindToken(address(token));
         token.addAgent(address(this));
         for (uint256 i; i < senders.length; ++i) {
             token.mint(senders[i], amount / senders.length);

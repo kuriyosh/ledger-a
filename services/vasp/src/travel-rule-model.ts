@@ -1,11 +1,33 @@
 import type { TravelRuleAttestation } from "@ledgera/shared/travel-rule";
-import { type Address, getAddress, type Hex, isAddress } from "viem";
+import {
+  type Address,
+  encodePacked,
+  getAddress,
+  type Hex,
+  isAddress,
+  keccak256,
+} from "viem";
 import { z } from "zod";
 
 const checkedAddress = z
   .string()
   .refine((value) => isAddress(value, { strict: false }))
   .transform((value) => getAddress(value.toLowerCase()));
+export function transferRef(
+  requestId: Hex,
+  from: Address,
+  to: Address,
+  token: Address,
+  amount: bigint,
+) {
+  return keccak256(
+    encodePacked(
+      ["bytes16", "address", "address", "address", "uint256"],
+      [requestId, from, to, token, amount],
+    ),
+  );
+}
+
 export const refIdInput = z
   .string()
   .regex(/^0x[0-9a-fA-F]{64}$/)

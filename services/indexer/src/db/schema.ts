@@ -120,7 +120,6 @@ export const tokenTransfers = indexer.table(
     fromAddress: bytes("from_address").notNull(),
     toAddress: bytes("to_address").notNull(),
     amount: quantity("amount").notNull(),
-    travelRuleRef: bytes("travel_rule_ref"),
   },
   (row) => [
     primaryKey({ columns: [row.blockNumber, row.logIndex] }),
@@ -134,7 +133,6 @@ export const tokenTransfers = indexer.table(
       row.blockNumber,
       row.logIndex,
     ),
-    index("token_transfers_travel_rule").on(row.travelRuleRef),
   ],
 );
 
@@ -194,15 +192,6 @@ export const registryVaspEvents = indexer.table(
       row.blockNumber,
       row.logIndex,
     ),
-  ],
-);
-
-export const travelRuleAttestations = indexer.table(
-  "travel_rule_attestations",
-  { ...eventDetails(), refId: bytes("ref_id").notNull() },
-  (row) => [
-    primaryKey({ columns: [row.blockNumber, row.logIndex] }),
-    index("travel_rule_attestations_ref").on(row.refId),
   ],
 );
 

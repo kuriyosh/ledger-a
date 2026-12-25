@@ -55,7 +55,6 @@ async function deploy(node: Node) {
   const token = await addressOf("token");
   const transfers = await prepare(
     token,
-    await addressOf("compliance"),
     await addressOf("forwarder"),
     accounts,
   );

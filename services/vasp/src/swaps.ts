@@ -17,7 +17,7 @@ export function swapService(
   sequencer: Sequencer,
   travel: Pick<
     ReturnType<typeof import("./travel-rules.ts").travelRuleService>,
-    "exchangeProof"
+    "exchangeApprovalExpiry"
   >,
   ownId: number,
 ) {
@@ -126,10 +126,12 @@ export function swapService(
       }
       const requestId = row.requestId;
       if (!requestId) throw Error("Missing exchange request ID");
-      const requiresProof = row.quote.beneficiaryVaspId !== ownId;
-      const proof = requiresProof ? await travel.exchangeProof(row) : undefined;
-      if (requiresProof && !proof) {
-        if (proof === null)
+      const requiresApproval = row.quote.beneficiaryVaspId !== ownId;
+      const approvalExpiry = requiresApproval
+        ? await travel.exchangeApprovalExpiry(row)
+        : undefined;
+      if (requiresApproval && !approvalExpiry) {
+        if (approvalExpiry === null)
           await store.update(row, {
             status: "failed",
             errorCode: "TRAVEL_RULE_REJECTED",
@@ -157,7 +159,7 @@ export function swapService(
           signer,
           row.quote,
           requestId,
-          proof ?? undefined,
+          approvalExpiry ?? undefined,
         );
         return {
           funding,

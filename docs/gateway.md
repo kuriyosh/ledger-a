@@ -27,7 +27,7 @@
 
 | 操作 | 内側の署名者 | 許可する呼び出し |
 | --- | --- | --- |
-| [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | tJPY・tUSD の `transfer` または `transferWithTravelRule`。必要な場合は受取側の承認を含める。 |
+| [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | tJPY・tUSD の `transfer`。他社の顧客宛てでは VASP が受取側の承認を検証してから署名する。 |
 | [交換条件の登録](../services/vasp/src/quotes.ts) | 両替事業者の自己勘定 | 各通貨の在庫承認枠と `ExchangeRegistry.setTerms` を一括で署名する。 |
 | [両替・異通貨送金](../services/vasp/src/swap-chain.ts) | 顧客 | 管理通貨の支払いは一時承認、執行、承認枠の解除を一括で署名する。Mock USDC の支払いは執行指図に ERC-3009 の署名を添える。 |
 | 自己勘定からの振替 | 自己勘定の鍵を預かる VASP | 自社の有効な顧客への `transfer` |

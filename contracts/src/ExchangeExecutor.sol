@@ -5,7 +5,6 @@ import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol"
 import {IERC20, SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {IKycRegistry, AccountKind} from "./interfaces/IKycRegistry.sol";
-import {ITravelRuleCompliance, TravelRuleAttestation} from "./interfaces/ITravelRuleCompliance.sol";
 import {ExchangeRegistry} from "./ExchangeRegistry.sol";
 import {CurrencyRegistry} from "./CurrencyRegistry.sol";
 
@@ -42,7 +41,6 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
 
     ExchangeRegistry public immutable market;
     IKycRegistry public immutable registry;
-    ITravelRuleCompliance public immutable compliance;
     mapping(bytes32 orderHash => bool) public executed;
 
     event Exchanged(
@@ -62,12 +60,9 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
     error LimitExceeded();
     error IncorrectSettlement();
 
-    constructor(ExchangeRegistry market_, ITravelRuleCompliance compliance_, address forwarder)
-        ERC2771Context(forwarder)
-    {
+    constructor(ExchangeRegistry market_, address forwarder) ERC2771Context(forwarder) {
         market = market_;
         registry = market_.registry();
-        compliance = compliance_;
     }
 
     function hashOrder(Order calldata order) public view returns (bytes32) {
@@ -76,22 +71,19 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
 
     function exchange(Order calldata order, bytes calldata authorization) external nonReentrant {
         if (order.recipient != order.payer) revert InvalidRecipient();
-        _execute(order, authorization, "");
+        _execute(order, authorization);
     }
 
-    function exchangeTransfer(Order calldata order, bytes calldata authorization, bytes calldata approval)
-        external
-        nonReentrant
-    {
+    function exchangeTransfer(Order calldata order, bytes calldata authorization) external nonReentrant {
         if (order.recipient == order.payer) revert InvalidRecipient();
-        _execute(order, authorization, approval);
+        _execute(order, authorization);
     }
 
     function _customer(address account) private view returns (bool) {
         return registry.isHolder(account) && registry.kindOf(account) == AccountKind.CUSTOMER;
     }
 
-    function _execute(Order calldata o, bytes calldata authorization, bytes memory approval) private {
+    function _execute(Order calldata o, bytes calldata authorization) private {
         bytes32 digest = hashOrder(o);
         if (
             !isTrustedForwarder(msg.sender) || o.payer != _msgSender() || !_customer(o.payer) || executed[digest]
@@ -102,9 +94,12 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
             market.quote(o.vaspId, o.tokenIn, o.tokenOut, o.exactOutput, o.amount);
         if (o.inventory != inventory) revert InvalidOrder();
         if (o.exactOutput ? amountIn > o.limit : amountOut < o.limit) revert LimitExceeded();
+        // A cross-VASP recipient approves a specific payout, even when the rate improves.
+        if (!o.exactOutput && amountOut != o.limit && registry.vaspOf(o.payer) != registry.vaspOf(o.recipient)) {
+            revert LimitExceeded();
+        }
         executed[digest] = true;
 
-        _checkApproval(o, digest, amountOut, approval);
         _settle(o, amountIn, amountOut, digest, authorization);
     }
 
@@ -122,17 +117,6 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
         output.safeTransferFrom(inventory, o.recipient, amountOut);
         if (output.balanceOf(o.recipient) != beforeBalance + amountOut) revert IncorrectSettlement();
         emit Exchanged(digest, inventory, o.payer, o.recipient, o.vaspId, o.tokenIn, o.tokenOut, amountIn, amountOut);
-    }
-
-    function _checkApproval(Order calldata o, bytes32 digest, uint256 amountOut, bytes memory approval) private {
-        if (compliance.requiresTravelRule(o.payer, o.recipient)) {
-            if (approval.length == 0) revert InvalidApproval();
-            (TravelRuleAttestation memory proof, bytes memory signature) =
-                abi.decode(approval, (TravelRuleAttestation, bytes));
-            compliance.consumeExchange(proof, signature, digest, o.payer, o.recipient, o.tokenOut, amountOut);
-        } else if (approval.length != 0) {
-            revert InvalidApproval();
-        }
     }
 
     function _collect(Order calldata o, uint256 amount, bytes32 digest, bytes calldata auth) private {

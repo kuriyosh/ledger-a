@@ -23,7 +23,6 @@ const deployment = {
   contracts: {
     kycRegistry: address,
     ledgerForwarder: address,
-    travelRuleCompliance: address,
     tJPY: address,
     tUSD: address,
     exchangeExecutor: address,

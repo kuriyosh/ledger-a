@@ -3,7 +3,6 @@ import {
   kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
-  travelRuleComplianceAbi,
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
@@ -12,7 +11,6 @@ import {
 } from "@ledgera/shared/forward-request";
 import { hashOrder } from "@ledgera/shared/quote";
 import {
-  encodeAbiParameters,
   encodeFunctionData,
   getAbiItem,
   type Hex,
@@ -28,10 +26,6 @@ import { matchesForwardCall } from "./sequencer-relay.ts";
 import type { transferChain } from "./transfer-chain.ts";
 
 const filledEvent = getAbiItem({ abi: exchangeExecutorAbi, name: "Exchanged" });
-const proofType = getAbiItem({
-  abi: travelRuleComplianceAbi,
-  name: "consumeExchange",
-}).inputs[0];
 
 export function swapChain(
   client: ReturnType<typeof registryChain>["client"],
@@ -79,10 +73,7 @@ export function swapChain(
       signer: LocalAccount,
       wire: QuoteWire,
       id: string,
-      proof?: {
-        attestation: import("@ledgera/shared/travel-rule").TravelRuleAttestation;
-        signature: Hex;
-      },
+      approvalExpiry?: number,
     ) {
       if (signer.address !== wire.taker) throw Error("Exchange payer mismatch");
       const order = quoteTyped(wire);
@@ -116,27 +107,16 @@ export function swapChain(
             },
           })
         : "0x";
-      const approval = proof
-        ? encodeAbiParameters(
-            [proofType, { type: "bytes" }],
-            [proof.attestation, proof.signature],
-          )
-        : "0x";
-      const data =
-        order.payer === order.recipient
-          ? encodeFunctionData({
-              abi: exchangeExecutorAbi,
-              functionName: "exchange",
-              args: [order, authorization],
-            })
-          : encodeFunctionData({
-              abi: exchangeExecutorAbi,
-              functionName: "exchangeTransfer",
-              args: [order, authorization, approval],
-            });
+      const deadline = Math.min(wire.expiry, approvalExpiry ?? wire.expiry);
+      const data = encodeFunctionData({
+        abi: exchangeExecutorAbi,
+        functionName:
+          order.payer === order.recipient ? "exchange" : "exchangeTransfer",
+        args: [order, authorization],
+      });
       const call = { to: address, gas: 850000n, data };
       if (external) {
-        const result = await transfers.sign(signer, id, call, wire.expiry);
+        const result = await transfers.sign(signer, id, call, deadline);
         return { firstBlock: result.firstBlock, requests: [result.request] };
       }
       const approve = (amount: bigint) => ({
@@ -152,7 +132,7 @@ export function swapChain(
       return transfers.signBatch(
         id,
         [approve(BigInt(wire.takerAmount)), { ...call, signer }, approve(0n)],
-        wire.expiry,
+        deadline,
       );
     },
     async receipt(hash: Hex, wire: QuoteWire, commands: ForwardPayload[]) {

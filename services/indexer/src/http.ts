@@ -149,9 +149,6 @@ export function indexerRoutes(
       ),
     ),
   );
-  app.get("/v1/travel-rule/:refId", async (c) =>
-    c.json(await chain.travelRule(parse(hash, c.req.param("refId")))),
-  );
   app.get("/v1/swaps", async (c) =>
     c.json(
       await chain.swaps(
