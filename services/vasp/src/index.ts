@@ -39,7 +39,7 @@ const intents = intentStore(
   env.GATEWAY_KEY,
   env.SEQUENCER_URL,
 );
-const chain = registryChain(deployments, env.SEQUENCER_URL, admin);
+const chain = registryChain(deployments, env.SEQUENCER_URL, admin, env.VASP_ID);
 if ((await chain.client.getChainId()) !== deployments.chainId) {
   throw new Error("VASP RPC chain ID does not match the deployment");
 }

@@ -69,7 +69,12 @@ export type IncomingTransfer = {
   logIndex: number;
   refId?: Hex;
 };
-export type TransferBlock = { number: bigint; hash: Hex; parentHash: Hex };
+export type TransferBlock = {
+  number: bigint;
+  hash: Hex;
+  parentHash: Hex;
+  timestamp: bigint;
+};
 
 export const transferBytes = (value: Hex) => Buffer.from(value.slice(2), "hex");
 const transferId = () => `tr_${randomUUID().replaceAll("-", "")}`;
@@ -272,11 +277,11 @@ export class TransferStore {
 
   async prepare(
     row: Transfer,
-    chain: Pick<Chain, "snapshot" | "spendable" | "plan">,
+    chain: Pick<Chain, "snapshot" | "spendable" | "parties" | "plan">,
     signer: Awaited<ReturnType<TransferStore["signer"]>>,
     approvalExpiry: number | undefined,
     firstReceiptSeq: bigint,
-    vaspId?: number,
+    vaspId: number,
   ) {
     return this.db.transaction(async (tx) => {
       await tx.execute(walletLock(row.customerId));
@@ -302,16 +307,34 @@ export class TransferStore {
       const state = await reservation(tx, row, base.prevChainHash);
       if (!state) return;
       const token = getAddress(bytesToHex(row.token));
-      const funds = await chain.spendable(signer.address, token, base.hash);
+      const to = getAddress(bytesToHex(row.counterpartyAddress));
+      const [funds, parties] = await Promise.all([
+        chain.spendable(signer.address, token, base.hash),
+        chain.parties(signer.address, to, base.hash),
+      ]);
       if (
-        !funds.eligible ||
-        funds.balance - funds.frozen - state.reserved < row.amount
+        !parties.payerEligible ||
+        !parties.recipient.eligible ||
+        parties.recipient.vaspId !== vaspId ||
+        parties.needsTravelRule !== (approvalExpiry !== undefined)
       ) {
         await this.write(tx, row, {
           status: "failed",
-          errorCode: funds.eligible
-            ? "INSUFFICIENT_AVAILABLE_BALANCE"
-            : "ACCOUNT_NOT_ELIGIBLE",
+          errorCode: "ACCOUNT_NOT_ELIGIBLE",
+        });
+        return;
+      }
+      if (
+        approvalExpiry !== undefined &&
+        approvalExpiry <= Math.floor(Date.now() / 1000)
+      ) {
+        await this.write(tx, row, { status: "tr_expired" });
+        return;
+      }
+      if (funds.balance - funds.frozen - state.reserved < row.amount) {
+        await this.write(tx, row, {
+          status: "failed",
+          errorCode: "INSUFFICIENT_AVAILABLE_BALANCE",
         });
         return;
       }
@@ -319,7 +342,7 @@ export class TransferStore {
         signer,
         outgoingRequestId(row.id),
         token,
-        getAddress(bytesToHex(row.counterpartyAddress)),
+        to,
         row.amount,
         approvalExpiry,
         { ...base, prevChainHash: state.prevChainHash },
@@ -454,6 +477,7 @@ export class TransferStore {
                   eq(travelRuleMessages.direction, "in"),
                   eq(travelRuleMessages.status, "approved"),
                   inArray(travelRuleMessages.refId, refs),
+                  sql`(${travelRuleMessages.payload}->>'expiry')::bigint >= ${block.timestamp}`,
                 ),
               );
       const peers = new Map(

@@ -1,6 +1,5 @@
 import {
   exchangeExecutorAbi,
-  kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "@ledgera/abis";
@@ -32,7 +31,7 @@ export function swapChain(
   deployment: Deployment,
   transfers: Pick<
     ReturnType<typeof transferChain>,
-    "sign" | "signBatch" | "chainHash" | "finalizedRequest"
+    "sign" | "signBatch" | "chainHash" | "finalizedRequest" | "parties"
   >,
 ) {
   const address = deployment.contracts.exchangeExecutor;
@@ -49,13 +48,8 @@ export function swapChain(
         args: [wire.taker],
       } as const;
       const external = wire.takerToken === deployment.contracts.mockUsdc;
-      const [eligible, balance, frozen, blocked] = await Promise.all([
-        client.readContract({
-          ...options,
-          address: deployment.contracts.kycRegistry,
-          abi: kycRegistryAbi,
-          functionName: "isHolder",
-        }),
+      const [parties, balance, frozen, blocked] = await Promise.all([
+        transfers.parties(wire.taker, wire.recipient, block.hash),
         client.readContract({ ...options, functionName: "balanceOf" }),
         external
           ? 0n
@@ -67,6 +61,11 @@ export function swapChain(
           ? false
           : client.readContract({ ...options, functionName: "isFrozen" }),
       ]);
+      const eligible =
+        parties.payerEligible &&
+        parties.recipient.eligible &&
+        parties.recipient.customer &&
+        parties.recipient.vaspId === wire.beneficiaryVaspId;
       return { blockHash: block.hash, balance, frozen, eligible, blocked };
     },
     async plan(

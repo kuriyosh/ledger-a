@@ -96,7 +96,10 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
     },
   };
   const client = {
-    getBlock: async () => ({ hash: zeroHash }),
+    getBlock: async () => ({
+      hash: zeroHash,
+      timestamp: BigInt(payload.deadline),
+    }),
     getTransaction: async () => ({
       hash: zeroHash,
       blockHash: zeroHash,
@@ -111,7 +114,7 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       logs,
     }),
   } as unknown as Parameters<typeof transferChain>[0];
-  return transferChain(client, deployment);
+  return transferChain(client, deployment, 1);
 }
 
 function read(logs: Parameters<typeof reader>[0]) {
@@ -133,6 +136,9 @@ test("requires the matching signer and request ID for an identical ERC-20 paymen
   const update = forward(2, true);
   const chain = reader([movement, update]);
   await expect(chain.travelEvent(zeroHash, proof)).resolves.toBe(true);
+  await expect(
+    chain.travelEvent(zeroHash, { ...proof, expiry: payload.deadline - 1 }),
+  ).resolves.toBe(false);
   await expect(
     chain.travelEvent(zeroHash, {
       ...proof,

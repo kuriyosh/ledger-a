@@ -40,6 +40,7 @@ const recoverySpan = 1_000n;
 export function transferChain(
   client: ReturnType<typeof registryChain>["client"],
   deployment: Deployment,
+  ownId: number,
 ) {
   const contracts = deployment.contracts;
   const tokens = { tJPY: contracts.tJPY, tUSD: contracts.tUSD };
@@ -51,6 +52,21 @@ export function transferChain(
       args: [address],
       ...(blockHash && { blockHash, requireCanonical: true }),
     });
+  }
+
+  async function holder(address: Address, blockHash: Hex) {
+    const options = {
+      address: contracts.kycRegistry,
+      abi: kycRegistryAbi,
+      blockHash,
+      requireCanonical: true,
+      args: [address],
+    } as const;
+    const [eligible, account] = await Promise.all([
+      client.readContract({ ...options, functionName: "isHolder" }),
+      client.readContract({ ...options, functionName: "getAccount" }),
+    ]);
+    return { eligible, vaspId: account.vaspId, customer: account.kind === 1 };
   }
 
   const domain = {
@@ -148,32 +164,22 @@ export function transferChain(
     ) {
       return client.getBlock(input);
     },
-    async recipient(address: Address, sender?: Address) {
+    async recipient(address: Address) {
       const block = await client.getBlock({ blockTag: "latest" });
-      const options = {
-        address: contracts.kycRegistry,
-        abi: kycRegistryAbi,
-        blockHash: block.hash,
-        requireCanonical: true,
-        args: [address],
-      } as const;
-      const [eligible, beneficiary, originator] = await Promise.all([
-        client.readContract({ ...options, functionName: "isHolder" }),
-        client.readContract({ ...options, functionName: "getAccount" }),
-        sender &&
-          client.readContract({
-            ...options,
-            functionName: "getAccount",
-            args: [sender],
-          }),
+      return holder(address, block.hash);
+    },
+    async parties(from: Address, to: Address, blockHash?: Hex) {
+      const hash =
+        blockHash ?? (await client.getBlock({ blockTag: "latest" })).hash;
+      const [payer, recipient] = await Promise.all([
+        holder(from, hash),
+        holder(to, hash),
       ]);
       return {
-        eligible,
-        vaspId: beneficiary.vaspId,
-        needsTravelRule:
-          originator?.kind === 1 &&
-          beneficiary.kind === 1 &&
-          originator.vaspId !== beneficiary.vaspId,
+        payerEligible:
+          payer.eligible && payer.customer && payer.vaspId === ownId,
+        recipient,
+        needsTravelRule: recipient.customer && recipient.vaspId !== ownId,
       };
     },
     async plan(
@@ -207,17 +213,11 @@ export function transferChain(
         blockHash,
         requireCanonical: true,
       } as const;
-      const [eligible, balance, frozen] = await Promise.all([
-        client.readContract({
-          ...options,
-          address: contracts.kycRegistry,
-          abi: kycRegistryAbi,
-          functionName: "isHolder",
-        }),
+      const [balance, frozen] = await Promise.all([
         client.readContract({ ...options, functionName: "balanceOf" }),
         client.readContract({ ...options, functionName: "getFrozenTokens" }),
       ]);
-      return { balance, frozen, eligible };
+      return { balance, frozen };
     },
     async finalizedRequest(request: ForwardPayload, firstBlock: bigint) {
       const finalized = await client.getBlock({ blockTag: "finalized" });
@@ -336,7 +336,11 @@ export function transferChain(
         const canonical = await client.getBlock({
           blockNumber: receipt.blockNumber,
         });
-        if (canonical.hash !== receipt.blockHash) return false;
+        if (
+          canonical.hash !== receipt.blockHash ||
+          canonical.timestamp > BigInt(proof.expiry)
+        )
+          return false;
         if (proof.exchange)
           return parseEventLogs({
             abi: [exchangeEvent],

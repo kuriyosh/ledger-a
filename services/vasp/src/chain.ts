@@ -16,6 +16,7 @@ export function registryChain(
   deployment: Deployment,
   rpcUrl: string,
   admin: LocalAccount,
+  ownId: number,
 ) {
   const client = createPublicClient({
     chain: defineLedgerChain(deployment.chainId, rpcUrl),
@@ -23,7 +24,7 @@ export function registryChain(
     cacheTime: 0,
   });
   const registry = deployment.contracts.kycRegistry;
-  const reader = transferChain(client, deployment);
+  const reader = transferChain(client, deployment, ownId);
   const account = (address: Address, blockHash?: Hex) =>
     client.readContract({
       address: registry,

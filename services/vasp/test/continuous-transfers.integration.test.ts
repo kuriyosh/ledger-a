@@ -42,14 +42,23 @@ test.skipIf(!url)(
       const chainId = 31337;
       const domain = { chainId, verifyingContract: forwarder };
       let finalized: Hex = zeroHash;
+      let recipientVasp = 1;
       const client = {
         getBlock: async () => ({ hash: zeroHash, number: 5n }),
-        readContract: async ({ functionName }: { functionName: string }) => {
+        readContract: async ({
+          functionName,
+          args,
+        }: {
+          functionName: string;
+          args: Address[];
+        }) => {
           switch (functionName) {
             case "balanceOf":
               return 50000n;
             case "getFrozenTokens":
               return 5000n;
+            case "getAccount":
+              return { vaspId: args[0] === to ? recipientVasp : 1, kind: 1 };
             case "isHolder":
               return true;
             case "chainHashes":
@@ -59,16 +68,20 @@ test.skipIf(!url)(
           }
         },
       } as unknown as Parameters<typeof transferChain>[0];
-      const chain = transferChain(client, {
-        auditStartBlock: 1,
-        chainId,
-        contracts: {
-          ledgerForwarder: forwarder,
-          tJPY: token,
-          tUSD: other,
-          kycRegistry: address(5),
-        },
-      } as Deployment);
+      const chain = transferChain(
+        client,
+        {
+          auditStartBlock: 1,
+          chainId,
+          contracts: {
+            ledgerForwarder: forwarder,
+            tJPY: token,
+            tUSD: other,
+            kycRegistry: address(5),
+          },
+        } as Deployment,
+        1,
+      );
       const register = await customers.prepareRegistry(
         owner.id,
         "register",
@@ -138,13 +151,36 @@ test.skipIf(!url)(
             sql`select amount::text from reserved_balances order by token`,
           )
         ).rows;
+      const pending = await store.create(owner.id, command(10n));
+      const approved = await store.update(pending, {
+        status: "tr_approved",
+        counterpartyVaspId: 2,
+      });
+      if (!approved) throw Error("Expected an approved transfer");
+      recipientVasp = 3;
+      await store.prepare(
+        approved,
+        chain,
+        signer,
+        Math.floor(Date.now() / 1000) + 60,
+        40n,
+        2,
+      );
+      expect(await store.get(owner.id, approved.id)).toMatchObject({
+        status: "failed",
+        errorCode: "ACCOUNT_NOT_ELIGIBLE",
+        forwardRequest: null,
+      });
+      expect(plan).not.toHaveBeenCalled();
+      expect(await reserved()).toEqual([]);
+      recipientVasp = 1;
       const first = await submit(10000n, 41n);
       store = new TransferStore(database.db, vault);
       const second = await submit(20000n, 42n);
       expect(second.call.prevChainHash).toBe(first.next);
       expect(await reserved()).toEqual([{ amount: "30000" }]);
       const excess = await store.create(owner.id, command(15001n));
-      await store.prepare(excess, chain, signer, undefined, 43n);
+      await store.prepare(excess, chain, signer, undefined, 43n, 1);
       expect((await store.get(owner.id, excess.id)).errorCode).toBe(
         "INSUFFICIENT_AVAILABLE_BALANCE",
       );

@@ -6,6 +6,7 @@ import {
   signHttpResponse,
   verifyHttpResponse,
 } from "@ledgera/shared/http-signature";
+import { hashOrder } from "@ledgera/shared/quote";
 import {
   hashTravelRuleAttestation,
   signTravelRuleAttestation,
@@ -23,6 +24,7 @@ import type { VaspStore } from "./db/store.ts";
 import type { Swap } from "./db/swaps.ts";
 import { outgoingRequestId, type Transfer } from "./db/transfers.ts";
 import { peerView, type TravelRuleStore } from "./db/travel-rules.ts";
+import { quoteTyped } from "./quote-model.ts";
 import type { transferChain } from "./transfer-chain.ts";
 import {
   maximumTravelRuleTtlSeconds,
@@ -177,7 +179,9 @@ export function travelRuleService(
     const customer = await customers.customerAt(address);
     if (customer?.kycStatus !== "approved") return undefined;
     const holder = await chain.recipient(address);
-    return holder.eligible && holder.vaspId === ownId ? customer : undefined;
+    return holder.eligible && holder.customer && holder.vaspId === ownId
+      ? customer
+      : undefined;
   }
 
   function current(
@@ -253,7 +257,14 @@ export function travelRuleService(
       const q = row.quote;
       if (!row.requestId || !q.beneficiaryName)
         throw Error("Missing exchange beneficiary");
-      const refId = bytesToHex(row.quoteHash);
+      const refId = hashOrder(
+        {
+          chainId: deployment.chainId,
+          verifyingContract: deployment.contracts.exchangeExecutor,
+        },
+        quoteTyped(q),
+      );
+      if (refId !== bytesToHex(row.quoteHash)) return null;
       let message = await store.exchange({
         exchange: true,
         refId,

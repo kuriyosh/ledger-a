@@ -197,18 +197,21 @@ export function transferService(
     if (!requested || initial === null) {
       const signer = await store.signer(row.customerId);
       const counterparty = getAddress(bytesToHex(row.counterpartyAddress));
-      let vaspId = row.counterpartyVaspId ?? undefined;
+      let vaspId = row.counterpartyVaspId;
       if (row.status === "created") {
-        const recipient = await chain.recipient(counterparty, signer.address);
-        if (!recipient.eligible) {
+        const { payerEligible, recipient, needsTravelRule } =
+          await chain.parties(signer.address, counterparty);
+        if (!payerEligible || !recipient.eligible) {
           await store.update(row, {
             status: "failed",
-            errorCode: "BENEFICIARY_NOT_ELIGIBLE",
+            errorCode: payerEligible
+              ? "BENEFICIARY_NOT_ELIGIBLE"
+              : "ACCOUNT_NOT_ELIGIBLE",
           });
           return;
         }
         vaspId = recipient.vaspId;
-        if (recipient.needsTravelRule) {
+        if (needsTravelRule) {
           if (row.beneficiaryName) await travelRule.begin(row, vaspId);
           else
             await store.update(row, {
@@ -219,6 +222,7 @@ export function transferService(
           return;
         }
       }
+      if (vaspId === null) throw Error("Missing beneficiary VASP");
       const approvalExpiry =
         row.status === "tr_approved"
           ? await travelRule.approvalExpiry(row, signer.address)

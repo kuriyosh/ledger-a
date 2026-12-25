@@ -155,6 +155,12 @@ export function swapService(
             errorCode: "INSUFFICIENT_AVAILABLE_BALANCE",
             funding,
           };
+        if (approvalExpiry != null && approvalExpiry <= now())
+          return {
+            status: "failed",
+            errorCode: "TRAVEL_RULE_REJECTED",
+            funding,
+          };
         const plan = await chain.plan(
           signer,
           row.quote,

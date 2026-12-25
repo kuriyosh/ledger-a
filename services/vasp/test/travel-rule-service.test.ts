@@ -1,12 +1,17 @@
 import type { Deployment } from "@ledgera/config";
 import { forwardId } from "@ledgera/shared/forward-request";
+import { hashOrder } from "@ledgera/shared/quote";
 import { type Address, type Hex, zeroHash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test, vi } from "vitest";
 import type { registryChain } from "../src/chain.ts";
 import type { VaspStore } from "../src/db/store.ts";
+import type { Swap } from "../src/db/swaps.ts";
 import { type Transfer, transferBytes } from "../src/db/transfers.ts";
 import type { TravelRuleStore } from "../src/db/travel-rules.ts";
+import { type QuoteWire, quoteTyped } from "../src/quote-model.ts";
+import { swapChain } from "../src/swap-chain.ts";
+import { transferChain } from "../src/transfer-chain.ts";
 import {
   maximumTravelRuleTtlSeconds,
   type TravelMessage,
@@ -109,7 +114,7 @@ function fixture(auto: boolean) {
   >;
   const chain = {
     async recipient() {
-      return { eligible: true, vaspId: 2, needsTravelRule: false };
+      return { eligible: true, vaspId: 2, customer: true };
     },
     async travelEvent(_transaction: Hex) {
       return false;
@@ -205,6 +210,127 @@ test("checks stored approval against the outgoing transfer and current peer key 
   entry.payload.expiry = signedAt;
   await expect(service.approvalExpiry(row, sender)).resolves.toBeUndefined();
   expect(advance).toHaveBeenCalledWith(row, refId, { status: "expired" });
+});
+
+const quote: QuoteWire = {
+  maker: sender,
+  taker: sender,
+  recipient,
+  beneficiaryName: name,
+  beneficiaryVaspId: 2,
+  makerToken: token,
+  takerToken: sender,
+  makerAmount: message.amount,
+  takerAmount: "150000000",
+  vaspId: 1,
+  exactOutput: false,
+  expiry: signedAt + 900,
+  nonce: zeroHash,
+};
+
+test("binds exchange approval to the complete order and the registered peer key", async () => {
+  const refId = hashOrder(
+    {
+      chainId: deployment.chainId,
+      verifyingContract: deployment.contracts.exchangeExecutor,
+    },
+    quoteTyped(quote),
+  );
+  const payload = { ...message, refId, exchange: true as const };
+  const reply = await fixture(true).rules.receive(1, payload, signedAt);
+  if (reply.status !== "approved") throw Error("Expected exchange approval");
+  const entry = {
+    ...reply,
+    counterpartyVaspId: 2,
+    payload,
+    refId: transferBytes(refId),
+    signature: transferBytes(reply.signature),
+  };
+  const exchange = vi.fn().mockResolvedValue(entry);
+  const service = travelRuleService(
+    { exchange } as unknown as TravelRuleStore,
+    {
+      customer: vi.fn().mockResolvedValue({ address: sender }),
+      customerAt: vi.fn(),
+    },
+    {
+      vasp: vi.fn().mockResolvedValue({
+        status: 1,
+        permissions: 1,
+        travelRuleSigner: signer.address,
+      }),
+    },
+    { recipient: vi.fn(), travelEvent: vi.fn() },
+    deployment,
+    1,
+    signer,
+    false,
+    600,
+  );
+  const row = { quote, quoteHash: entry.refId, requestId } as Swap;
+  await expect(
+    service.exchangeApprovalExpiry({
+      ...row,
+      quote: { ...quote, takerAmount: "150000001" },
+    }),
+  ).resolves.toBeNull();
+  expect(exchange).not.toHaveBeenCalled();
+  await expect(service.exchangeApprovalExpiry(row)).resolves.toBe(
+    message.expiry,
+  );
+  entry.signature = Buffer.alloc(65);
+  await expect(service.exchangeApprovalExpiry(row)).resolves.toBeNull();
+});
+
+test("rechecks both customer accounts at funding and limits each signed call to the approval deadline", async () => {
+  const payer = privateKeyToAccount(generatePrivateKey());
+  const wire = { ...quote, taker: payer.address };
+  const accounts = new Map([
+    [payer.address, { vaspId: 1, kind: 1 }],
+    [recipient, { vaspId: 2, kind: 1 }],
+  ]);
+  const client = {
+    getBlock: async () => ({ number: 1n, hash: zeroHash }),
+    readContract: async ({
+      functionName,
+      args,
+      blockHash,
+    }: {
+      functionName: string;
+      args: Address[];
+      blockHash: Hex;
+    }) => {
+      expect(blockHash).toBe(zeroHash);
+      if (functionName === "getAccount") return accounts.get(args[0]);
+      if (functionName === "isHolder") return true;
+      if (functionName === "chainHashes") return zeroHash;
+      if (functionName === "isFrozen") return false;
+      return 0n;
+    },
+  } as unknown as Parameters<typeof transferChain>[0];
+  const reader = transferChain(client, deployment, 1);
+  const chain = swapChain(client, deployment, reader);
+  await expect(chain.funding(wire)).resolves.toMatchObject({ eligible: true });
+  const plan = await chain.plan(payer, wire, requestId, message.expiry);
+  expect(plan.requests.map((request) => request.deadline)).toEqual(
+    Array(3).fill(message.expiry),
+  );
+  const external = await chain.plan(
+    payer,
+    { ...wire, takerToken: deployment.contracts.mockUsdc },
+    requestId,
+    message.expiry,
+  );
+  expect(external.requests.map((request) => request.deadline)).toEqual([
+    message.expiry,
+  ]);
+  accounts.set(recipient, { vaspId: 3, kind: 1 });
+  await expect(chain.funding(wire)).resolves.toMatchObject({ eligible: false });
+  accounts.set(recipient, { vaspId: 2, kind: 2 });
+  await expect(chain.funding(wire)).resolves.toMatchObject({ eligible: false });
+  accounts.set(recipient, { vaspId: 2, kind: 1 });
+  accounts.set(payer.address, { vaspId: 3, kind: 1 });
+  await expect(chain.funding(wire)).resolves.toMatchObject({ eligible: false });
 });
 
 test("records the mismatch without disclosing it and follows the configured approval mode", async () => {
