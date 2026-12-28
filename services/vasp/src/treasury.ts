@@ -41,8 +41,8 @@ export function treasuryRoutes(
     );
     const previous = await intents.load(id);
     if (!previous && input.action === "deposit") {
-      const owner = await chain.account(input.to);
-      if (owner.vaspId !== vaspId || owner.kind !== 1 || owner.status !== 1)
+      const owner = await chain.reader.recipient(input.to);
+      if (owner.vaspId !== vaspId || !owner.customer || !owner.eligible)
         throw new ServiceError(
           "DEPOSIT_CUSTOMER_NOT_ELIGIBLE",
           "自社の顧客を指定してください。",

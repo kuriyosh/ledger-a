@@ -156,6 +156,13 @@ export function consortiumChain(
       if ((await client.getChainId()) !== deployment.chainId)
         throw unavailable();
       const { block } = await snapshot();
+      const blocklist = await client.readContract({
+        address: deployment.contracts.kycRegistry,
+        abi: kycRegistryAbi,
+        functionName: "blocklist",
+        blockNumber: block.number,
+      });
+      if (blocklist !== deployment.contracts.blocklist) throw unavailable();
       await verifyAnchor(block);
     },
     async overview() {

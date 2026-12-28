@@ -18,6 +18,7 @@ import {
   displayAmount,
   ErrorNotice,
   formatRegistryExpiry,
+  formatRegistryStatus,
   formData,
   jsonPost,
   Section,
@@ -102,7 +103,6 @@ type RegistryStatus = {
   registryVersion: string;
   enforcementEnabled: boolean;
 };
-const statusNames = ["未登録", "有効", "停止", "遮断", "失効"];
 const registryAccountStatus = { active: 1, suspended: 2 } as const;
 const adminTabs = [
   ["customers", "顧客"],
@@ -190,10 +190,9 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
     queries: displayed.map(({ address }) => ({
       queryKey: ["indexer", "registry", address],
       queryFn: () =>
-        api<{ account: { status: number; validUntil: string } }>(
-          "indexer",
-          `/v1/registry/accounts/${address}`,
-        ),
+        api<{
+          account: { status: number; blocked: boolean; validUntil: string };
+        }>("indexer", `/v1/registry/accounts/${address}`),
       enabled: Boolean(address),
       refetchInterval: 2_000,
     })),
@@ -227,9 +226,7 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
                 )}
                 {customer.address && (
                   <>
-                    <span>
-                      Registry {chain === undefined ? "—" : statusNames[chain]}
-                    </span>
+                    <span>Registry {formatRegistryStatus(account)}</span>
                     <span>登録の有効期限 {formatRegistryExpiry(account)}</span>
                   </>
                 )}

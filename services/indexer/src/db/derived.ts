@@ -5,6 +5,7 @@ import { type DecodableTransaction, type decoder, isToken } from "../decode.ts";
 import type { chainState } from "../state.ts";
 import {
   balancesHistory,
+  blocklistEvents,
   blocks,
   chainStatus,
   logs,
@@ -262,6 +263,14 @@ export async function indexDerived(
         } else if (adminEvents.has(name)) {
           await tx.insert(tokenAdminEvents).values({ ...record, token });
         }
+      } else if (contract === "blocklist" && name === "BlocklistUpdated") {
+        await tx.insert(blocklistEvents).values({
+          ...position,
+          account: bytes(args.account),
+          blocked: args.blocked as boolean,
+          actor: bytes(args.actor),
+          reason: bytes(args.reason),
+        });
       } else if (contract === "kycRegistry") {
         // These Registry events advance the version without including it in the log.
         if (

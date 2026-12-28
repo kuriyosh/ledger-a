@@ -1,4 +1,4 @@
-import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
+import { blocklistAbi, kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import {
   type Address,
@@ -50,8 +50,13 @@ export function registryChain(
     client,
     account,
     reader,
-    async blocked(address: Address) {
-      return (await account(address)).status === 3;
+    blocked(address: Address) {
+      return client.readContract({
+        address: deployment.contracts.blocklist,
+        abi: blocklistAbi,
+        functionName: "isBlocked",
+        args: [address],
+      });
     },
     async senderKind(address: Address, blockHash: Hex) {
       return (await account(address, blockHash)).kind;

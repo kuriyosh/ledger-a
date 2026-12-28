@@ -10,6 +10,8 @@ import {
     VaspView
 } from "./interfaces/IKycRegistry.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {Blocklist} from "./Blocklist.sol";
+import {IBlocklist} from "./interfaces/IBlocklist.sol";
 import {RegistryLayout} from "./libraries/RegistryLayout.sol";
 
 contract KycRegistry is IKycRegistry, ERC2771Context {
@@ -32,6 +34,7 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         layout.initialized = true;
         layout.version = 1;
         layout.consortium = initialConsortium;
+        layout.blocklist = new Blocklist(this);
         emit ConsortiumTransferred(address(0), initialConsortium);
     }
 
@@ -137,20 +140,8 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         _writeAccount(layout, account, vaspId, kind, AccountStatus.ACTIVE, 0, ++layout.version, bytes32(0));
     }
 
-    function blockAccount(address account, bytes32 reason) external onlyConsortium {
-        AccountView memory current = getAccount(account);
-        if (current.status != AccountStatus.ACTIVE && current.status != AccountStatus.SUSPENDED) {
-            revert InvalidTransition(account, current.status, AccountStatus.BLOCKED);
-        }
-        _changeAccount(account, current, AccountStatus.BLOCKED, reason);
-    }
-
-    function unblockAccount(address account) external onlyConsortium {
-        AccountView memory current = getAccount(account);
-        if (current.status != AccountStatus.BLOCKED) {
-            revert InvalidTransition(account, current.status, AccountStatus.ACTIVE);
-        }
-        _changeAccount(account, current, AccountStatus.ACTIVE, bytes32(0));
+    function blocklist() public view returns (IBlocklist) {
+        return RegistryLayout.get().blocklist;
     }
 
     function enableEnforcement() external onlyConsortium {
@@ -232,17 +223,23 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         emit VaspEndpointChanged(vaspId, endpoint);
     }
 
-    function isActive(address account) external view returns (bool) {
-        return _isActive(getAccount(account));
+    function getMembership(address account) public view returns (AccountView memory entry, bool active) {
+        entry = getAccount(account);
+        active = _isActive(entry) && !blocklist().isBlocked(account);
     }
 
-    function isHolder(address account) public view returns (bool) {
+    function isActive(address account) external view returns (bool) {
+        (, bool active) = getMembership(account);
+        return active;
+    }
+
+    function isHolder(address account) external view returns (bool) {
+        return isVerified(account) && !blocklist().isBlocked(account);
+    }
+
+    function isVerified(address account) public view returns (bool) {
         AccountView memory entry = getAccount(account);
         return _isActive(entry) && (entry.kind == AccountKind.CUSTOMER || entry.kind == AccountKind.VASP_TREASURY);
-    }
-
-    function isVerified(address account) external view returns (bool) {
-        return isHolder(account);
     }
 
     function getAccount(address account) public view returns (AccountView memory) {
@@ -310,7 +307,9 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
     function _adminVaspId() private view returns (uint32 vaspId) {
         address operator = _msgSender();
         (bool found, uint32 id) = vaspIdOfAdmin(operator);
-        if (!found || getAccount(operator).status != AccountStatus.ACTIVE) revert NotVaspAdmin(operator);
+        if (!found || getAccount(operator).status != AccountStatus.ACTIVE || blocklist().isBlocked(operator)) {
+            revert NotVaspAdmin(operator);
+        }
         _requireVaspActive(RegistryLayout.get(), id);
         return id;
     }

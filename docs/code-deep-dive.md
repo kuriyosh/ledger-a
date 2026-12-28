@@ -143,7 +143,7 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
 3. 顧客にウォレットがなければ、`prepareRegistry` は [`services/vasp/src/wallet-vault.ts:17`](../services/vasp/src/wallet-vault.ts#L17) の `create` で顧客の鍵を生成し、アドレスと暗号化した秘密鍵を保存する。
 4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:54`](../services/vasp/src/chain.ts#L54) の `build` を呼ぶ。`build` は `KycRegistry.registerAccount(顧客アドレス, 種別, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId` と `prevChainHash` を含む署名済み依頼を登録要求として保存する。
 5. `mutate` は登録要求を [`services/vasp/src/customers.ts:24`](../services/vasp/src/customers.ts#L24) の `processRequest` に渡す。`processRequest` は [intents.forward](../services/vasp/src/intents.ts#L239) で Gateway に依頼を送る（[フロー 7](#7-sequencer-の受付)）。
-6. 取引がチェーンで実行されると、[`contracts/src/KycRegistry.sol:173`](../contracts/src/KycRegistry.sol#L173) の `registerAccount` が動く。送信者が有効な VASP の管理者で、その VASP に顧客口座の登録権限があることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
+6. 取引がチェーンで実行されると、[`contracts/src/KycRegistry.sol:164`](../contracts/src/KycRegistry.sol#L164) の `registerAccount` が動く。送信者が有効な VASP の管理者で、その VASP に顧客口座の登録権限があることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
 7. `processRequest` は [intents.finality](../services/vasp/src/intents.ts#L327) でチェーンの実行結果を最長 6 秒待ち、[`services/vasp/src/db/store.ts:312`](../services/vasp/src/db/store.ts#L312) の `settleRegistry` に渡す。成功していれば顧客を `approved` に更新し、登録取引のハッシュとブロック位置を保存する。登録が拒否・除外された場合や実行に失敗した場合は `error` にする。
 8. 結果を待ちきれなかった場合、ハンドラは `REGISTRY_PENDING` を返すが、登録要求は DB に残る。ワーカーである [`services/vasp/src/customers.ts:79`](../services/vasp/src/customers.ts#L79) の `poll` が定期的に残っている登録要求から `processRequest` をやり直す。
 
@@ -400,7 +400,7 @@ run → ordered → seal                            chain/execution/sequencer.ts
 ![受付と確定を別々に記録し、確定後にだけ実行結果を公開する](figures/block-finality.drawio.svg)
 
 1. `seal` は [batchAt](../chain/execution/sequencer.ts#L196) で未処理の先頭から最大 200 件を取り出す。次の 1 件で宣言ガスの合計が上限を超えるなら、そこで区切る。処理範囲の末尾ハッシュと生取引を `Propose` で渡す。
-2. `main` は確定状態を複製し、[`chain/execution/src/main.rs:243`](../chain/execution/src/main.rs#L243) の `State::execute` を呼ぶ。各取引の直前に [`chain/execution/src/main.rs:123`](../chain/execution/src/main.rs#L123) の `eligible` が [`contracts/src/libraries/RegistryLayout.sol:12`](../contracts/src/libraries/RegistryLayout.sol#L12) の `Layout` に従ってストレージを読む。同じブロック内で先に適用した遮断も見える。
+2. `main` は確定状態を複製し、[`chain/execution/src/main.rs:275`](../chain/execution/src/main.rs#L275) の `State::execute` を呼ぶ。各取引の直前に [`chain/execution/src/main.rs:123`](../chain/execution/src/main.rs#L123) の `eligible` が [`contracts/src/libraries/RegistryLayout.sol:12`](../contracts/src/libraries/RegistryLayout.sol#L12) の `Layout` から登録情報とブロックリストのアドレスを読み、[Blocklist](../contracts/src/Blocklist.sol) のスロット 0 にあるマッピングで遮断の有無を確認する。同じブロック内で先に適用した遮断も見える。
 3. 無効な取引は `excluded` に理由を記録して除く。EVM で Revert した取引は失敗レシートを作る。`State::execute` は取引とレシートのルートに加え、[`chain/execution/src/main.rs:86`](../chain/execution/src/main.rs#L86) の `state_root` で実行後の状態ルートを計算する。
 4. `seal` は親ハッシュ、`extraData`、除外を除いた取引列の一致を確認し、`Journal.append` でブロックハッシュ、結果のダイジェスト、時刻、処理済み通番を確定記録にする。ここまで仮状態を確定結果としては返さない。
 5. `Commit` で仮状態のハッシュを再確認する。[`chain/execution/src/storage.rs:41`](../chain/execution/src/storage.rs#L41) の `Archive::save` が MDBX に保存し、`main` が状態を切り替える。最後に `seal` が実行位置と除外理由を登録し、予約額を解放して処理済み通番を進める。
@@ -433,7 +433,7 @@ run → ordered → seal                            chain/execution/sequencer.ts
    ├─ approve / execute（Safe の取引に署名）      services/consortium/src/safe.ts
    └─ deliver → reconcile
       └─ rawSequencer.submit ──HTTP──▶ Sequencer POST /rpc（フロー 7）
-            └─ EVM: ConsortiumSafe → KycRegistry.blockAccount
+            └─ EVM: ConsortiumSafe → Blocklist.blockAccount
 ```
 
 ### 入金を検知する
@@ -445,15 +445,15 @@ run → ordered → seal                            chain/execution/sequencer.ts
 
 3. 申請のハンドラは [`services/vasp/src/alerts.ts:254`](../services/vasp/src/alerts.ts#L254) の `freeze` を呼ぶ。`freeze` は申請の理由 ID をアラートに記録し、[`services/vasp/src/alerts.ts:170`](../services/vasp/src/alerts.ts#L170) の `synchronize` を経て [`services/vasp/src/alerts.ts:123`](../services/vasp/src/alerts.ts#L123) の `connect` を呼ぶ。
 4. `connect` は、同じ申請がコンソーシアムに登録済みでないことを確かめ、コンソーシアムの `POST /v1/proposals` に `BLOCK_ACCOUNT`（口座の遮断）を申請する。リクエストには VASP の鍵で HTTP 署名を付ける。
-5. コンソーシアムでは、[`services/consortium/src/http.ts:48`](../services/consortium/src/http.ts#L48) のハンドラが HTTP 署名を検証し、[`services/consortium/src/service.ts:396`](../services/consortium/src/service.ts#L396) の `create` を呼ぶ。`create` は [`services/consortium/src/proposals.ts:93`](../services/consortium/src/proposals.ts#L93) の `proposalCall` で `KycRegistry.blockAccount(アドレス, 理由 ID)` の呼び出しデータを作る。[`services/consortium/src/safe.ts:209`](../services/consortium/src/safe.ts#L209) の `identify` が、この呼び出しを `ConsortiumSafe` から実行するときの取引ハッシュを求める。`create` は申請を DB に保存する。VASP は、返ってきた申請 ID をアラートに記録する。
+5. コンソーシアムでは、[`services/consortium/src/http.ts:48`](../services/consortium/src/http.ts#L48) のハンドラが HTTP 署名を検証し、[`services/consortium/src/service.ts:396`](../services/consortium/src/service.ts#L396) の `create` を呼ぶ。`create` は [`services/consortium/src/proposals.ts:93`](../services/consortium/src/proposals.ts#L93) の `proposalCall` で `Blocklist.blockAccount(アドレス, 理由 ID)` の呼び出しデータを作る。[`services/consortium/src/safe.ts:209`](../services/consortium/src/safe.ts#L209) の `identify` が、この呼び出しを `ConsortiumSafe` から実行するときの取引ハッシュを求める。`create` は申請を DB に保存する。VASP は、返ってきた申請 ID をアラートに記録する。
 
 ### 構成員が承認し、実行する
 
 6. 承認と実行は別々の HTTP リクエストである。ハンドラは [`services/consortium/src/service.ts:427`](../services/consortium/src/service.ts#L427) の `approve` か [`services/consortium/src/service.ts:429`](../services/consortium/src/service.ts#L429) の `execute` を呼び、どちらも [`services/consortium/src/service.ts:239`](../services/consortium/src/service.ts#L239) の `mutate` に進む。
 7. 承認のとき、`mutate` は [`services/consortium/src/safe.ts:391`](../services/consortium/src/safe.ts#L391) の `approve` を呼ぶ。`approve` は、Safe の `approveHash` を呼ぶ取引に構成員の鍵で署名する。実行のとき、`mutate` は必要な人数（3 人中 2 人）の承認がチェーンに記録されていることを確かめ、[`services/consortium/src/safe.ts:398`](../services/consortium/src/safe.ts#L398) の `execute` を呼ぶ。`execute` は、Safe の `execTransaction` を呼ぶ取引に署名する。
 8. `mutate` は署名済み取引を DB に保存し、[`services/consortium/src/service.ts:229`](../services/consortium/src/service.ts#L229) の `deliver` を呼ぶ。`deliver` は [`services/consortium/src/service.ts:169`](../services/consortium/src/service.ts#L169) の `reconcile` に進み、[`packages/shared/src/sequencer.ts:74`](../packages/shared/src/sequencer.ts#L74) の `submit` で Sequencer の `POST /rpc` に送る（フロー 7）。結果を待ちきれなかった操作は、ワーカーである [`services/consortium/src/service.ts:452`](../services/consortium/src/service.ts#L452) の `poll` がやり直す。
-9. 実行の取引がチェーンに入ると、Safe が [`contracts/src/KycRegistry.sol:140`](../contracts/src/KycRegistry.sol#L140) の `blockAccount` を呼ぶ。呼び出せるのはコンソーシアムの Safe だけである。`blockAccount` は [`contracts/src/KycRegistry.sol:364`](../contracts/src/KycRegistry.sol#L364) の `_changeAccount` を通して、登録簿の状態を `BLOCKED` に書き換える。
-10. VASP の AML ワーカーは [`services/vasp/src/alerts.ts:231`](../services/vasp/src/alerts.ts#L231) の `scanProposals` で申請の状態を照会する。申請が実行済みで、登録簿でも遮断されていれば、アラートを `frozen` にする。
+9. Safe が [Blocklist.blockAccount](../contracts/src/Blocklist.sol#L22) を呼ぶと、対象のアドレスがブロックリストに入り、`BlocklistUpdated` が記録される。遮断と解除はコンソーシアムの Safe だけが実行できる。どちらも KYC 登録簿の状態や有効期限は変えない。
+10. VASP の AML ワーカーは [`services/vasp/src/alerts.ts:231`](../services/vasp/src/alerts.ts#L231) の `scanProposals` で申請の状態を照会する。申請が実行済みで、`Blocklist.isBlocked` が真なら、アラートを `frozen` にする。
 
 ### 遮断した口座の取引が拒否される箇所
 
@@ -461,15 +461,15 @@ run → ordered → seal                            chain/execution/sequencer.ts
 
 | 箇所 | 検査する関数 | 検査の対象 |
 | --- | --- | --- |
-| 代理送信の受付 | [changeIntent](../chain/execution/sequencer.ts#L431) が `pending` 状態を確認する。通常の送金で署名者が `ACTIVE` でなければ `SENDER_NOT_ALLOWED` で提出を拒否する | 署名者の所属・種別・状態。自己勘定からの振替では宛先も検査する |
+| 代理送信の受付 | [changeIntent](../chain/execution/sequencer.ts#L431) が `pending` 状態を確認する。通常の送金で `KycRegistry.getMembership` が署名者を無効または遮断中と判定すれば `SENDER_NOT_ALLOWED` で提出を拒否する | 署名者の所属・種別・状態。自己勘定からの振替では宛先も検査する |
 | Sequencer の受付 | [`chain/execution/sequencer.ts:233`](../chain/execution/sequencer.ts#L233) の `validate`。`SENDER_NOT_ALLOWED` を返す | 外側の取引の送信者 |
 | ブロック実行 | [`chain/execution/src/main.rs:123`](../chain/execution/src/main.rs#L123) の `eligible`。無効なら除外する | 外側の取引の送信者 |
 | 代理送信の実行 | [`contracts/src/LedgerForwarder.sol:96`](../contracts/src/LedgerForwarder.sol#L96) の `_advance`。`SignerNotAllowed` で失敗する | 依頼に署名した顧客 |
-| 資産の移転 | [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update`。[`contracts/src/KycRegistry.sol:239`](../contracts/src/KycRegistry.sol#L239) の `isHolder` を読み、`AccountNotEligible` で失敗する | 送り手と受け手 |
+| 資産の移転 | [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update`。[`contracts/src/KycRegistry.sol:236`](../contracts/src/KycRegistry.sol#L236) の `isHolder` を読み、`AccountNotEligible` で失敗する | 送り手と受け手 |
 
 例外は[資産を動かさないキャンセル](../contracts/src/LedgerForwarder.sol#L77)である。宛先がゼロでガス指定もデータもなければ、登録済みの署名者は遮断後もハッシュを進められる。未登録のアドレスは使えない。
 
-**テスト**　[`services/vasp/test/aml-rules.test.ts:4`](../services/vasp/test/aml-rules.test.ts#L4) は顧客からの入金に対するアラートの判定を、[`contracts/test/KycRegistry.t.sol:332`](../contracts/test/KycRegistry.t.sol#L332) は遮断された管理者による登録の拒否を確かめる。
+**テスト**　[`services/vasp/test/aml-rules.test.ts:4`](../services/vasp/test/aml-rules.test.ts#L4) は顧客からの入金に対するアラートの判定を、[`contracts/test/KycRegistry.t.sol:333`](../contracts/test/KycRegistry.t.sol#L333) は遮断された管理者による登録の拒否を確かめる。
 
 ## 10. 受付順の監査
 
@@ -549,7 +549,7 @@ run → ordered → seal                            chain/execution/sequencer.ts
       └─ disclosureStore.get
 ```
 
-1. 追跡のハンドラは [`services/auditor/src/trace.ts:158`](../services/auditor/src/trace.ts#L158) の `readRegistry` で、Indexer からアドレスの登録情報（所属 VASP、状態、変更履歴）を取得する。同じアドレスの残高と移転履歴も Indexer から取得して返す。ここまでの情報に氏名は含まれない。
+1. 追跡のハンドラは [`services/auditor/src/trace.ts:158`](../services/auditor/src/trace.ts#L158) の `readRegistry` で、Indexer からアドレスの登録情報（所属 VASP、登録状態、登録の変更履歴、遮断の有無）を取得する。同じアドレスの残高と移転履歴も Indexer から取得して返す。ここまでの情報に氏名は含まれない。
 2. 開示請求のハンドラは監査者の管理者トークンを確かめる。`readRegistry` でアドレスの所属 VASP を調べ、[`services/auditor/src/trace.ts:162`](../services/auditor/src/trace.ts#L162) の `target` でその VASP の接続先を決める。`target` は、登録簿に載っている VASP の接続先と監査サービスの設定が一致することも確かめる。
 3. ハンドラは VASP の `POST /vasp/v1/disclosure-requests` を呼ぶ。VASP 側のハンドラ（[`services/vasp/src/disclosures.ts:164`](../services/vasp/src/disclosures.ts#L164)）は [`services/vasp/src/disclosures.ts:81`](../services/vasp/src/disclosures.ts#L81) の `create` で請求を保存し、請求 ID を返す。監査側は自身の請求 ID を発行し、VASP 側の請求 ID と対応付けて DB に記録する。
 4. VASP 管理者が管理画面で承認すると、承認のハンドラが [`services/vasp/src/disclosures.ts:113`](../services/vasp/src/disclosures.ts#L113) の `decide` を呼ぶ。`decide` はアドレスから顧客を検索し、その時点の氏名と顧客 ID を請求レコードに保存する。

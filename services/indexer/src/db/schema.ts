@@ -185,6 +185,21 @@ export const registryAccountEvents = indexer.table(
   ],
 );
 
+export const blocklistEvents = indexer.table(
+  "blocklist_events",
+  {
+    ...eventPosition(),
+    account: bytes("account").notNull(),
+    blocked: boolean("blocked").notNull(),
+    actor: bytes("actor").notNull(),
+    reason: bytes("reason").notNull(),
+  },
+  (row) => [
+    primaryKey({ columns: [row.blockNumber, row.logIndex] }),
+    index("blocklist_history").on(row.account, row.blockNumber, row.logIndex),
+  ],
+);
+
 export const registryVaspEvents = indexer.table(
   "registry_vasp_events",
   { ...eventDetails(), vaspId: vaspId() },

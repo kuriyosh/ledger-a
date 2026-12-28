@@ -2,7 +2,7 @@ import { setTimeout } from "node:timers/promises";
 import { ServiceError } from "@ledgera/shared/errors";
 import type { rawSequencer } from "@ledgera/shared/sequencer";
 import { logService } from "@ledgera/shared/server";
-import type { Address, Hex } from "viem";
+import type { Hex } from "viem";
 import type {
   ConsortiumRows,
   ConsortiumStore,
@@ -11,7 +11,11 @@ import type {
   RequestedBy,
   StoredProposal,
 } from "./db/store.ts";
-import { type ProposalInput, proposalCall } from "./proposals.ts";
+import {
+  type ProposalInput,
+  type ProposalTargets,
+  proposalCall,
+} from "./proposals.ts";
 import type { consortiumChain, Member, MemberId } from "./safe.ts";
 
 type Chain = ReturnType<typeof consortiumChain>;
@@ -31,7 +35,7 @@ export function consortiumService(
   store: ConsortiumStore,
   chain: Chain,
   sequencer: ReturnType<typeof rawSequencer>,
-  registry: Address,
+  targets: ProposalTargets,
   members: readonly Member[],
 ) {
   const inFlight = new Map<Hex, Promise<boolean>>();
@@ -398,7 +402,7 @@ export function consortiumService(
       requestedBy: RequestedBy,
       requestDigest?: Hex,
     ) {
-      const target = proposalCall(registry, input);
+      const target = proposalCall(targets, input);
       const { threshold } = await chain.overview();
       return store.lock(async (rows) => {
         await refresh(rows);

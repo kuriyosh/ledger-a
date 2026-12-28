@@ -24,6 +24,7 @@ const registryEntry = z.object({
   vaspId: z.int().nonnegative(),
   kind: z.int().nonnegative(),
   status: z.int().nonnegative(),
+  blocked: z.boolean().optional(),
   validUntil: unsigned,
   version: unsigned.optional(),
   blockNumber: height.optional(),

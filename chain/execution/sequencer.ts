@@ -557,7 +557,10 @@ export async function openSequencer(
       const policy = await book.check(event, raw).catch(() => undefined);
       if (!policy) return deny("PAYLOAD_MISMATCH");
       async function membership(address: Address) {
-        const fn = { abi: kycRegistryAbi, functionName: "getAccount" } as const;
+        const fn = {
+          abi: kycRegistryAbi,
+          functionName: "getMembership",
+        } as const;
         const call = await pendingRead<Simulation>({
           kind: "call",
           to: n.relay.registry,
@@ -583,17 +586,17 @@ export async function openSequencer(
       }
       if (!(await validHead(intent.sender, policy.prevChainHash)))
         return deny("INVALID_CHAIN_HASH");
-      const owner = await membership(intent.sender);
+      const [owner, active] = await membership(intent.sender);
       if (
         owner.vaspId !== intent.vaspId ||
-        (policy.role === "cancel" ? owner.status === 0 : owner.status !== 1)
+        (policy.role === "cancel" ? owner.status === 0 : !active)
       )
         return deny("SENDER_NOT_ALLOWED");
       if (owner.kind === 2 && policy.role === "transfer") {
-        const recipient = await membership(policy.recipient);
+        const [recipient, eligible] = await membership(policy.recipient);
         if (
           recipient.kind !== 1 ||
-          recipient.status !== 1 ||
+          !eligible ||
           recipient.vaspId !== intent.vaspId
         )
           return deny("SENDER_NOT_ALLOWED");

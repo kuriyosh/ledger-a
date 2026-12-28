@@ -88,6 +88,7 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       tUSD: token,
       tJPY: sender,
       kycRegistry: wrapper,
+      blocklist: wrapper,
       exchangeExecutor: wrapper,
       exchangeRegistry: wrapper,
       currencyRegistry: wrapper,

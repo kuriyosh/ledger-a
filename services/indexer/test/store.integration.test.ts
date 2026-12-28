@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
+import { blocklistAbi, kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { openDatabase } from "@ledgera/shared/db";
 import {
   type Address,
@@ -18,7 +18,9 @@ import {
 import { IndexerStore } from "../src/db/store.ts";
 import { decoder } from "../src/decode.ts";
 import { chainQuery } from "../src/query.ts";
+import { registryQuery } from "../src/registry-query.ts";
 import type { ChainBlock } from "../src/rpc.ts";
+import { chainState } from "../src/state.ts";
 
 const databaseUrl = process.env.TEST_INDEXER_DATABASE_URL;
 const firstHash = `0x${"a".repeat(64)}` as Hex;
@@ -28,6 +30,7 @@ const address = (index: number) =>
   `0x${index.toString(10).padStart(40, "0")}` as Address;
 const contracts = {
   kycRegistry: address(1),
+  blocklist: address(3),
   ledgerForwarder: address(2),
   tJPY: address(4),
   tUSD: address(5),
@@ -43,7 +46,11 @@ type ChainLog = ChainBlock["transactions"][number]["receipt"]["logs"][number];
 
 function event(
   abi: "token" | "registry",
-  name: "Transfer" | "EnforcementEnabled" | "VaspEndpointChanged",
+  name:
+    | "Transfer"
+    | "EnforcementEnabled"
+    | "VaspEndpointChanged"
+    | "AccountUpdated",
   topicArgs: Record<string, Address | number>,
   data: Hex,
 ) {
@@ -121,6 +128,21 @@ test.skipIf(!databaseUrl)(
         store.append(
           undefined,
           block(0n, firstHash, zeroHash, [
+            event(
+              "registry",
+              "AccountUpdated",
+              { account: sender, vaspId: 1, actor: beneficiary },
+              encodeAbiParameters(
+                [
+                  { type: "uint8" },
+                  { type: "uint8" },
+                  { type: "uint64" },
+                  { type: "uint64" },
+                  { type: "bytes32" },
+                ],
+                [1, 1, 0n, 7n, zeroHash],
+              ),
+            ),
             {
               ...event(
                 "token",
@@ -137,6 +159,18 @@ test.skipIf(!databaseUrl)(
         store.append(
           first,
           block(1n, secondHash, firstHash, [
+            {
+              address: contracts.blocklist,
+              topics: encodeEventTopics({
+                abi: blocklistAbi,
+                eventName: "BlocklistUpdated",
+                args: { account: sender, actor: beneficiary },
+              }).filter((value) => typeof value === "string"),
+              data: encodeAbiParameters(
+                [{ type: "bool" }, { type: "bytes32" }],
+                [true, zeroHash],
+              ),
+            },
             event(
               "token",
               "Transfer",
@@ -184,6 +218,27 @@ test.skipIf(!databaseUrl)(
       ).toEqual([10n, 4n, 6n]);
       const changes = await database.db.select().from(tokenTransfers);
       expect(changes.find((row) => row.blockNumber === 1n)?.amount).toBe(4n);
+
+      const url = "http://unused.invalid";
+      const registry = registryQuery(
+        database.db,
+        { contracts, vasps: { a: 1, b: 2, network: 0 } },
+        url,
+        chainState(url, contracts),
+      );
+      expect((await registry.account(sender, 0n)).account).toMatchObject({
+        status: 1,
+        blocked: false,
+        version: "7",
+      });
+      expect((await registry.account(sender)).account).toMatchObject({
+        status: 1,
+        blocked: true,
+        version: "7",
+      });
+      expect((await registry.accounts({ limit: 10 })).accounts).toMatchObject([
+        { address: sender, status: 1, blocked: true, registeredFromBlock: "0" },
+      ]);
 
       const query = chainQuery(database.db, decoder(contracts), async () => []);
       const recent = await query.transactions({

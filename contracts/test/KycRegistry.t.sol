@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Test} from "forge-std/Test.sol";
 
+import {IBlocklist} from "../src/interfaces/IBlocklist.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {
     AccountKind,
@@ -21,6 +22,7 @@ contract KycRegistryTest is Test {
     address private constant OTHER = address(0xF0);
 
     KycRegistry private registry;
+    IBlocklist private blocklist;
 
     function setUp() public {
         vm.warp(1000);
@@ -28,6 +30,7 @@ contract KycRegistryTest is Test {
         registry = KycRegistry(
             address(new ERC1967Proxy(address(implementation), abi.encodeCall(IKycRegistry.initialize, (address(this)))))
         );
+        blocklist = registry.blocklist();
         registry.registerVasp(0, address(this), address(this), "ledgerA Network", "", 1);
         registry.registerVasp(1, VASP_A_ADMIN, address(0xA3), "VASP A", "https://a.example", 1);
         registry.registerVasp(2, VASP_B_ADMIN, address(0xB3), "VASP B", "https://b.example", 1);
@@ -69,6 +72,11 @@ contract KycRegistryTest is Test {
 
         registry.enableEnforcement();
         assertEq(uint256(vm.load(address(registry), flagsSlot)), 1);
+        bytes32 listSlot = 0x8fe41602647df745ca7420aedc6edbf55eb356a7ee29e0fe07118b9b158f2e09;
+        assertEq(address(uint160(uint256(vm.load(address(registry), listSlot)))), address(blocklist));
+        blocklist.blockAccount(CUSTOMER, bytes32(0));
+        assertEq(uint256(vm.load(address(blocklist), keccak256(abi.encode(CUSTOMER, uint256(0))))), 1);
+        assertEq(uint256(vm.load(address(registry), accountSlot)), accountWord);
     }
 
     function testInitializationAndConsortiumTransfer() public {
@@ -149,9 +157,9 @@ contract KycRegistryTest is Test {
         vm.expectRevert(notConsortium);
         registry.registerOperatorAccount(CUSTOMER, 1, AccountKind.OPERATOR);
         vm.expectRevert(notConsortium);
-        registry.blockAccount(CUSTOMER, bytes32(0));
+        blocklist.blockAccount(CUSTOMER, bytes32(0));
         vm.expectRevert(notConsortium);
-        registry.unblockAccount(CUSTOMER);
+        blocklist.unblockAccount(CUSTOMER);
         vm.expectRevert(notConsortium);
         registry.enableEnforcement();
         vm.expectRevert(notConsortium);
@@ -198,15 +206,7 @@ contract KycRegistryTest is Test {
         registry.reinstateAccount(CUSTOMER);
         assertTrue(registry.isActive(CUSTOMER));
 
-        registry.blockAccount(CUSTOMER, reason);
-        _expectTransition(AccountStatus.BLOCKED, AccountStatus.ACTIVE);
-        vm.prank(VASP_A_ADMIN);
-        registry.renewAccount(CUSTOMER, 0);
-        _expectTransition(AccountStatus.BLOCKED, AccountStatus.REVOKED);
-        vm.prank(VASP_A_ADMIN);
-        registry.revokeAccount(CUSTOMER);
-
-        registry.unblockAccount(CUSTOMER);
+        blocklist.blockAccount(CUSTOMER, reason);
         vm.prank(VASP_A_ADMIN);
         registry.revokeAccount(CUSTOMER);
         assertFalse(registry.isHolder(CUSTOMER));
@@ -215,11 +215,14 @@ contract KycRegistryTest is Test {
         registry.registerAccount(CUSTOMER, AccountKind.VASP_TREASURY, 0);
         assertEq(registry.vaspOf(CUSTOMER), 2);
         assertEq(uint8(registry.kindOf(CUSTOMER)), uint8(AccountKind.VASP_TREASURY));
+        assertFalse(registry.isHolder(CUSTOMER));
+        blocklist.unblockAccount(CUSTOMER);
         assertTrue(registry.isHolder(CUSTOMER));
     }
 
     function testFuzzInvalidAccountTransitions(uint8 rawStatus) public {
         AccountStatus status = AccountStatus(bound(rawStatus, 0, uint8(AccountStatus.REVOKED)));
+        vm.assume(status != AccountStatus.RESERVED);
         _createAccountWithStatus(status);
         if (status != AccountStatus.ACTIVE) {
             _expectTransition(status, AccountStatus.SUSPENDED);
@@ -238,12 +241,6 @@ contract KycRegistryTest is Test {
             _expectTransition(status, AccountStatus.REVOKED);
             vm.prank(VASP_A_ADMIN);
             registry.revokeAccount(CUSTOMER);
-            _expectTransition(status, AccountStatus.BLOCKED);
-            registry.blockAccount(CUSTOMER, bytes32(0));
-        }
-        if (status != AccountStatus.BLOCKED) {
-            _expectTransition(status, AccountStatus.ACTIVE);
-            registry.unblockAccount(CUSTOMER);
         }
         if (status != AccountStatus.NONE && status != AccountStatus.REVOKED) {
             _expectTransition(status, AccountStatus.ACTIVE);
@@ -257,13 +254,17 @@ contract KycRegistryTest is Test {
     }
 
     function testKeyRotationPreservesBlockedStateAndReplacesAdminRights() public {
-        registry.blockAccount(VASP_A_ADMIN, bytes32(0));
+        blocklist.blockAccount(VASP_A_ADMIN, bytes32(0));
         registry.setVaspKeys(1, VASP_A_ADMIN, address(0xA4));
-        assertEq(uint8(registry.getAccount(VASP_A_ADMIN).status), uint8(AccountStatus.BLOCKED));
+        assertFalse(registry.isActive(VASP_A_ADMIN));
+        assertEq(uint8(registry.getAccount(VASP_A_ADMIN).status), uint8(AccountStatus.ACTIVE));
 
         vm.expectRevert(abi.encodeWithSelector(IKycRegistry.AccountOfOtherVasp.selector, VASP_B_ADMIN, uint32(2)));
         registry.setVaspKeys(1, VASP_B_ADMIN, address(0xA4));
         registry.setVaspKeys(1, OTHER, address(0xA5));
+        assertTrue(blocklist.isBlocked(VASP_A_ADMIN));
+        blocklist.unblockAccount(VASP_A_ADMIN);
+        assertFalse(registry.isActive(VASP_A_ADMIN));
         assertTrue(registry.isActive(OTHER));
         assertFalse(registry.isHolder(OTHER));
         assertEq(registry.travelRuleSignerOf(1), address(0xA5));
@@ -330,10 +331,56 @@ contract KycRegistryTest is Test {
     }
 
     function testBlockedAdminCannotRegisterAccounts() public {
-        registry.blockAccount(VASP_A_ADMIN, bytes32(0));
+        blocklist.blockAccount(VASP_A_ADMIN, bytes32(0));
         vm.expectRevert(abi.encodeWithSelector(IKycRegistry.NotVaspAdmin.selector, VASP_A_ADMIN));
         vm.prank(VASP_A_ADMIN);
         registry.registerAccount(CUSTOMER, AccountKind.CUSTOMER, 0);
+    }
+
+    function testBlocklistIsIndependentOfKycAndFollowsConsortium() public {
+        uint64 version = registry.version();
+        bytes32 reason = bytes32(uint256(1));
+        vm.expectRevert(IBlocklist.ZeroAddress.selector);
+        blocklist.blockAccount(address(0), reason);
+        vm.expectEmit(true, true, false, true, address(blocklist));
+        emit IBlocklist.BlocklistUpdated(CUSTOMER, true, address(this), reason);
+        blocklist.blockAccount(CUSTOMER, reason);
+        assertEq(registry.version(), version);
+        assertTrue(blocklist.isBlocked(CUSTOMER));
+        vm.expectRevert(abi.encodeWithSelector(IBlocklist.AlreadyBlocked.selector, CUSTOMER));
+        blocklist.blockAccount(CUSTOMER, reason);
+
+        vm.prank(VASP_A_ADMIN);
+        registry.registerAccount(CUSTOMER, AccountKind.CUSTOMER, 1100);
+        assertTrue(registry.isVerified(CUSTOMER));
+        assertFalse(registry.isActive(CUSTOMER));
+        assertFalse(registry.isHolder(CUSTOMER));
+
+        registry.transferConsortium(OTHER);
+        vm.expectRevert(abi.encodeWithSelector(IBlocklist.NotConsortium.selector, address(this)));
+        blocklist.unblockAccount(CUSTOMER);
+        vm.warp(1101);
+        vm.expectEmit(true, true, false, true, address(blocklist));
+        emit IBlocklist.BlocklistUpdated(CUSTOMER, false, OTHER, bytes32(0));
+        vm.startPrank(OTHER);
+        blocklist.unblockAccount(CUSTOMER);
+        vm.expectRevert(abi.encodeWithSelector(IBlocklist.NotBlocked.selector, CUSTOMER));
+        blocklist.unblockAccount(CUSTOMER);
+        vm.stopPrank();
+        assertFalse(registry.isHolder(CUSTOMER));
+    }
+
+    function testUnblockDoesNotReinstateSuspendedAccount() public {
+        vm.startPrank(VASP_A_ADMIN);
+        registry.registerAccount(CUSTOMER, AccountKind.CUSTOMER, 0);
+        registry.suspendAccount(CUSTOMER, bytes32(0));
+        vm.stopPrank();
+        uint64 version = registry.version();
+        blocklist.blockAccount(CUSTOMER, bytes32(0));
+        blocklist.unblockAccount(CUSTOMER);
+        assertEq(registry.version(), version);
+        assertEq(uint8(registry.getAccount(CUSTOMER).status), uint8(AccountStatus.SUSPENDED));
+        assertFalse(registry.isHolder(CUSTOMER));
     }
 
     function testImplementationCannotBeInitialized() public {
@@ -363,8 +410,6 @@ contract KycRegistryTest is Test {
         if (status == AccountStatus.SUSPENDED) {
             vm.prank(VASP_A_ADMIN);
             registry.suspendAccount(CUSTOMER, bytes32(0));
-        } else if (status == AccountStatus.BLOCKED) {
-            registry.blockAccount(CUSTOMER, bytes32(0));
         } else if (status == AccountStatus.REVOKED) {
             vm.prank(VASP_A_ADMIN);
             registry.revokeAccount(CUSTOMER);

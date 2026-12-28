@@ -14,6 +14,7 @@ import {
 import {
   ErrorNotice,
   formatRegistryExpiry,
+  formatRegistryStatus,
   jsonPost,
   Status,
   shortAddress,
@@ -32,6 +33,7 @@ type Registry = {
   vaspId: number;
   kind: number;
   status: number;
+  blocked?: boolean;
   validUntil: string;
 };
 const tabs = [
@@ -41,7 +43,6 @@ const tabs = [
 ] as const;
 type Tab = (typeof tabs)[number][0];
 const registryKind = ["未登録", "顧客", "自己勘定", "リレイヤー", "運営"];
-const registryStatus = ["未登録", "有効", "停止", "遮断", "失効"];
 const number = new Intl.NumberFormat("ja-JP");
 const show = (value?: string | null) =>
   value && !value.startsWith("-") ? number.format(BigInt(value)) : "—";
@@ -219,7 +220,7 @@ function RegistryList() {
                 </td>
                 <td>{entry.vaspId}</td>
                 <td>{registryKind[entry.kind]}</td>
-                <td>{registryStatus[entry.status]}</td>
+                <td>{formatRegistryStatus(entry)}</td>
                 <td>{formatRegistryExpiry(entry)}</td>
               </tr>
             ))}

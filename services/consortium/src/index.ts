@@ -27,7 +27,7 @@ const service = consortiumService(
   new ConsortiumStore(database.db),
   chain,
   rawSequencer(env.SEQUENCER_URL),
-  deployment.contracts.kycRegistry,
+  deployment.contracts,
   members,
 );
 const controller = new AbortController();

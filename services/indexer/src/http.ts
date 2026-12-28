@@ -47,12 +47,14 @@ const txKind = z.enum([
   "CONTRACT_DEPLOY",
   "OTHER",
 ]);
-const statuses = ["NONE", "ACTIVE", "SUSPENDED", "BLOCKED", "REVOKED"] as const;
 const accountStatus = z.union([
-  z.enum(statuses).transform((status) => statuses.indexOf(status)),
+  z.literal("NONE").transform(() => 0),
+  z.literal("ACTIVE").transform(() => 1),
+  z.literal("SUSPENDED").transform(() => 2),
+  z.literal("REVOKED").transform(() => 4),
   z
     .string()
-    .regex(/^[0-4]$/)
+    .regex(/^[0124]$/)
     .transform(Number),
 ]);
 const accountFilters = z.object({

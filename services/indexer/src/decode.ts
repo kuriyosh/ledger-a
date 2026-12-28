@@ -1,4 +1,5 @@
 import {
+  blocklistAbi,
   consortiumSafeAbi,
   currencyRegistryAbi,
   exchangeExecutorAbi,
@@ -66,6 +67,7 @@ const abis: Record<Contract, Abi> = {
   mockUsdc: mockUsdcAbi,
   consortiumSafe: consortiumSafeAbi,
   kycRegistry: kycRegistryAbi,
+  blocklist: blocklistAbi,
   ledgerForwarder: ledgerForwarderAbi,
   tJPY: ledgerTokenAbi,
   tUSD: ledgerTokenAbi,
@@ -78,6 +80,7 @@ const labels: Record<Contract, string> = {
   mockUsdc: "MockUSDC",
   consortiumSafe: "ConsortiumSafe",
   kycRegistry: "KycRegistry",
+  blocklist: "Blocklist",
   ledgerForwarder: "LedgerForwarder",
   tJPY: "tJPY",
   tUSD: "tUSD",
@@ -132,9 +135,11 @@ function kind(
     )
   )
     return "SWAP";
+  const registry = (item: { contract?: Contract }) =>
+    item.contract === "kycRegistry" || item.contract === "blocklist";
   if (
-    events.some((item) => item.contract === "kycRegistry") ||
-    calls.some((item) => item.contract === "kycRegistry" && item.mutates)
+    events.some(registry) ||
+    calls.some((item) => registry(item) && item.mutates)
   )
     return "REGISTRY_UPDATE";
   for (const item of calls) {

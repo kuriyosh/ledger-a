@@ -12,6 +12,7 @@ test("sends the exact canonical block hash with contract state requests", async 
     mockUsdc: address,
     consortiumSafe: address,
     kycRegistry: address,
+    blocklist: address,
     ledgerForwarder: address,
     tJPY: address,
     tUSD: address,
