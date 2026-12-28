@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getAddress, type Hex, parseTransaction, toHex } from "viem";
+import { RpcError } from "./op.ts";
 import {
   type Account,
   type Admission,
@@ -219,6 +220,35 @@ async function simulate(
 export function rpcServer(node: Sequencer, writable: () => boolean) {
   async function dispatch(method: string, params: unknown[]) {
     const [a, b, c] = params;
+    const op = node.op;
+    if (op) {
+      if (method === "ledgera_waitForFinality") {
+        const timeout = b ?? 10000;
+        check(typeof timeout === "number" && timeout >= 0 && timeout <= 30000);
+        return op.wait(hash(a), timeout);
+      }
+      if (method === "ledgera_getReceiptCommitments") {
+        check(
+          typeof b === "number" && Number.isInteger(b) && b >= 1 && b <= 1000,
+        );
+        const height = Number(quantity(a));
+        check(
+          Number.isSafeInteger(height) &&
+            height <= Number((await op.block("latest")).number),
+        );
+        return op.commitments(height, b);
+      }
+      if (method === "ledgera_getBatch")
+        throw new Fault(-32601, "Use OP derivation");
+      if (method === "eth_call" && b === "pending" && node.pending())
+        throw new Fault(-32002, "OP inclusion pending");
+      if (
+        /^(?:web3_clientVersion|net_version|eth_(?:chainId|blockNumber|gasPrice|maxPriorityFeePerGas|feeHistory|getBlockByNumber|getBlockByHash|getTransactionByHash|getTransactionReceipt|getBlockReceipts|getLogs|getStorageAt|getTransactionCount|getBalance|getCode|call|estimateGas))$/.test(
+          method,
+        )
+      )
+        return op.request(method, ...params);
+    }
     switch (method) {
       case "net_version":
         return String(node.chainId);
@@ -280,7 +310,9 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
             limit <= 1000,
         );
         return {
-          checkpoint: node.checkpoint() ?? null,
+          ...(op
+            ? await node.opCheckpoint()
+            : { checkpoint: node.checkpoint() ?? null }),
           entries: node.book.records.slice(start - 1, start - 1 + limit),
         };
       }
@@ -409,7 +441,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       };
     } catch (e) {
       const error =
-        e instanceof Fault
+        e instanceof Fault || e instanceof RpcError
           ? e
           : e instanceof InvalidRequest
             ? new Fault(-32000, e.message)
@@ -434,7 +466,9 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
             : 503,
           {
             leader: writable(),
-            height: node.blocks.length - 1,
+            height: node.op
+              ? Number((await node.op.block("latest")).number)
+              : node.blocks.length - 1,
             pending: node.pending(),
           },
         );
@@ -498,6 +532,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       if (!Array.isArray(body)) return send(200, await handle(body));
       check(body.length > 0 && body.length <= 100);
       if (
+        !node.op &&
         writable() &&
         body.every(
           (item) =>

@@ -14,12 +14,26 @@ import {
   type Hex,
   http,
   keccak256,
+  parseAbi,
   zeroAddress,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { deploymentSchema } from "../../packages/config/src/deployment.ts";
 
-export async function initialize(dir: string) {
+const opRegistry = "0x4200000000000000000000000000000000000700";
+const proxyAdmin = "0x4200000000000000000000000000000000000018";
+const opAdmin = {
+  abi: parseAbi([
+    "function upgradeAndCall(address,address,bytes)",
+    "function transferOwnership(address)",
+    "function owner() view returns(address)",
+  ]),
+};
+
+export async function initialize(
+  dir: string,
+  op?: { chainId: number; adminKey: Hex; genesisHash: Hex },
+) {
   await mkdir(dir, { mode: 0o700 });
   const roles: string[] = [];
   function account(name: string) {
@@ -28,7 +42,9 @@ export async function initialize(dir: string) {
     roles.push(`${name}_PRIVATE_KEY=${key}`, `${name}_ADDRESS=${address}`);
     return address;
   }
-  const admin = account("ADMIN");
+  const admin = op
+    ? privateKeyToAccount(op.adminKey).address
+    : account("ADMIN");
   const gateway = account("GATEWAY");
   const signers: Record<string, Address> = {};
   const relayers = [
@@ -65,14 +81,21 @@ export async function initialize(dir: string) {
     flag: "wx",
   });
   const key = generatePrivateKey();
+  const registry = op
+    ? opRegistry
+    : getContractAddress({ from: admin, nonce: 1n });
   const genesis = {
-    chainId: 202611,
+    chainId: op?.chainId ?? 202611,
+    ...(op && {
+      opGenesis: op.genesisHash,
+      receiptLog: getContractAddress({ from: admin, nonce: 11n }),
+    }),
     gasLimit: 60000000,
     relayers,
     relay: {
       gateway,
       signers,
-      registry: getContractAddress({ from: admin, nonce: 1n }),
+      registry,
       tokens: [5n, 6n].map((nonce) =>
         getContractAddress({ from: admin, nonce }),
       ),
@@ -83,7 +106,7 @@ export async function initialize(dir: string) {
       salt: `0x${randomBytes(32).toString("hex")}` as Hex,
     },
     receiptSigner: privateKeyToAccount(key).address,
-    registry: getContractAddress({ from: admin, nonce: 1n }),
+    registry,
   };
   await writeFile(join(dir, "receipt.key"), key, { mode: 0o600, flag: "wx" });
   await writeFile(join(dir, "genesis.json"), JSON.stringify(genesis, null, 2), {
@@ -97,18 +120,27 @@ async function artifact(name: string) {
   );
   return { abi, bytecode: bytecode.object };
 }
-export async function deploy(dir: string, url: string) {
+export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
   const env = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
   const address = (name: string) => getAddress(env[`${name}_ADDRESS`] ?? "");
-  const admin = privateKeyToAccount(env.ADMIN_PRIVATE_KEY as Hex);
-  const { chainId, receiptSigner, registry, relay } = JSON.parse(
-    await readFile(join(dir, "genesis.json"), "utf8"),
+  const admin = privateKeyToAccount(
+    opAdminKey ?? (env.ADMIN_PRIVATE_KEY as Hex),
   );
+  const { chainId, receiptSigner, registry, relay, opGenesis, receiptLog } =
+    JSON.parse(await readFile(join(dir, "genesis.json"), "utf8"));
   const client = createPublicClient({
     transport: http(url, { retryCount: 0 }),
     cacheTime: 0,
   });
   assert.equal(await client.getChainId(), chainId);
+  assert.equal(Boolean(opGenesis), Boolean(opAdminKey));
+  if (opGenesis) {
+    assert.equal((await client.getBlock({ blockNumber: 0n })).hash, opGenesis);
+    assert(
+      await client.getCode({ address: opRegistry }),
+      "Missing OP registry proxy",
+    );
+  }
   const constructors = await Promise.all(
     [
       "KycRegistry",
@@ -149,7 +181,7 @@ export async function deploy(dir: string, url: string) {
   }
   function call(
     to: Address,
-    contract: typeof kyc,
+    contract: { abi: Abi },
     functionName: string,
     ...args: unknown[]
   ) {
@@ -159,15 +191,24 @@ export async function deploy(dir: string, url: string) {
       gas: 750000n,
     });
   }
-  const kycRegistry = create(
-    proxy,
-    create(kyc, relay.forwarder),
-    encodeFunctionData({
-      abi: kyc.abi,
-      functionName: "initialize",
-      args: [admin.address],
-    }),
-  );
+  const implementation = create(kyc, relay.forwarder);
+  const init = encodeFunctionData({
+    abi: kyc.abi,
+    functionName: "initialize",
+    args: [admin.address],
+  });
+  const kycRegistry = opGenesis
+    ? opRegistry
+    : create(proxy, implementation, init);
+  if (opGenesis)
+    call(
+      proxyAdmin,
+      opAdmin,
+      "upgradeAndCall",
+      opRegistry,
+      implementation,
+      init,
+    );
   assert.equal(kycRegistry, registry);
   const owners = [1, 2, 3].map((i) => address(`CONSORTIUM_${i}`));
   const consortiumSafe = create(
@@ -218,6 +259,12 @@ export async function deploy(dir: string, url: string) {
       mockUsdc: relay.mockUsdc,
     },
   );
+  if (opGenesis) {
+    assert.equal(
+      create(await artifact("ReceiptLog"), receiptSigner),
+      receiptLog,
+    );
+  }
   call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
   for (const target of [tJPY, tUSD]) {
     call(currencyRegistry, currency, "setCurrency", target, 1);
@@ -235,6 +282,8 @@ export async function deploy(dir: string, url: string) {
     "",
     0,
   );
+  if (opGenesis)
+    call(registry, kyc, "registerOperatorAccount", receiptSigner, 0, 4);
   for (const [i, name] of ["A", "B"].entries()) {
     call(
       registry,
@@ -251,6 +300,7 @@ export async function deploy(dir: string, url: string) {
   call(registry, kyc, "registerOperatorAccount", relay.gateway, 0, 3);
   for (const account of [address("ISSUER"), ...owners])
     call(registry, kyc, "registerOperatorAccount", account, 0, 4);
+  if (opGenesis) call(proxyAdmin, opAdmin, "transferOwnership", consortiumSafe);
   call(registry, kyc, "enableEnforcement");
   call(registry, kyc, "transferConsortium", consortiumSafe);
   const pending = await client.getTransactionCount({
@@ -258,23 +308,32 @@ export async function deploy(dir: string, url: string) {
     blockTag: "pending",
   });
   const hashes: Hex[] = [];
+  if (opGenesis && !pending)
+    assert.equal(
+      await client.readContract({
+        address: proxyAdmin,
+        abi: opAdmin.abi,
+        functionName: "owner",
+      }),
+      admin.address,
+    );
   for (const [nonce, request] of plan.entries()) {
     const raw = await admin.signTransaction({
       ...request,
       nonce,
       chainId,
       type: "eip1559",
-      maxFeePerGas: 1n,
+      maxFeePerGas: opGenesis ? 5_000_000_000n : 1n,
       maxPriorityFeePerGas: 1n,
     });
     const hash = keccak256(raw);
     hashes.push(hash);
-    if (nonce >= pending)
+    if (nonce >= pending) {
       assert.equal(
         await client.sendRawTransaction({ serializedTransaction: raw }),
         hash,
       );
-    else
+    } else
       assert.equal(
         (await client.getTransaction({ hash })).hash,
         hash,
@@ -286,7 +345,7 @@ export async function deploy(dir: string, url: string) {
       client.waitForTransactionReceipt({
         hash,
         pollingInterval: 250,
-        timeout: 30000,
+        timeout: opGenesis ? 120000 : 30000,
       }),
     ),
   );
@@ -301,12 +360,13 @@ export async function deploy(dir: string, url: string) {
     consortiumSafe,
   );
   const deployment = deploymentSchema.parse({
-    environment: "raft",
+    environment: opGenesis ? "op" : "raft",
+    receiptLog,
     relay,
     chainId,
     receiptSigner,
     enforcementBlock: Number(receipts.at(-2)?.blockNumber),
-    auditStartBlock: 1,
+    auditStartBlock: opGenesis ? Number(receipts.at(-1)?.blockNumber) + 1 : 1,
     contracts: {
       kycRegistry,
       ledgerForwarder,

@@ -7,6 +7,7 @@ import {
   getAddress,
   type Hex,
   http,
+  parseAbiItem,
 } from "viem";
 import { z } from "zod";
 import type { AuditBlock } from "./checks.ts";
@@ -98,7 +99,10 @@ export function auditSource(deployment: Deployment, url: string) {
   const contracts = deployment.contracts;
   return {
     chainId: () => client.getChainId(),
-    tip: () => client.getBlockNumber(),
+    tip: async () =>
+      deployment.environment === "op"
+        ? (await client.getBlock({ blockTag: "finalized" })).number
+        : client.getBlockNumber(),
     async blockHash(number: bigint) {
       return (await client.getBlock({ blockNumber: number })).hash;
     },
@@ -154,11 +158,34 @@ export function auditSource(deployment: Deployment, url: string) {
               timestampMs: block.timestamp * 1000n,
               transactions: block.transactions.map((transaction) => ({
                 hash: transaction.hash,
+                ...(deployment.environment === "op" &&
+                  transaction.typeHex === "0x7e" && { protocol: true }),
               })),
-              commitments: headerCommitment(block),
+              commitments:
+                deployment.environment === "op" ? [] : headerCommitment(block),
             }),
           ),
         );
+      }
+      if (deployment.receiptLog) {
+        const byHash = new Map(blocks.map((block) => [block.hash, block]));
+        const logs = await client.getLogs({
+          address: deployment.receiptLog,
+          event: parseAbiItem(
+            "event Committed(uint64 fromSeq,uint64 toSeq,bytes32 headHash)",
+          ),
+          fromBlock: from,
+          toBlock: to,
+          strict: true,
+        });
+        for (const log of logs) {
+          const block = byHash.get(log.blockHash);
+          const tx = block?.transactions[log.transactionIndex];
+          if (!block || tx?.hash !== log.transactionHash)
+            throw new Error("L2 changed during receipt audit");
+          tx.protocol = true;
+          block.commitments.push(log.args);
+        }
       }
       return blocks;
     },

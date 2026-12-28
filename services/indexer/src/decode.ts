@@ -113,6 +113,7 @@ function kind(
   call: Call | undefined,
   events: Event[],
 ) {
+  if (transaction.type === 126) return "DEPOSIT";
   if (transaction.to === null) return "CONTRACT_DEPLOY";
   if (call?.contract === "consortiumSafe") {
     if (call.function === "approveHash") return "SAFE_APPROVE";

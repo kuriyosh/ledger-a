@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { parseEnv } from "node:util";
+import {
+  createPublicClient,
+  createWalletClient,
+  getAddress,
+  type Hex,
+  http,
+  parseEther,
+} from "viem";
+import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
+import { deploy, initialize } from "./raft-bootstrap.ts";
+
+const dir = "chain/runtime/op";
+const url = process.env.OP_RPC_URL;
+assert(url);
+const client = createPublicClient({ transport: http(url), cacheTime: 0 });
+const chainId = await client.getChainId();
+assert.equal(chainId, Number(process.env.L2_CHAIN_ID));
+const genesisHash = (await client.getBlock({ blockNumber: 0n })).hash;
+const rollup = JSON.parse(await readFile("chain/runtime/rollup.json", "utf8"));
+assert.equal(rollup.l2_chain_id, chainId);
+assert.equal(rollup.genesis.l2.hash, genesisHash);
+const adminKey = parseEnv(await readFile(".env.generated", "utf8"))
+  .ADMIN_PRIVATE_KEY as Hex;
+const admin = privateKeyToAccount(adminKey);
+if (!existsSync(dir)) {
+  assert.equal(
+    await client.getTransactionCount({
+      address: admin.address,
+      blockTag: "pending",
+    }),
+    0,
+    "Use a fresh OP deployment",
+  );
+  await initialize(dir, { chainId, genesisHash, adminKey });
+}
+const config = JSON.parse(await readFile(`${dir}/genesis.json`, "utf8"));
+assert.equal(config.opGenesis, genesisHash);
+assert.equal(config.relayers[0], admin.address);
+assert(!existsSync(`${dir}/deployments.json`), "Already deployed");
+if (
+  !(await client.getTransactionCount({
+    address: admin.address,
+    blockTag: "pending",
+  }))
+) {
+  // OP dev accounts are public and only fund ephemeral L2 test roles.
+  const faucet = createWalletClient({
+    transport: http(url),
+    account: mnemonicToAccount(
+      "test test test test test test test test test test test junk",
+    ),
+  });
+  for (const address of [...config.relayers, config.receiptSigner]) {
+    const to = getAddress(address);
+    const value = parseEther("1") - (await client.getBalance({ address: to }));
+    if (value <= 0n) continue;
+    const hash = await faucet.sendTransaction({ chain: null, to, value });
+    assert.equal(
+      (await client.waitForTransactionReceipt({ hash })).status,
+      "success",
+    );
+  }
+}
+await deploy(dir, url, adminKey);

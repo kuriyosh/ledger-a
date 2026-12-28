@@ -21,6 +21,8 @@ import {
 
 type ChainStatus = {
   indexedBlock: string;
+  unsafeBlock: string | null;
+  safeBlock: string | null;
   finalizedBlock: string | null;
   enforcementEnabled: boolean;
   registryVersion: string;
@@ -271,6 +273,14 @@ function Network({ status }: { status?: ChainStatus }) {
           <dd className="metric">{show(status?.indexedBlock)}</dd>
         </div>
         <div>
+          <dt>Unsafe</dt>
+          <dd>{show(status?.unsafeBlock)}</dd>
+        </div>
+        <div>
+          <dt>Safe</dt>
+          <dd>{show(status?.safeBlock)}</dd>
+        </div>
+        <div>
           <dt>Finalized</dt>
           <dd>{show(status?.finalizedBlock)}</dd>
         </div>
@@ -289,7 +299,7 @@ function Network({ status }: { status?: ChainStatus }) {
           <dd>{show(sequencer.data?.lastSeq)}</dd>
         </div>
         <div>
-          <dt>受付ログを記録済みの通番</dt>
+          <dt>処理済みの受付通番</dt>
           <dd>{show(sequencer.data?.lastCommittedSeq)}</dd>
         </div>
         <div>

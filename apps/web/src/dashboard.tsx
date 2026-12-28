@@ -10,7 +10,9 @@ import { visibleRoles } from "./roles";
 export function Dashboard({
   children,
   demo,
+  network,
 }: {
+  network: "OP Stack" | "Raft";
   children: ReactNode;
   demo: boolean;
 }) {
@@ -60,7 +62,7 @@ export function Dashboard({
         >
           <div className="demo-panel-heading">
             <h2>デモ・検証用</h2>
-            <span className="environment">Raft</span>
+            <span className="environment">{network}</span>
           </div>
           <p className="demo-caption">利用者には表示しない操作とチェーン情報</p>
           <nav className="role-nav" aria-label="表示する画面">

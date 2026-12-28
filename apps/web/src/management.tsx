@@ -97,6 +97,8 @@ type Disclosure = {
 type RegistryStatus = {
   indexedBlock: string;
   finalizedBlock: string | null;
+  safeBlock?: string | null;
+  unsafeBlock?: string | null;
   registryVersion: string;
   enforcementEnabled: boolean;
 };
@@ -137,6 +139,10 @@ function useAction(service: string) {
 export function safetyAt(block: string, chain?: RegistryStatus) {
   if (chain?.finalizedBlock && BigInt(block) <= BigInt(chain.finalizedBlock))
     return "finalized";
+  if (chain?.safeBlock && BigInt(block) <= BigInt(chain.safeBlock))
+    return "safe";
+  if (chain?.unsafeBlock && BigInt(block) <= BigInt(chain.unsafeBlock))
+    return "unsafe";
   return "pending";
 }
 

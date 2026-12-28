@@ -39,6 +39,18 @@ export function chainState(
       });
       if (code === undefined || code === "0x")
         return { enforcementEnabled: false, registryVersion: 0n };
+      // The OP predeploy has proxy bytecode before its registry implementation is installed.
+      if (
+        options.address.toLowerCase() ===
+        "0x4200000000000000000000000000000000000700"
+      ) {
+        const implementation = await client.getStorageAt({
+          ...options,
+          slot: "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc",
+        });
+        if (implementation && BigInt(implementation) === 0n)
+          return { enforcementEnabled: false, registryVersion: 0n };
+      }
       const [enforcementEnabled, registryVersion] = await Promise.all([
         client.readContract({
           ...options,

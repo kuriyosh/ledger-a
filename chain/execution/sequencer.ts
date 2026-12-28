@@ -40,6 +40,7 @@ import {
   receiptGenesisHash,
   signReceipt,
 } from "../../packages/shared/src/receipt.ts";
+import { type OpConfig, openOp } from "./op.ts";
 import { Journal } from "./raft.ts";
 
 export type Submission = { raw: Hex; receivedAtMs: number };
@@ -85,6 +86,7 @@ export type RecordEntry =
   | { admissions: Admission[]; audit?: AuditEntry }
   | Decision;
 export type Options = {
+  op?: OpConfig;
   chainId?: number;
   gasLimit?: number;
   dataDir?: string;
@@ -147,7 +149,12 @@ export async function openSequencer(
     assert(journal, "Read-only reconstruction");
     return journal;
   }
-  const engine = await execution(relayers, options);
+  async function connectOp(config: OpConfig) {
+    assert(options.chainId && options.registry && typeof signer !== "string");
+    return openOp(config, options.chainId, options.registry, signer);
+  }
+  const op = options.op ? await connectOp(options.op) : undefined;
+  const engine = op ? undefined : await execution(relayers, options);
   const chainId = options.chainId ?? 31337;
   const gasLimit = options.gasLimit ?? 60_000_000;
   const domain = {
@@ -177,6 +184,7 @@ export async function openSequencer(
   const finalized = () => blocks.at(-1);
   const pending = () => entries.length - through;
   const read = async <T>(query: object): Promise<T> => {
+    assert(engine);
     const result = await engine.request<T & { error?: string }>({
       method: "read",
       ...query,
@@ -185,13 +193,15 @@ export async function openSequencer(
     return result;
   };
   const account = (address: Address, number?: number, raw?: Hex) =>
-    read<Account>({
-      kind: "account",
-      raw,
-      address,
-      number,
-      registry: options.registry,
-    });
+    op
+      ? op.account(address)
+      : read<Account>({
+          kind: "account",
+          raw,
+          address,
+          number,
+          registry: options.registry,
+        });
 
   function batchAt(start: number) {
     const batch: Admission[] = [];
@@ -216,6 +226,17 @@ export async function openSequencer(
   }
 
   function pendingRead<T>(query: object) {
+    if (op) {
+      const { kind, to, data } = query as {
+        kind: string;
+        to: Address;
+        data: Hex;
+      };
+      assert.equal(kind, "call");
+      return op
+        .call(to, data, "latest")
+        .then((data) => ({ success: true, data }) as T);
+    }
     let timestamp = Math.max(
       Number(blocks[blocks.length - 1].header.timestamp) + 1,
       Math.floor(Date.now() / 1000),
@@ -303,6 +324,15 @@ export async function openSequencer(
         throw error;
       });
       if (!state.eligible) throw new InvalidRequest("SENDER_NOT_ALLOWED");
+      if (op) {
+        if (state.nonce !== tx.nonce)
+          throw new InvalidRequest("OP_NONCE_CONFLICT");
+        const head = await op.block("latest");
+        if (tx.gas > BigInt(head.gasLimit))
+          throw new InvalidRequest("GAS_LIMIT_TOO_HIGH");
+        if ((tx.maxFeePerGas ?? 0n) < BigInt(head.baseFeePerGas))
+          throw new InvalidRequest("MAX_FEE_TOO_LOW");
+      }
       if (BigInt(state.balance) < total)
         throw new InvalidRequest("INSUFFICIENT_FUNDS");
     }
@@ -320,6 +350,8 @@ export async function openSequencer(
     replay?: Admission[],
     audit?: AuditEntry,
   ) {
+    if (op && !replay && pending())
+      throw new InvalidRequest("OP_INCLUSION_PENDING");
     const admissions: Admission[] = [];
     const outcomes: Outcome[] = [];
     const next = new Map(nonces);
@@ -416,7 +448,31 @@ export async function openSequencer(
     await writer().append({ admissions: [], audit });
     book.apply(audit);
   }
-  function evidence(event: Event) {
+  async function evidence(event: Event) {
+    if (op) {
+      if (event.kind !== "rejected" && event.kind !== "expired") return;
+      const anchor = await op.request<{ number: Hex; timestamp: Hex }>(
+        "eth_getBlockByHash",
+        event.proof.blockHash,
+        false,
+      );
+      assert(
+        anchor &&
+          (await op.block(anchor.number)).hash === event.proof.blockHash,
+      );
+      assert(
+        Number(anchor.number) <= Number((await op.block("finalized")).number),
+      );
+      if (event.kind === "expired") {
+        const state = book?.states.get(event.proof.intentHash);
+        assert(
+          state &&
+            event.proof.height === Number(anchor.number) &&
+            Number(anchor.timestamp) > state.ack.intent.deadline,
+        );
+      }
+      return;
+    }
     if (event.kind === "rejected") assert(byHash.has(event.proof.blockHash));
     if (event.kind === "expired") {
       const block = blocks[event.proof.height];
@@ -443,16 +499,17 @@ export async function openSequencer(
         event = { kind: "ack", proof };
       } else if (method === "ledgera_rejectIntent")
         event = { kind: "rejected", proof: rejection.parse(input) };
-      else if (method === "ledgera_expireIntent")
+      else if (method === "ledgera_expireIntent") {
+        const anchor = op ? await op.block("finalized") : null;
         event = {
           kind: "expired",
           proof: {
             intentHash: (input as { intentHash: Hex }).intentHash,
-            height: blocks.length - 1,
-            blockHash: blocks[blocks.length - 1].hash,
+            height: anchor ? Number(anchor.number) : blocks.length - 1,
+            blockHash: anchor?.hash ?? blocks[blocks.length - 1].hash,
           },
         };
-      else {
+      } else {
         const { rawTx, ...fields } = submission.parse(input);
         raw = rawTx;
         const proof = { ...fields, txHash: keccak256(raw) };
@@ -474,7 +531,7 @@ export async function openSequencer(
         return previous;
       }
       if (event.kind !== "accepted") {
-        evidence(event);
+        await evidence(event);
         await book.check(event);
       }
     } catch {
@@ -493,7 +550,15 @@ export async function openSequencer(
         });
         throw new InvalidRequest(errorCode);
       }
-      if (intent.deadline < Number(finalized()?.header.timestamp))
+      if (op && pending()) throw new InvalidRequest("OP_INCLUSION_PENDING");
+      if (
+        intent.deadline <
+        Number(
+          op
+            ? (await op.block("latest")).timestamp
+            : finalized()?.header.timestamp,
+        )
+      )
         return deny("EXPIRED");
       const policy = await book.check(event, raw).catch(() => undefined);
       if (!policy) return deny("PAYLOAD_MISMATCH");
@@ -554,6 +619,7 @@ export async function openSequencer(
     return book.states.get(event.proof.intentHash);
   }
   async function seal(timestamp: number, replay?: Decision) {
+    assert(engine, "OP blocks are produced by op-node");
     const batch = batchAt(through);
     const end = through + batch.length;
     const candidate = plan(batch, timestamp);
@@ -654,7 +720,7 @@ export async function openSequencer(
         if (record.audit) {
           assert(book);
           const event = record.audit.event;
-          evidence(event);
+          await evidence(event);
           assert.equal(
             record.admissions.length,
             event.kind === "accepted" ? 1 : 0,
@@ -670,38 +736,54 @@ export async function openSequencer(
         await admit(record.admissions, record.admissions, record.audit);
       } else await seal(record.timestamp, record);
     }
+    if (op) return;
     assert(blocks.length > restored, "Raft log behind local checkpoint");
   }
-  try {
-    const info = await engine.request<{
-      genesis: Block;
-      height: number;
-      hash: Hex;
-    }>({ method: "info" });
-    restored = info.height;
-    checkpoint = info.hash;
-    const genesis = {
-      ...info.genesis,
-      transactions: [],
-      success: [],
-      excluded: [],
-      results: [],
-    };
-    blocks.push(genesis);
-    byHash.set(genesis.hash, genesis);
-    await journal?.bind(
+  if (op && options.op) {
+    await writer().bind(
       JSON.stringify([
-        genesis.hash,
+        "op-v1",
+        chainId,
+        options.op.genesis,
         genesisHash,
-        options.registry ?? null,
-        options.relay ?? null,
-        "v3",
+        options.relay,
+        options.op.receiptLog,
       ]),
     );
     await sync();
-  } catch (error) {
-    engine.close();
-    throw error;
+  } else {
+    assert(engine);
+    try {
+      const info = await engine.request<{
+        genesis: Block;
+        height: number;
+        hash: Hex;
+      }>({ method: "info" });
+      restored = info.height;
+      checkpoint = info.hash;
+      const genesis = {
+        ...info.genesis,
+        transactions: [],
+        success: [],
+        excluded: [],
+        results: [],
+      };
+      blocks.push(genesis);
+      byHash.set(genesis.hash, genesis);
+      await journal?.bind(
+        JSON.stringify([
+          genesis.hash,
+          genesisHash,
+          options.registry ?? null,
+          options.relay ?? null,
+          "v3",
+        ]),
+      );
+      await sync();
+    } catch (error) {
+      engine.close();
+      throw error;
+    }
   }
 
   // After an uncertain commit only replay can distinguish a lost reply from a lost write.
@@ -709,7 +791,7 @@ export async function openSequencer(
   let stopped = false;
   const close = () => {
     stopped = true;
-    engine.close();
+    engine?.close();
   };
   function ordered<T>(operation: () => Promise<T>) {
     const result = tail.then(async () => {
@@ -728,6 +810,32 @@ export async function openSequencer(
     return result;
   }
   return {
+    op,
+    pump: () =>
+      ordered(async () => {
+        assert(op);
+        through = await op.pump(entries, positions);
+        reserved.clear();
+      }),
+    opCheckpoint: () =>
+      ordered(async () => {
+        assert(op && book && typeof signer !== "string");
+        const point = {
+          ...book.head(),
+          blockHash: (await op.block("finalized")).hash,
+        };
+        const signature = await sign(
+          signer,
+          digest(book.network, "OpIntentCheckpoint", {
+            ...point,
+            admitted: entries.length,
+          }),
+        );
+        return {
+          checkpoint: { ...point, signature },
+          admitted: entries.length,
+        };
+      }),
     chainId,
     gasLimit,
     entries,

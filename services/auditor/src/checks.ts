@@ -33,7 +33,7 @@ export type AuditBlock = {
   hash: Hex;
   parentHash: Hex;
   timestampMs: bigint;
-  transactions: Array<{ hash: Hex }>;
+  transactions: Array<{ hash: Hex; protocol?: boolean }>;
   commitments: Array<{ fromSeq: bigint; toSeq: bigint; headHash: Hex }>;
 };
 
@@ -337,6 +337,7 @@ export async function audit(
   for (const block of blocks) {
     if (block.number < auditStartBlock) continue;
     for (const [index, transaction] of block.transactions.entries()) {
+      if (transaction.protocol) continue;
       const position = {
         block: block.number,
         blockHash: block.hash,

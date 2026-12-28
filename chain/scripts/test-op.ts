@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  createPublicClient,
+  createTestClient,
+  type Hex,
+  http,
+  pad,
+  parseEther,
+  zeroHash,
+} from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { intentRpc } from "../../packages/shared/src/intent.ts";
+import {
+  auditSource,
+  sequencerSource,
+} from "../../services/auditor/src/sources.ts";
+import { indexerRpc } from "../../services/indexer/src/rpc.ts";
+import { startNode } from "../execution/node.ts";
+import { withCluster } from "../execution/raft.ts";
+import { checkRelay } from "./check-relay.ts";
+import { deploy, initialize } from "./raft-bootstrap.ts";
+
+await withCluster(async (cluster) => {
+  const base = await mkdtemp(join(tmpdir(), "ledgera-op-"));
+  const dir = join(base, "op");
+  const anvil = spawn(
+    "anvil",
+    ["--port", "0", "--host", "127.0.0.1", "--accounts", "0"],
+    { stdio: ["ignore", "pipe", "inherit"], timeout: 60000 },
+  );
+  try {
+    let upstream = "";
+    for await (const line of createInterface({ input: anvil.stdout })) {
+      const match = /^Listening on (127\.0\.0\.1:\d+)/.exec(line);
+      if (match) {
+        upstream = `http://${match[1]}`;
+        break;
+      }
+    }
+    assert(upstream);
+    anvil.stdout.resume();
+    const transport = http(upstream);
+    const test = createTestClient({ mode: "anvil", transport });
+    const l2 = createPublicClient({ transport, cacheTime: 0 });
+    const adminKey = generatePrivateKey();
+    const genesisHash = (await l2.getBlock({ blockNumber: 0n })).hash;
+    const genesis = await initialize(dir, {
+      chainId: 31337,
+      adminKey,
+      genesisHash,
+    });
+    const signer = privateKeyToAccount(
+      (await readFile(join(dir, "receipt.key"), "utf8")) as Hex,
+    );
+    for (const address of [...genesis.relayers, signer.address])
+      await test.setBalance({ address, value: parseEther("2") });
+    const admin = "0x4200000000000000000000000000000000000018";
+    for (const [address, name] of [
+      [genesis.registry, "RegistryPredeploy"],
+      [admin, "ProxyAdminFixture"],
+    ] as const) {
+      const code = JSON.parse(
+        await readFile(`contracts/out/OpBootstrap.sol/${name}.json`, "utf8"),
+      ).deployedBytecode.object;
+      await test.setCode({ address, bytecode: code });
+    }
+    await test.setStorageAt({
+      address: admin,
+      index: zeroHash,
+      value: pad(privateKeyToAccount(adminKey).address),
+    });
+    const deployment = await deploy(dir, upstream, adminKey);
+    assert(deployment.receiptLog);
+    await test.mine({ blocks: 128 });
+    const options = {
+      ...genesis,
+      port: 0,
+      dataDir: dir,
+      op: {
+        url: upstream,
+        genesis: genesisHash,
+        receiptLog: deployment.receiptLog,
+        start: deployment.auditStartBlock,
+      },
+    };
+    const instance = await startNode(
+      await cluster.leader(),
+      genesis.relayers,
+      signer,
+      options,
+    );
+    const url = `http://127.0.0.1:${instance.port}`;
+    try {
+      for (let i = 0; i < 50 && !instance.leader(); i++) await sleep(100);
+      assert(instance.leader());
+      const snapshot = await test.snapshot();
+      const hash = await checkRelay(dir, url, deployment, instance);
+      const call = intentRpc(url);
+      const rpc = indexerRpc(url);
+      const observed = await rpc.finality(await rpc.latest());
+      assert(observed.finalized && observed.finalized.number < observed.unsafe);
+      assert.equal(await call("ledgera_waitForFinality", hash, 0), null);
+      for (let i = 0; i < 50 && instance.node.pending(); i++) await sleep(100);
+      assert.equal(instance.node.pending(), 0);
+      await test.revert({ id: snapshot });
+      const receipt = await l2.waitForTransactionReceipt({
+        hash,
+        pollingInterval: 100,
+        timeout: 6000,
+      });
+      assert.equal(receipt.status, "success");
+      for (
+        let i = 0;
+        i < 140 && !(await rpc.headerCommitments(await rpc.latest(), 1)).length;
+        i++
+      )
+        await sleep(100);
+      await test.mine({ blocks: 128 });
+      const final = await call<{ blockHash: Hex }>(
+        "ledgera_waitForFinality",
+        hash,
+        1000,
+      );
+      assert.equal(final.blockHash, receipt.blockHash);
+      const audit = auditSource(deployment, url);
+      const rows = await sequencerSource(url).page(
+        1n,
+        AbortSignal.timeout(5000),
+      );
+      assert.equal(rows.length, 1);
+      const blocks = await audit.blocks(
+        BigInt(deployment.auditStartBlock),
+        await audit.tip(),
+      );
+      assert.equal(
+        blocks.flatMap((block) => block.commitments)[0]?.headHash,
+        rows[0].entryHash,
+      );
+      assert.equal(
+        (await rpc.block(receipt.blockNumber)).transactions[0].hash,
+        hash,
+      );
+      console.log(
+        "OP adapter: bootstrap, relay, reorg replay, finality and on-chain receipt commitment passed",
+      );
+    } finally {
+      instance.close();
+      await instance.done;
+    }
+  } finally {
+    anvil.kill();
+    await rm(base, { recursive: true, force: true });
+  }
+});

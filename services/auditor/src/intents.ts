@@ -20,7 +20,11 @@ import type { z } from "zod";
 import type { auditorEnv } from "./env.ts";
 import { sequencerSource } from "./sources.ts";
 
-type Page = { entries: AuditEntry[]; checkpoint: Checkpoint | null };
+type Page = {
+  admitted?: number;
+  entries: AuditEntry[];
+  checkpoint: Checkpoint | null;
+};
 export async function auditIntents(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
@@ -74,7 +78,12 @@ export async function auditIntents(
     assert(head);
     await verify(
       network.receiptSigner,
-      digest(network, "IntentCheckpoint", head),
+      network.environment === "op"
+        ? digest(network, "OpIntentCheckpoint", {
+            ...head,
+            admitted: page.admitted,
+          })
+        : digest(network, "IntentCheckpoint", head),
       head.signature,
     );
     await observe(0, head.position, head.recordHash, head);
@@ -83,17 +92,40 @@ export async function auditIntents(
       head.blockHash,
       false,
     );
-    const { decision } = await rpc<{
-      decision: { admitted: number; checkpoint: Checkpoint };
-    }>("ledgera_getBatch", block.number);
-    assert.deepEqual(decision.checkpoint, head);
+    let admitted: number;
+    if (network.environment === "op") {
+      assert(
+        page.admitted !== undefined && Number.isSafeInteger(page.admitted),
+      );
+      admitted = page.admitted;
+      const anchor = await rpc<{ hash: Hex }>(
+        "eth_getBlockByNumber",
+        block.number,
+        false,
+      );
+      const finalized = await rpc<{ number: Hex }>(
+        "eth_getBlockByNumber",
+        "finalized",
+        false,
+      );
+      assert(
+        anchor.hash === head.blockHash &&
+          Number(block.number) <= Number(finalized.number),
+      );
+    } else {
+      const { decision } = await rpc<{
+        decision: { admitted: number; checkpoint: Checkpoint };
+      }>("ledgera_getBatch", block.number);
+      assert.deepEqual(decision.checkpoint, head);
+      admitted = decision.admitted;
+    }
     const newReceipts = new Map<number, Hex>();
-    assert(through <= decision.admitted);
-    while (through < decision.admitted) {
+    assert(through <= admitted);
+    while (through < admitted) {
       const rows = await receipts.page(BigInt(through + 1), signal);
       assert(rows.length);
       for (const row of rows) {
-        if (row.seq > BigInt(decision.admitted)) break;
+        if (row.seq > BigInt(admitted)) break;
         assert.equal(row.seq, BigInt(++through));
         if (row.sender !== network.relay.gateway) continue;
         await verify(

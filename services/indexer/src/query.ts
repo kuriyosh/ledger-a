@@ -37,6 +37,9 @@ type Position = { blockNumber: bigint; logIndex: number; txHash: Buffer };
 function safety(block: bigint, status: ChainStatus) {
   if (status.finalizedBlock !== null && block <= status.finalizedBlock)
     return "finalized";
+  if (status.safeBlock !== null && block <= status.safeBlock) return "safe";
+  if (status.unsafeBlock !== null && block <= status.unsafeBlock)
+    return "unsafe";
   return "pending";
 }
 
@@ -110,6 +113,7 @@ function txView(
     2: "eip1559",
     3: "eip4844",
     4: "eip7702",
+    126: "deposit",
   };
   return {
     hash: bytesToHex(row.hash),
@@ -175,6 +179,8 @@ export function chainQuery(
         startBlock: state.startBlock.toString(),
         indexedBlock: state.indexedBlock.toString(),
         derivedBlock: state.derivedBlock?.toString() ?? null,
+        unsafeBlock: state.unsafeBlock?.toString() ?? null,
+        safeBlock: state.safeBlock?.toString() ?? null,
         finalizedBlock: state.finalizedBlock?.toString() ?? null,
         enforcementEnabled: state.enforcementEnabled,
         registryVersion: state.registryVersion.toString(),

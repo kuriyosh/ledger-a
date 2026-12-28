@@ -29,19 +29,22 @@ const headerSchema = z.object({
   timestamp: quantity.pipe(z.bigint().max(8_640_000_000_000n)),
 });
 
-const rpcTransaction = z.object({
-  hash,
-  blockNumber: bigintColumn,
-  blockHash: hash,
-  transactionIndex: integer,
-  type: transactionType,
-  from: address,
-  to: address.nullable(),
-  value: quantity,
-  nonce: bigintColumn,
-  gas: bigintColumn,
-  input: data,
-});
+const rpcTransaction = z
+  .object({
+    hash,
+    blockNumber: bigintColumn,
+    blockHash: hash,
+    transactionIndex: integer,
+    type: transactionType,
+    from: address,
+    to: address.nullable(),
+    value: quantity,
+    nonce: bigintColumn.optional(),
+    mint: quantity.nullish(),
+    gas: bigintColumn,
+    input: data,
+  })
+  .refine((tx) => tx.type === 126 || tx.nonce !== undefined);
 
 const rpcLog = z.object({
   blockNumber: bigintColumn,
@@ -72,6 +75,12 @@ const rpcReply = z.object({
   result: z.unknown(),
 });
 
+export type BlockRef = { number: bigint; hash: Hex };
+export type Finality = {
+  unsafe: bigint;
+  safe: BlockRef | null;
+  finalized: BlockRef | null;
+};
 export type Header = z.infer<typeof headerSchema>;
 export type ChainBlock = Header & {
   transactions: Array<
@@ -162,6 +171,16 @@ export function indexerRpc(url: string, requestHttp = fetch) {
         return { ...transaction, receipt };
       });
       return { ...block, transactions };
+    },
+    async finality(latest: bigint): Promise<Finality> {
+      const [safe, finalized] = await Promise.all(
+        ["safe", "finalized"].map((tag) =>
+          request("eth_getBlockByNumber", [tag, false], headerSchema),
+        ),
+      );
+      if (finalized.number > safe.number || safe.number > latest)
+        throw unavailable();
+      return { unsafe: latest, safe, finalized };
     },
     async headerCommitments(height: bigint, limit: number) {
       if (height < 1n) return [];

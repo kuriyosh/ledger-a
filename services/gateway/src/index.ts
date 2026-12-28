@@ -182,7 +182,7 @@ async function recover() {
   );
   if (rows[0]) await submit(rows[0].submission);
 }
-async function reserve(body: RelayBody, gas: number) {
+async function reserve(body: RelayBody, gas: bigint) {
   const { intentHash, intent } = body;
   const { vaspId, requestId } = intent;
   return db.transaction(async (tx) => {
@@ -222,6 +222,11 @@ async function processRelay(body: RelayBody) {
     }));
   if (state.result) return finish(state);
   const block = await client.getBlock({ blockTag: "finalized" });
+  if (
+    network.environment === "op" &&
+    block.number < BigInt(network.auditStartBlock - 1)
+  )
+    return { state };
   if (block.timestamp > BigInt(intent.deadline))
     return finish(
       await rpc<IntentState>("ledgera_expireIntent", { intentHash }),
@@ -235,7 +240,9 @@ async function processRelay(body: RelayBody) {
   });
   if (owner.vaspId !== intent.vaspId)
     throw new ServiceError("INVALID_SENDER", "Wrong VASP", 403);
-  if (!(await reserve(body, gas))) return { state };
+  const maxFeePerGas =
+    network.environment === "op" ? 2n * (await client.getGasPrice()) + 1n : 1n;
+  if (!(await reserve(body, BigInt(gas) * maxFeePerGas))) return { state };
   const to = network.relay.forwarder;
   let response: Awaited<ReturnType<typeof finish>> = { state };
   await withPayer(async () => {
@@ -253,6 +260,7 @@ async function processRelay(body: RelayBody) {
         "pending",
       );
     } catch (error) {
+      if (error instanceof RpcFailure && error.code === -32002) return;
       if (!(error instanceof RpcFailure && error.code === 3)) throw error;
       if (
         (await client.getBlock({ blockTag: "finalized" })).hash !== anchor.hash
@@ -286,7 +294,7 @@ async function processRelay(body: RelayBody) {
       gas: BigInt(gas),
       data: input,
       nonce,
-      maxFeePerGas: 1n,
+      maxFeePerGas,
       maxPriorityFeePerGas: 1n,
     });
     const signed = {
@@ -352,11 +360,13 @@ async function reconcile() {
           excluded?: string;
           gasUsed: Hex;
           effectiveGasPrice: Hex;
+          l1Fee?: Hex;
         } | null>("ledgera_waitForFinality", receipt.txHash, 0);
         if (!result) continue;
         const cost = result.excluded
           ? 0n
-          : BigInt(result.gasUsed) * BigInt(result.effectiveGasPrice);
+          : BigInt(result.gasUsed) * BigInt(result.effectiveGasPrice) +
+            BigInt(result.l1Fee ?? 0);
         await db.execute(
           sql`update relays set cost=${String(cost)},result=${JSON.stringify(result)} where hash=${hash} and cost is null`,
         );
