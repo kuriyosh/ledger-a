@@ -156,6 +156,7 @@ export function vaspApp(
       );
     return context.json(await chain.balances(customer.address));
   });
+  /** 送金指示のエントリポイント */
   app.post("/v1/me/transfers", async (context) => {
     const customer = await session(context.req.header("Authorization"));
     const transfer = parse(

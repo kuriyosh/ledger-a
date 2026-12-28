@@ -236,6 +236,7 @@ export function intentStore(
     active.set(hash, job);
     return job;
   }
+  //
   async function forward(
     payload: ForwardPayload | ForwardPayload[],
     resource: string,

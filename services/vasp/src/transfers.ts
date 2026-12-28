@@ -108,6 +108,7 @@ export function transferService(
       return true;
     }
 
+    // 最新状態を取得
     const receipt = row.txHash
       ? await evidence(bytesToHex(row.txHash))
       : undefined;
@@ -173,7 +174,9 @@ export function transferService(
     return false;
   }
 
+  /** 送金レコードのステータスに応じて送金処理を次の段階に進める関数 */
   async function route(row: Transfer) {
+    // 送信済み (submitted) の場合、オンチェーンで実行結果を確認
     if (row.status === "submitted") {
       if (
         row.txHash &&
@@ -182,23 +185,31 @@ export function transferService(
         await store.update(row, { status: "failed", errorCode: "EXCLUDED" });
         return;
       }
+      // ブロックチェーンに最新状態を確認し DB に反映
       await resolveInclusion(row);
       return;
     }
+    // トラベルルール承認待ちの場合、最新状態を取得し承認済みなら次のステップへ
     if (row.status === "tr_pending") {
       await travelRule.advance(row);
       const current = await store.get(row.customerId, row.id);
       if (current.status === "tr_approved") await route(current);
       return;
     }
+    // ここ以下は row.status は以下のいずれか
+    // - created: 送金依頼を受け付けた状態
+    // - tr_approved: トラベルルールへの承認が完了した状態
     let requested = row.forwardRequest;
     let initial = row.firstReceiptSeq;
     let fresh = false;
+    // 既存の署名がなかったら署名を作成
+    // (復帰処理のため署名済みのリクエストもハンドリングできるようにしてある)
     if (!requested || initial === null) {
       const signer = await store.signer(row.customerId);
       const counterparty = getAddress(bytesToHex(row.counterpartyAddress));
       let vaspId = row.counterpartyVaspId;
       if (row.status === "created") {
+        // KYC レジストリを確認して問題ないかを確認
         const { payerEligible, recipient, needsTravelRule } =
           await chain.parties(signer.address, counterparty);
         if (!payerEligible || !recipient.eligible) {
@@ -212,6 +223,7 @@ export function transferService(
         }
         vaspId = recipient.vaspId;
         if (needsTravelRule) {
+          // トラベルルール依頼
           if (row.beneficiaryName) await travelRule.begin(row, vaspId);
           else
             await store.update(row, {
@@ -229,6 +241,7 @@ export function transferService(
           : undefined;
       if (row.status === "tr_approved" && !approvalExpiry) return;
       initial = (await sequencer.head()) + 1n;
+      // 送金処理の準備
       const retained = await store.prepare(
         row,
         chain,
@@ -246,6 +259,7 @@ export function transferService(
       ? await sequencer.find(requested, initial)
       : undefined;
     if (!result && !fresh && (await resolveInclusion(row))) return;
+    // gateway に送信 (services/gateway/src/index.ts の /v1/relayes)
     result ??= await sequencer.forward(requested, row.id);
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
@@ -410,6 +424,7 @@ export function transferService(
         beneficiaryName?: Transfer["beneficiaryName"];
       },
     ) {
+      // 実行
       const row = await store.create(id, {
         ...command,
         token: chain.tokens[command.symbol],
