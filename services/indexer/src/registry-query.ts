@@ -1,10 +1,11 @@
-import { kycRegistryAbi } from "@ledgera/abis";
+import { blocklistAbi, kycRegistryAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import { ServiceError } from "@ledgera/shared/errors";
 import { and, asc, desc, eq, lte, sql } from "drizzle-orm";
 import { type Address, bytesToHex, createPublicClient, http } from "viem";
 import {
   balancesHistory,
+  blocklistEvents,
   blocks,
   registryAccountEvents,
   registryVaspEvents,
@@ -51,7 +52,7 @@ function accountView(row: Account) {
 
 export function registryQuery(
   db: IndexerDatabase,
-  deployment: Deployment,
+  deployment: Pick<Deployment, "contracts" | "vasps">,
   rpc: string,
   state: ReturnType<typeof chainState>,
 ) {
@@ -114,6 +115,32 @@ export function registryQuery(
       : undefined;
   }
 
+  function blocklistReader(block: Awaited<ReturnType<typeof anchor>>) {
+    const options = {
+      address: contracts.blocklist,
+      blockHash: block.hash,
+      requireCanonical: true,
+    } as const;
+    let deployed: Promise<boolean> | undefined;
+    return async (address: Address, known?: boolean | null) => {
+      if (known != null) return known;
+      if (!block.partial) return false;
+      deployed ??= historical(async () => {
+        const code = await client.getCode(options);
+        return !!code && code !== "0x";
+      });
+      if (!(await deployed)) return false;
+      return historical(() =>
+        client.readContract({
+          ...options,
+          abi: blocklistAbi,
+          functionName: "isBlocked",
+          args: [address],
+        }),
+      );
+    };
+  }
+
   async function accountAt(
     address: Address,
     block: Awaited<ReturnType<typeof anchor>>,
@@ -142,12 +169,12 @@ export function registryQuery(
   }
 
   return {
-    accounts(filters: Filters) {
-      return snapshot(async (tx) => {
+    async accounts(filters: Filters) {
+      const { block, rows } = await snapshot(async (tx) => {
         const block = await anchor(tx);
         const range = filters.registeredFromBlock;
         const { rows } = await tx.execute<
-          Account & { registeredBlock: string | null }
+          Account & { registeredBlock: string | null; blocked: boolean | null }
         >(sql`
           with history as (
             select e.*, t.decoded_call, lag(e.status) over (
@@ -174,9 +201,14 @@ export function registryQuery(
           select entry.account, entry.vasp_id as "vaspId", entry.kind, entry.status,
             entry.valid_until as "validUntil", entry.version, entry.actor, entry.reason,
             entry.block_number as "blockNumber", entry.log_index as "logIndex", entry.tx_hash as "txHash",
-            registrations.registered_block as "registeredBlock"
+            registrations.registered_block as "registeredBlock", restriction.blocked
           from latest as entry
           left join registrations using (account)
+          left join lateral (
+            select blocked from indexer.blocklist_events
+            where account = entry.account and block_number <= ${block.at.toString()}
+            order by block_number desc, log_index desc limit 1
+          ) restriction on true
           where true
             ${filters.vaspId === undefined ? sql`` : sql`and entry.vasp_id = ${filters.vaspId}`}
             ${filters.status === undefined ? sql`` : sql`and entry.status = ${filters.status}`}
@@ -185,21 +217,27 @@ export function registryQuery(
           order by entry.account
           limit ${filters.limit + 1}
         `);
-        const visible = rows.slice(0, filters.limit);
-        const last = visible.at(-1);
-        return {
-          accounts: visible.map((row) => ({
-            ...accountView(row),
-            registeredFromBlock: row.registeredBlock,
-          })),
-          blockNumber: block.at.toString(),
-          partial: block.partial,
-          nextAfter:
-            rows.length > filters.limit && last
-              ? bytesToHex(last.account)
-              : null,
-        };
+        return { block, rows };
       });
+      const visible = rows.slice(0, filters.limit);
+      const last = visible.at(-1);
+      const blocked = blocklistReader(block);
+      return {
+        accounts: await Promise.all(
+          visible.map(async (row) => {
+            const entry = accountView(row);
+            return {
+              ...entry,
+              blocked: await blocked(entry.address, row.blocked),
+              registeredFromBlock: row.registeredBlock,
+            };
+          }),
+        ),
+        blockNumber: block.at.toString(),
+        partial: block.partial,
+        nextAfter:
+          rows.length > filters.limit && last ? bytesToHex(last.account) : null,
+      };
     },
     async account(
       address: Address,
@@ -239,15 +277,33 @@ export function registryQuery(
               .orderBy(...ordering)
               .limit(history.limit + 1)
           : [];
-        return { block, known, rows };
+        const [restriction] = await tx
+          .select({ blocked: blocklistEvents.blocked })
+          .from(blocklistEvents)
+          .where(
+            and(
+              eq(blocklistEvents.account, bytes(address)),
+              lte(blocklistEvents.blockNumber, block.at),
+            ),
+          )
+          .orderBy(
+            desc(blocklistEvents.blockNumber),
+            desc(blocklistEvents.logIndex),
+          )
+          .limit(1);
+        return { block, known, rows, restriction };
       });
-      const current = await accountAt(address, data.block, data.known);
+      const blockedAt = blocklistReader(data.block);
+      const [current, blocked] = await Promise.all([
+        accountAt(address, data.block, data.known),
+        blockedAt(address, data.restriction?.blocked),
+      ]);
       const visible = history ? data.rows.slice(0, history.limit) : [];
       const last = visible.at(-1);
       return {
         address,
         blockNumber: data.block.at.toString(),
-        account: current,
+        account: { ...current, blocked },
         ...(history && {
           history: visible.map(accountView),
           nextBefore:

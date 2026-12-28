@@ -22,6 +22,7 @@ const deployment = {
   auditStartBlock: 1,
   contracts: {
     kycRegistry: address,
+    blocklist: address,
     ledgerForwarder: address,
     tJPY: address,
     tUSD: address,

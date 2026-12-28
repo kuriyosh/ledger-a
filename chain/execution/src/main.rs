@@ -129,16 +129,48 @@ fn eligible(db: &InMemoryDB, registry: Option<Address>, sender: Address, timesta
     if !storage(db, registry, slot + U256::from(2)).bit(0) {
         return true;
     }
-    let account = storage(
-        db,
-        registry,
-        mapping(U256::from_be_slice(sender.as_slice()), slot),
-    );
+    let key = U256::from_be_slice(sender.as_slice());
+    let blocklist = storage(db, registry, slot + U256::from(9));
+    let blocklist = Address::from_word(B256::from(blocklist));
+    if blocklist.is_zero() || storage(db, blocklist, mapping(key, U256::ZERO)).bit(0) {
+        return false;
+    }
+    let account = storage(db, registry, mapping(key, slot));
     let vasp = (account >> 16usize) & U256::from(u32::MAX);
     let expiry = (account >> 48usize).wrapping_to::<u64>();
     account.wrapping_to::<u8>() == 1
         && (expiry == 0 || timestamp <= expiry)
         && storage(db, registry, mapping(vasp, slot + U256::ONE)).wrapping_to::<u8>() == 1
+}
+
+#[test]
+fn blocklist_overrides_active_registration() {
+    let mut db = InMemoryDB::default();
+    let registry = Address::repeat_byte(0x22);
+    let blocklist = Address::repeat_byte(0x33);
+    let sender = Address::repeat_byte(0x11);
+    let base: U256 =
+        b256!("8fe41602647df745ca7420aedc6edbf55eb356a7ee29e0fe07118b9b158f2e00").into();
+    let key = U256::from_be_slice(sender.as_slice());
+    for (slot, value) in [
+        (base + U256::from(2), U256::ONE),
+        (
+            base + U256::from(9),
+            U256::from_be_slice(blocklist.as_slice()),
+        ),
+        (mapping(key, base), U256::from(0x301)),
+        (mapping(U256::ZERO, base + U256::ONE), U256::ONE),
+    ] {
+        db.insert_account_storage(registry, slot, value).unwrap();
+    }
+    assert!(eligible(&db, Some(registry), sender, 1000));
+    let entry = mapping(key, U256::ZERO);
+    db.insert_account_storage(blocklist, entry, U256::ONE)
+        .unwrap();
+    assert!(!eligible(&db, Some(registry), sender, 1000));
+    db.insert_account_storage(blocklist, entry, U256::ZERO)
+        .unwrap();
+    assert!(eligible(&db, Some(registry), sender, 1000));
 }
 
 impl State {

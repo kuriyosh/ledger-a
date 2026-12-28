@@ -98,6 +98,16 @@ export function shortAddress(value: string) {
   return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 }
 
+export function formatRegistryStatus(account?: {
+  status: number;
+  blocked?: boolean;
+}) {
+  if (!account) return "—";
+  const status =
+    ["未登録", "有効", "停止", undefined, "失効"][account.status] ?? "不明";
+  return account.blocked ? `${status}（遮断中）` : status;
+}
+
 export function formatRegistryExpiry(account?: {
   status: number;
   validUntil: string;

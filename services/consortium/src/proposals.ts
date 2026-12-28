@@ -1,4 +1,4 @@
-import { kycRegistryAbi } from "@ledgera/abis";
+import { blocklistAbi, kycRegistryAbi } from "@ledgera/abis";
 import {
   type Address,
   encodeFunctionData,
@@ -90,25 +90,31 @@ export const proposalInput = z.discriminatedUnion("type", [
 ]);
 export type ProposalInput = z.infer<typeof proposalInput>;
 
-export function proposalCall(registry: Address, input: ProposalInput) {
+export type ProposalTargets = { kycRegistry: Address; blocklist: Address };
+
+export function proposalCall(targets: ProposalTargets, input: ProposalInput) {
   const abi = kycRegistryAbi;
   if (input.type === "RAW") return input.params;
   let data: Hex;
   switch (input.type) {
     case "BLOCK_ACCOUNT":
-      data = encodeFunctionData({
-        abi,
-        functionName: "blockAccount",
-        args: [input.params.account, input.params.reasonId],
-      });
-      break;
+      return {
+        to: targets.blocklist,
+        data: encodeFunctionData({
+          abi: blocklistAbi,
+          functionName: "blockAccount",
+          args: [input.params.account, input.params.reasonId],
+        }),
+      };
     case "UNBLOCK_ACCOUNT":
-      data = encodeFunctionData({
-        abi,
-        functionName: "unblockAccount",
-        args: [input.params.account],
-      });
-      break;
+      return {
+        to: targets.blocklist,
+        data: encodeFunctionData({
+          abi: blocklistAbi,
+          functionName: "unblockAccount",
+          args: [input.params.account],
+        }),
+      };
     case "REGISTER_VASP": {
       const { vaspId, admin, travelRuleSigner, name, endpoint } = input.params;
       data = encodeFunctionData({
@@ -147,5 +153,5 @@ export function proposalCall(registry: Address, input: ProposalInput) {
       });
       break;
   }
-  return { to: registry, data };
+  return { to: targets.kycRegistry, data };
 }

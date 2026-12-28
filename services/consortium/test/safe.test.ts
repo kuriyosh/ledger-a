@@ -1,10 +1,12 @@
-import { kycRegistryAbi } from "@ledgera/abis";
+import { blocklistAbi, kycRegistryAbi } from "@ledgera/abis";
 import { decodeFunctionData, getAddress, padHex, zeroHash } from "viem";
 import { expect, test } from "vitest";
 import { proposalCall, proposalInput } from "../src/proposals.ts";
 import { safeSignatures } from "../src/safe.ts";
 
 const registry = getAddress("0x0000000000000000000000000000000000000700");
+const blocklist = getAddress("0x0000000000000000000000000000000000000701");
+const targets = { kycRegistry: registry, blocklist };
 const first = getAddress("0x000000000000000000000000000000000000000a");
 const second = getAddress("0x000000000000000000000000000000000000000b");
 const raw = { to: first, data: "0x" } as const;
@@ -56,17 +58,20 @@ test("encodes Registry actions with the right role and status values", () => {
   ];
   for (const { type, params, fn, args } of examples) {
     const call = proposalCall(
-      registry,
+      targets,
       proposalInput.parse({ type, params, reason: "Fixture" }),
     );
-    expect(call.to).toBe(registry);
-    expect(
-      decodeFunctionData({ abi: kycRegistryAbi, data: call.data }),
-    ).toEqual({ functionName: fn, args });
+    const blocking = type === "BLOCK_ACCOUNT" || type === "UNBLOCK_ACCOUNT";
+    expect(call.to).toBe(blocking ? blocklist : registry);
+    const abi = blocking ? blocklistAbi : kycRegistryAbi;
+    expect(decodeFunctionData({ abi, data: call.data })).toEqual({
+      functionName: fn,
+      args,
+    });
   }
   expect(
     proposalCall(
-      registry,
+      targets,
       proposalInput.parse({ type: "RAW", params: raw, reason: "Fixture" }),
     ),
   ).toEqual(raw);

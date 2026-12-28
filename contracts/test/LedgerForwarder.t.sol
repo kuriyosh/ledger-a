@@ -133,7 +133,7 @@ contract LedgerForwarderTest is Test {
             vm.prank(VASP_ADMIN);
             registry.suspendAccount(signer, bytes32(0));
         } else if (condition == 2) {
-            registry.blockAccount(signer, bytes32(0));
+            registry.blocklist().blockAccount(signer, bytes32(0));
         } else if (condition == 3) {
             uint64 expiry = uint64(block.timestamp);
             vm.prank(VASP_ADMIN);
@@ -156,12 +156,12 @@ contract LedgerForwarderTest is Test {
     function testUnblockingAllowsTheOriginalApproval() public {
         LedgerForwarder.ForwardRequestData memory approval =
             _request(SIGNER_KEY, abi.encodeCall(ERC20.approve, (SPENDER, 15)), 0, uint48(block.timestamp + 100));
-        registry.blockAccount(signer, bytes32(0));
+        registry.blocklist().blockAccount(signer, bytes32(0));
         vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, signer));
         forwarder.execute(approval);
         assertEq(forwarder.chainHashes(signer), bytes32(0));
 
-        registry.unblockAccount(signer);
+        registry.blocklist().unblockAccount(signer);
         forwarder.execute(approval);
         assertEq(token.allowance(signer, SPENDER), 15);
         assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(approval));

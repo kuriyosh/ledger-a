@@ -83,7 +83,7 @@ const registryOperations: Record<string, [string, string, string?]> = {
   ],
   unblockAccount: [
     "アカウントの遮断解除",
-    "遮断中のアカウントを有効に戻す操作です。",
+    "対象アドレスをブロックリストから外します。本人確認の登録状態は変わりません。",
     "遮断解除の対象",
   ],
   registerVasp: [
@@ -114,7 +114,9 @@ const registryOperations: Record<string, [string, string, string?]> = {
 
 export function transactionOperation(tx: Transaction): Operation {
   const calls = tx.call?.inner ?? (tx.call ? [tx.call] : []);
-  const registry = calls.find((call) => call.contract === "KycRegistry");
+  const registry = calls.find(
+    (call) => call.contract === "KycRegistry" || call.contract === "Blocklist",
+  );
   if (registry) {
     const args = registry.args ?? {};
     const spec = registryOperations[registry.function];

@@ -35,7 +35,7 @@
 | 失敗した送金の署名の無効化 | 元の顧客の鍵を預かる VASP | 資産を移転しないキャンセル。停止中も署名できる。 |
 | VASP の接続先変更 | 当該 VASP の管理者 | `setVaspEndpoint` |
 
-[KycRegistry](../contracts/src/KycRegistry.sol) は信頼する Forwarder を実装コントラクトの配備時に 1 件だけ固定し、ERC-2771 の `isTrustedForwarder` に対応する。VASP 管理操作では信頼済み Forwarder 経由に限って元の署名者を復元し、`_adminVaspId`、管理対象の所属確認、`AccountUpdated` の操作主体に使う。署名者が現在の管理者であり、口座と所属 VASP が有効であることを実行時にも確認する。
+[KycRegistry](../contracts/src/KycRegistry.sol) は信頼する Forwarder を実装コントラクトの配備時に 1 件だけ固定し、ERC-2771 の `isTrustedForwarder` に対応する。VASP 管理操作では信頼済み Forwarder 経由に限って元の署名者を復元し、`_adminVaspId`、管理対象の所属確認、`AccountUpdated` の操作主体に使う。署名者が現在の管理者であり、口座と所属 VASP が有効であり、[Blocklist](../contracts/src/Blocklist.sol) で遮断されていないことを実行時にも確認する。
 
 `onlyConsortium` は引き続き直接の `msg.sender` を検査する。Gateway や Forwarder に管理権限を付与せず、コンソーシアム専用操作は代理送信の対象にしない。登録簿の既存ストレージ位置は[実行層の資格検査](../chain/execution/src/main.rs)が直接参照するため変更しない。
 

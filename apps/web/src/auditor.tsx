@@ -7,6 +7,7 @@ import {
   displayAmount,
   ErrorNotice,
   formatRegistryExpiry,
+  formatRegistryStatus,
   formData,
   jsonPost,
   Section,
@@ -43,6 +44,7 @@ type Registry = {
   vaspId: number;
   kind: number;
   status: number;
+  blocked?: boolean;
   validUntil: string;
   version?: string;
   blockNumber?: string;
@@ -75,7 +77,6 @@ type Disclosure = {
     name: { primaryIdentifier: string; secondaryIdentifier: string };
   };
 };
-const registryStatus = ["未登録", "有効", "停止", "遮断", "失効"];
 const registryKinds = ["未登録", "顧客", "自己勘定", "リレイヤー", "運営"];
 
 function Evidence({ rows }: { rows: Detail[] }) {
@@ -351,7 +352,7 @@ function AddressTrace({ address }: { address: string }) {
               </div>
               <div>
                 <dt>状態</dt>
-                <dd>{registryStatus[state.registry.status]}</dd>
+                <dd>{formatRegistryStatus(state.registry)}</dd>
               </div>
               <div>
                 <dt>有効期限</dt>
@@ -362,8 +363,8 @@ function AddressTrace({ address }: { address: string }) {
               {state.history.map((item, index) => (
                 <li key={item.txHash ? `${item.txHash}/${index}` : index}>
                   <span>
-                    {registryStatus[item.status]} · ブロック {item.blockNumber}{" "}
-                    · バージョン {item.version}
+                    {formatRegistryStatus(item)} · ブロック {item.blockNumber} ·
+                    バージョン {item.version}
                   </span>
                   {item.actor && (
                     <code title={item.actor}>{shortAddress(item.actor)}</code>

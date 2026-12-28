@@ -363,6 +363,11 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
     }),
     consortiumSafe,
   );
+  const blocklist = await client.readContract({
+    address: kycRegistry,
+    abi: kyc.abi,
+    functionName: "blocklist",
+  });
   const deployment = deploymentSchema.parse({
     environment: opGenesis ? "op" : "raft",
     ...(opGenesis && { bootstrapHash: receipts.at(-1)?.blockHash }),
@@ -374,6 +379,7 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
     auditStartBlock: opGenesis ? Number(receipts.at(-1)?.blockNumber) + 1 : 1,
     contracts: {
       kycRegistry,
+      blocklist,
       ledgerForwarder,
       tJPY,
       tUSD,

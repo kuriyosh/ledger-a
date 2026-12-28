@@ -45,6 +45,7 @@ const deployment: Deployment = {
   vasps: { network: 0, a: 1, b: 2 },
   contracts: {
     kycRegistry: sender,
+    blocklist: sender,
     ledgerForwarder: sender,
     tJPY: recipient,
     tUSD: token,

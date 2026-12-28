@@ -53,6 +53,9 @@ flowchart TB
   F -->|送金・事前承認| T[LedgerToken]
   F -->|両替・異通貨送金| X[ExchangeExecutor]
   F -->|口座管理| K[KycRegistry]
+  K -->|遮断の照会| B[Blocklist]
+  S[ConsortiumSafe] -->|遮断・解除| B
+  S -->|事業者の管理| K
   F -->|レート登録| E[ExchangeRegistry]
   X --> E
   X --> C[CurrencyRegistry]
@@ -64,13 +67,16 @@ flowchart TB
 
 | コントラクト | 責務 |
 | --- | --- |
-| `KycRegistry` | 事業者・権限・署名鍵、口座の所属・種別・状態・期限を管理する。実行層が直接読む口座・事業者のストレージ配置と Rust 側の判定を一致させる。 |
+| `KycRegistry` | 本人確認済み口座の許可リスト。事業者・権限・署名鍵と、口座の所属・種別・登録状態・期限を管理する。 |
+| [`Blocklist`](../contracts/src/Blocklist.sol) | コンソーシアムがアドレス単位で遮断・解除する。KYC 登録前でも遮断でき、登録の失効や所属変更では解除されない。 |
 | `CurrencyRegistry` | 通貨アドレスごとに管理通貨か外部通貨か、取り扱いを許可するかを管理する。 |
 | `ExchangeRegistry` | 両替事業者と方向別の通貨ペアごとにレート、有効期限、在庫アドレス、受付状態を管理する。 |
 | `LedgerForwarder` | 共通 Gateway からの依頼に限り、署名者、操作内容、期限、直前の取引連鎖ハッシュを検証する。成功した業務操作とキャンセルを記録する。 |
 | `LedgerToken` | 管理通貨（tJPY・tUSD）の発行、焼却、移転、保有資格の検査、口座・残高の凍結、強制移転、一時停止と権限管理を担う。 |
 | `ExchangeExecutor` | 本人宛ての両替と第三者宛ての異通貨送金で、両通貨の移転を 1 件の取引で執行する。 |
 | `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。Raft の過半数とは別の業務上の承認である。 |
+
+口座の登録状態は `KycRegistry.getAccount`、顧客・自己勘定の KYC 資格は `isVerified`、遮断の有無は `Blocklist.isBlocked` で確認する。取引の可否は、遮断も含めて判定する `KycRegistry.isActive`（署名者）と `isHolder`（保有者）で確認する。Indexer も登録状態の `status` と遮断の有無を示す `blocked` を分けて返す。
 
 ## 取引を検査する箇所
 

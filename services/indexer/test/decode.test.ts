@@ -19,6 +19,7 @@ export const contracts = {
   mockUsdc: address(23),
   consortiumSafe: address(2),
   kycRegistry: address(4),
+  blocklist: address(6),
   ledgerForwarder: address(5),
   tJPY: address(7),
   tUSD: address(8),

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {IBlocklist} from "./IBlocklist.sol";
+
 enum AccountStatus {
     NONE,
     ACTIVE,
     SUSPENDED,
-    BLOCKED,
+    RESERVED, // REVOKED must remain 4 in packed storage and event logs.
     REVOKED
 }
 
@@ -93,8 +95,7 @@ interface IKycRegistry {
     function setVaspStatus(uint32 vaspId, VaspStatus status) external;
     function setVaspKeys(uint32 vaspId, address admin, address travelRuleSigner) external;
     function registerOperatorAccount(address account, uint32 vaspId, AccountKind kind) external;
-    function blockAccount(address account, bytes32 reason) external;
-    function unblockAccount(address account) external;
+    function blocklist() external view returns (IBlocklist);
     function enableEnforcement() external;
     function transferConsortium(address newConsortium) external;
 
@@ -105,8 +106,10 @@ interface IKycRegistry {
     function renewAccount(address account, uint64 validUntil) external;
     function setVaspEndpoint(string calldata endpoint) external;
 
+    function getMembership(address account) external view returns (AccountView memory entry, bool active);
     function isActive(address account) external view returns (bool);
     function isHolder(address account) external view returns (bool);
+    // A block does not invalidate KYC. Use isHolder for asset eligibility.
     function isVerified(address account) external view returns (bool);
     function getAccount(address account) external view returns (AccountView memory);
     function vaspOf(address account) external view returns (uint32);

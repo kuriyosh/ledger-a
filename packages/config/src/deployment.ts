@@ -36,6 +36,7 @@ export const deploymentSchema = z
     auditStartBlock: z.int().positive(),
     contracts: z.object({
       kycRegistry: address,
+      blocklist: address,
       ledgerForwarder: address,
       tJPY: address,
       tUSD: address,

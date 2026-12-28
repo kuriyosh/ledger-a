@@ -78,6 +78,7 @@ test.skipIf(!url)(
             tJPY: token,
             tUSD: other,
             kycRegistry: address(5),
+            blocklist: address(6),
           },
         } as Deployment,
         1,
