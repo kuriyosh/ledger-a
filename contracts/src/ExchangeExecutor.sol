@@ -27,15 +27,15 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
 
     struct Order {
         uint32 vaspId;
-        address inventory;
-        address payer;
-        address recipient;
-        address tokenIn;
-        address tokenOut;
+        address inventory; // TODO
+        address payer; // 支払い者
+        address recipient; // 受け取り社
+        address tokenIn; // JPYLA(コントラクトアドレス)
+        address tokenOut; // USDLA(コントラクトアドレス)
         bool exactOutput;
-        uint256 amount;
-        uint256 limit;
-        uint64 deadline;
+        uint256 amount; // 数量
+        uint256 limit; //
+        uint64 deadline; //
         bytes32 salt;
     }
 

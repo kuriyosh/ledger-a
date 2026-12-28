@@ -175,6 +175,7 @@ async function processRelay(body: RelayBody) {
   });
   if (owner.vaspId !== intent.vaspId)
     throw new ServiceError("INVALID_SENDER", "Wrong VASP", 403);
+  // LedgerForwarder のデプロイ先アドレスを取得
   const to = network.relay.forwarder;
   let response: Awaited<ReturnType<typeof finish>> = { state };
   await withPayer(async () => {
@@ -191,12 +192,13 @@ async function processRelay(body: RelayBody) {
       address: payer,
       blockTag: "pending",
     });
+    // トランザクションの生成
     const transaction = {
       type: "eip1559",
       chainId: network.chainId,
-      to,
+      to, // LedgerForwader アドレス
       gas: BigInt(gas),
-      data: input,
+      data: input, // 呼び出す関数と引数
       nonce,
       maxFeePerGas,
       maxPriorityFeePerGas: 1n,
@@ -269,6 +271,7 @@ async function processRelay(body: RelayBody) {
   });
   return response;
 }
+// リクエストの受付・検証
 app.post("/v1/relays", async (c) => {
   const body = relayBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success)

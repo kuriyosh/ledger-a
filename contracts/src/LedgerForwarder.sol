@@ -96,20 +96,21 @@ contract LedgerForwarder is EIP712 {
     function _advance(ForwardRequestData calldata request, bytes32 digest) private {
         if (request.value != 0 || request.requestId == 0) revert InvalidRequest();
         if (request.deadline < block.timestamp) revert ExpiredRequest(request.deadline);
-        if (!_eligible(request)) revert SignerNotAllowed(request.from);
+        if (!_eligible(request)) revert SignerNotAllowed(request.from); // kyc ステータスチェック
         bytes32 expected = chainHashes[request.from];
-        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash);
-        if (!_signed(request, digest)) revert InvalidSignature();
+        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash); // チェーンハッシュの更新
+        if (!_signed(request, digest)) revert InvalidSignature(); // 署名の正当性
         chainHashes[request.from] = digest;
     }
 
     function _call(ForwardRequestData calldata request) private {
         if (!_trusted(request.to)) revert UntrustedTarget(request.to);
-        bytes memory input = abi.encodePacked(request.data, request.from);
+        bytes memory input = abi.encodePacked(request.data, request.from); // 呼び出しデータの末尾に署名者のアドレスを付与 (ERC-2771 準拠)
         uint256 gasLimit = request.gas;
         address target = request.to;
         // A relayer must not be able to silently reduce the signed gas budget under EIP-150.
         assembly ("memory-safe") {
+            // 外部コントラクトを呼び出し
             let ok := call(gasLimit, target, 0, add(input, 32), mload(input), 0, 0)
             if iszero(ok) {
                 let p := mload(0x40)
@@ -125,8 +126,8 @@ contract LedgerForwarder is EIP712 {
     }
 
     function execute(ForwardRequestData calldata request) external {
-        _requireGateway();
-        _advance(request, hashRequest(request));
+        _requireGateway();      // gateway からのアクセスのみ許可
+        _advance(request, hashRequest(request)); //
         // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
         _emit(request);

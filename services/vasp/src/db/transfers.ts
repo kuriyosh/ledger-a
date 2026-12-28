@@ -275,6 +275,7 @@ export class TransferStore {
       .limit(limit);
   }
 
+  // 送金準備の Tx 処理
   async prepare(
     row: Transfer,
     chain: Pick<Chain, "snapshot" | "spendable" | "parties" | "plan">,
@@ -285,6 +286,7 @@ export class TransferStore {
   ) {
     return this.db.transaction(async (tx) => {
       await tx.execute(walletLock(row.customerId));
+      // 重複チェック
       const [current] = await tx
         .select()
         .from(transfers)
@@ -296,6 +298,7 @@ export class TransferStore {
         current.status !== row.status
       )
         return;
+      // アカウントが停止中ではないかをチェック
       try {
         await ensureAvailable(tx, row.customerId);
       } catch (error) {
@@ -303,6 +306,7 @@ export class TransferStore {
         await this.write(tx, row, { status: "failed", errorCode: error.code });
         return;
       }
+      // 見込みハッシュを取得
       const base = await chain.snapshot(signer.address);
       const state = await reservation(tx, row, base.prevChainHash);
       if (!state) return;

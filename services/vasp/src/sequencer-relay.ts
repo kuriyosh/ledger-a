@@ -93,6 +93,7 @@ export function sequencerRelay(
     forward: (
       payload: ForwardCommands,
       resource: string,
+      // services/vasp/src/intents.ts の forward 関数が呼ばれる
     ): Promise<RelayResult> => intents.forward(payload, resource),
   };
 }

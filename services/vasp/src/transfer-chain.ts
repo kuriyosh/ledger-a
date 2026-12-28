@@ -182,6 +182,7 @@ export function transferChain(
         needsTravelRule: recipient.customer && recipient.vaspId !== ownId,
       };
     },
+    /** トークン送金のための署名リクエストを作成する関数 */
     async plan(
       signer: LocalAccount,
       id: string,
