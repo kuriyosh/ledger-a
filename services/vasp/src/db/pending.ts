@@ -49,7 +49,11 @@ export async function ensureAvailable(tx: Tx, customerId: string) {
     );
 }
 
-export async function reservation(tx: Tx, row: Transfer, confirmed: Hex) {
+export async function reservation(
+  tx: Tx,
+  row: Pick<Transfer, "customerId" | "token">,
+  confirmed: Hex,
+) {
   const id = row.customerId;
   const [state] = (
     await tx.execute<{ confirmed_hash: Hex; anticipated_hash: Hex }>(sql`

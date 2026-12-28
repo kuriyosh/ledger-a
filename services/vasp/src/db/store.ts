@@ -4,9 +4,10 @@ import { ServiceError } from "@ledgera/shared/errors";
 import { requestId } from "@ledgera/shared/intent";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
+import type { registryChain } from "../chain.ts";
 import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
-import { walletLock } from "./pending.ts";
+import { reservation, walletLock } from "./pending.ts";
 import { customers, registryRequests, sessions, wallets } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
@@ -214,11 +215,52 @@ export class VaspStore {
     });
   }
 
-  async nextRegistryRequest(): Promise<RegistryRequest | undefined> {
+  async walletSummary(
+    customerId: string,
+    address: Address,
+    chain: Pick<ReturnType<typeof registryChain>, "reader" | "balances">,
+  ) {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(walletLock(customerId));
+      const { reader } = chain;
+      const base = await reader.snapshot(address);
+      const balances = await chain.balances(address, base.hash);
+      async function details(symbol: "tJPY" | "tUSD") {
+        const token = reader.tokens[symbol];
+        const state = await reservation(
+          tx,
+          { customerId, token: toBuffer(token) },
+          base.prevChainHash,
+        );
+        if (!state) return null;
+        const { balance, frozen } = await reader.spendable(
+          address,
+          token,
+          base.hash,
+        );
+        const available = balance - frozen - state.reserved;
+        return {
+          reserved: String(state.reserved),
+          frozen: String(frozen),
+          available: String(available > 0n ? available : 0n),
+        };
+      }
+      return {
+        ...balances,
+        finalizedBlock: String(base.number),
+        funds: { tJPY: await details("tJPY"), tUSD: await details("tUSD") },
+      };
+    });
+  }
+
+  async nextRegistryRequest(
+    after?: string,
+  ): Promise<RegistryRequest | undefined> {
     const [row] = await this.db
       .select()
       .from(registryRequests)
-      .orderBy(asc(registryRequests.createdAt))
+      .where(after ? gt(registryRequests.customerId, after) : undefined)
+      .orderBy(asc(registryRequests.customerId))
       .limit(1);
     return row;
   }
@@ -266,14 +308,10 @@ export class VaspStore {
           409,
         );
       }
-      const [active] = await tx
-        .select({ customerId: registryRequests.customerId })
-        .from(registryRequests)
-        .limit(1);
-      if (active)
+      if (same)
         throw new ServiceError(
           "REGISTRY_OPERATION_PENDING",
-          "A Registry transaction is still pending",
+          "An operation for this customer is still pending",
           409,
         );
 
@@ -295,6 +333,20 @@ export class VaspStore {
       }
       const signed = await sign(address, validUntil);
       if (!signed) return unchanged();
+      // Admin operations may await finality together but must never sign competing successors.
+      const [conflict] = await tx
+        .select({ id: registryRequests.requestId })
+        .from(registryRequests)
+        .where(
+          sql`${registryRequests.payload}->>'prevChainHash' = ${signed.payload.prevChainHash}`,
+        )
+        .limit(1);
+      if (conflict)
+        throw new ServiceError(
+          "REGISTRY_OPERATION_PENDING",
+          "Waiting for the previous admin operation to be included",
+          409,
+        );
       if (action === "register") {
         await tx
           .update(wallets)

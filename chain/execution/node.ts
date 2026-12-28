@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, getAddress, type Hex, type LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { OpUnavailable, RpcError } from "./op.ts";
 import { rpcServer } from "./rpc.ts";
 import { type Options, openSequencer } from "./sequencer.ts";
 
@@ -20,8 +21,10 @@ export async function startNode(
   });
   let deadline = 0;
   let running = true;
-  const leader = () =>
+  let ready = !node.op;
+  const electedHere = () =>
     running && !node.stopped() && performance.now() < deadline;
+  const leader = () => ready && electedHere();
   const server = rpcServer(node, leader);
   const close = () => {
     running = false;
@@ -38,6 +41,7 @@ export async function startNode(
   }
   const addr = server.address();
   assert(addr && typeof addr === "object");
+  let poll = 0;
   const run = async () => {
     let renew = 0;
     while (running) {
@@ -45,11 +49,27 @@ export async function startNode(
       if (performance.now() >= renew) {
         const start = performance.now();
         const elected = await node.elect();
-        if (elected && !leader()) await node.sync();
+        if (elected && !electedHere()) {
+          ready = !node.op;
+          await node.sync();
+        }
         deadline = elected ? start + 3000 : 0;
         renew = start + 1000;
       }
-      if (leader()) {
+      if (electedHere() && node.op) {
+        if (performance.now() >= poll) {
+          try {
+            await node.pump();
+            ready = true;
+          } catch (error) {
+            if (!(error instanceof OpUnavailable || error instanceof RpcError))
+              throw error;
+            ready = false;
+            console.error("OP polling paused:", error.message);
+          }
+          poll = performance.now() + (ready ? 300 : 1000);
+        }
+      } else if (leader()) {
         const timestamp = Math.floor(Date.now() / 1000);
         if (timestamp > Number(node.finalized()?.header.timestamp))
           await node.seal(timestamp);
@@ -71,8 +91,16 @@ if (import.meta.main) {
     env.GENESIS_FILE && env.DATA_DIR && env.ETCD_URL && env.RECEIPT_KEY_FILE,
     "Missing node configuration",
   );
-  const { chainId, gasLimit, relayers, registry, receiptSigner, relay } =
-    JSON.parse(await readFile(env.GENESIS_FILE, "utf8"));
+  const {
+    chainId,
+    gasLimit,
+    relayers,
+    registry,
+    receiptSigner,
+    relay,
+    opGenesis,
+    receiptLog,
+  } = JSON.parse(await readFile(env.GENESIS_FILE, "utf8"));
   assert(
     Number.isSafeInteger(chainId) &&
       chainId > 0 &&
@@ -88,12 +116,23 @@ if (import.meta.main) {
     getAddress(receiptSigner),
     "Wrong receipt signer",
   );
+  assert.equal(Boolean(opGenesis), Boolean(env.OP_RPC_URL));
+  const op =
+    opGenesis && env.OP_RPC_URL
+      ? {
+          url: env.OP_RPC_URL,
+          genesis: opGenesis,
+          receiptLog: getAddress(receiptLog),
+          start: 1,
+        }
+      : undefined;
   const instance = await startNode(
     env.ETCD_URL,
-    relayers.map((a) => getAddress(a)),
+    (op ? relayers.slice(1) : relayers).map((a) => getAddress(a)),
     signer,
     {
       dataDir: env.DATA_DIR,
+      op,
       chainId,
       gasLimit,
       relay,

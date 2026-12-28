@@ -20,6 +20,7 @@ import {
   type ExchangeToken,
   exchangeTokens,
   WalletBalances,
+  type WalletSummary,
 } from "./wallet-balances";
 
 type Token = "tJPY" | "tUSD";
@@ -600,7 +601,7 @@ function Account({
   const balances = useQuery({
     queryKey: [service, "wallet", token, "balances"],
     queryFn: () =>
-      api<Record<ExchangeToken, string>>(service, "/v1/me/balances", {
+      api<WalletSummary>(service, "/v1/me/balances?details=1", {
         headers,
       }),
     enabled: ready,

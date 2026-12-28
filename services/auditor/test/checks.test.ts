@@ -76,6 +76,26 @@ function block(
   };
 }
 
+test("checks OP commitments against finalized time, including late publication", async () => {
+  const first = await receipt(1n);
+  const included = block(2n, 12_000n, [first.txHash]);
+  const inspect = async (tip: AuditBlock) =>
+    (
+      await audit(
+        [first],
+        [included, tip],
+        2n,
+        { ...policy, commitDeadlineMs: 120_000n },
+        readSender,
+      )
+    ).violations.map((v) => v.type);
+  expect(await inspect(block(3n, 132_000n))).toEqual([]);
+  const tip = block(4n, 134_000n);
+  expect(await inspect(tip)).toEqual(["COMMIT_MISSING"]);
+  tip.commitments.push({ fromSeq: 1n, toSeq: 1n, headHash: first.entryHash });
+  expect(await inspect(tip)).toEqual(["COMMIT_LATE"]);
+});
+
 test("accepts a correctly signed ordered log, matching header commitment", async () => {
   const first = await receipt(1n);
   const second = await receipt(2n, first.entryHash);

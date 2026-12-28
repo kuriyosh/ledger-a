@@ -8,11 +8,13 @@ import {
   digest,
   intentRpc,
   signedIntent,
+  validateCalls,
   verify,
   verifyIntent,
 } from "@ledgera/shared/intent";
 import { IntentBook } from "@ledgera/shared/intent-book";
 import { hashReceiptDigest } from "@ledgera/shared/receipt";
+import { simulateRelay } from "@ledgera/shared/revert";
 import { logService, type serviceApp } from "@ledgera/shared/server";
 import { sql } from "drizzle-orm";
 import type { Hex } from "viem";
@@ -20,7 +22,11 @@ import type { z } from "zod";
 import type { auditorEnv } from "./env.ts";
 import { sequencerSource } from "./sources.ts";
 
-type Page = { entries: AuditEntry[]; checkpoint: Checkpoint | null };
+type Page = {
+  admitted?: number;
+  entries: AuditEntry[];
+  checkpoint: Checkpoint | null;
+};
 export async function auditIntents(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
@@ -63,6 +69,7 @@ export async function auditIntents(
     );
   let book = new IntentBook(network);
   let through = 0;
+  const verifiedRejections = new Set<Hex>();
   const accepted = new Map<number, Hex>();
   async function networkLog() {
     let page = await rpc<Page>(
@@ -74,7 +81,12 @@ export async function auditIntents(
     assert(head);
     await verify(
       network.receiptSigner,
-      digest(network, "IntentCheckpoint", head),
+      network.environment === "op"
+        ? digest(network, "OpIntentCheckpoint", {
+            ...head,
+            admitted: page.admitted,
+          })
+        : digest(network, "IntentCheckpoint", head),
       head.signature,
     );
     await observe(0, head.position, head.recordHash, head);
@@ -83,17 +95,40 @@ export async function auditIntents(
       head.blockHash,
       false,
     );
-    const { decision } = await rpc<{
-      decision: { admitted: number; checkpoint: Checkpoint };
-    }>("ledgera_getBatch", block.number);
-    assert.deepEqual(decision.checkpoint, head);
+    let admitted: number;
+    if (network.environment === "op") {
+      assert(
+        page.admitted !== undefined && Number.isSafeInteger(page.admitted),
+      );
+      admitted = page.admitted;
+      const anchor = await rpc<{ hash: Hex }>(
+        "eth_getBlockByNumber",
+        block.number,
+        false,
+      );
+      const finalized = await rpc<{ number: Hex }>(
+        "eth_getBlockByNumber",
+        "finalized",
+        false,
+      );
+      assert(
+        anchor.hash === head.blockHash &&
+          Number(block.number) <= Number(finalized.number),
+      );
+    } else {
+      const { decision } = await rpc<{
+        decision: { admitted: number; checkpoint: Checkpoint };
+      }>("ledgera_getBatch", block.number);
+      assert.deepEqual(decision.checkpoint, head);
+      admitted = decision.admitted;
+    }
     const newReceipts = new Map<number, Hex>();
-    assert(through <= decision.admitted);
-    while (through < decision.admitted) {
+    assert(through <= admitted);
+    while (through < admitted) {
       const rows = await receipts.page(BigInt(through + 1), signal);
       assert(rows.length);
       for (const row of rows) {
-        if (row.seq > BigInt(decision.admitted)) break;
+        if (row.seq > BigInt(admitted)) break;
         assert.equal(row.seq, BigInt(++through));
         if (row.sender !== network.relay.gateway) continue;
         await verify(
@@ -125,6 +160,14 @@ export async function auditIntents(
             false,
           );
           assert(anchor && BigInt(anchor.number) <= BigInt(block.number));
+          if (network.environment === "op") {
+            const canonical = await rpc<{ hash: Hex }>(
+              "eth_getBlockByNumber",
+              anchor.number,
+              false,
+            );
+            assert.equal(canonical.hash, event.proof.blockHash);
+          }
           if (event.kind === "expired") {
             const state = book.states.get(event.proof.intentHash);
             assert(
@@ -182,6 +225,36 @@ export async function auditIntents(
         seen.add(intentHash);
         const state = book.get(intent);
         if (state) assert.equal(state.ack.intentHash, intentHash);
+        if (
+          network.environment === "op" &&
+          state?.result?.kind === "rejected" &&
+          !verifiedRejections.has(intentHash)
+        ) {
+          const { proof } = state.result;
+          const evidence = await get(`/${intent.requestId}/rejection`);
+          if (evidence.pending) {
+            pending.push({
+              requestId: intent.requestId,
+              reason: "REJECTION_REPLAY_PENDING",
+              overdue: false,
+            });
+            continue;
+          }
+          const { gas } = await validateCalls(network, {
+            intent,
+            input: evidence.input,
+          });
+          assert.equal(gas, proof.gasLimit);
+          const reverted = await simulateRelay(
+            rpc,
+            network,
+            evidence.input,
+            gas,
+            proof.blockHash,
+          );
+          assert.equal(reverted?.code, proof.errorCode);
+          verifiedRejections.add(intentHash);
+        }
         if (!state?.result) {
           const reason = !state
             ? "NOT_ACKNOWLEDGED"
@@ -262,6 +335,7 @@ export async function auditIntents(
       summary = { status: "unverified" };
       book = new IntentBook(network);
       accepted.clear();
+      verifiedRejections.clear();
       through = 0;
       if (!signal.aborted)
         logService("auditor", "error", "Intent checkpoint not verified", null);

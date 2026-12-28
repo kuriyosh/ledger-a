@@ -116,7 +116,7 @@ export function treasuryService(
         eq(mintRequests.token, token),
         inArray(mintRequests.recipient, [aRecipient, bRecipient]),
       );
-      const blockNumber = await chain.latest();
+      const blockNumber = await chain.finalized();
       const [supply, aBalance, bBalance, totals, issues] = await Promise.all([
         chain.client.readContract({
           address: contracts[token],
@@ -187,7 +187,7 @@ export function treasuryService(
     },
     async status(vasp: Vasp) {
       const address = treasuries[vasp].address;
-      const blockNumber = await chain.latest();
+      const blockNumber = await chain.finalized();
       const [jpy, usd] = await Promise.all([
         balance("tJPY", address, blockNumber),
         balance("tUSD", address, blockNumber),

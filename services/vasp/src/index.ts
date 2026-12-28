@@ -152,7 +152,6 @@ if (env.DEMO_KEY && maker)
     app,
     database.db,
     env.DEMO_KEY,
-    admin,
     maker,
     chain,
     deployments,

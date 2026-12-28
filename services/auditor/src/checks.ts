@@ -33,7 +33,7 @@ export type AuditBlock = {
   hash: Hex;
   parentHash: Hex;
   timestampMs: bigint;
-  transactions: Array<{ hash: Hex }>;
+  transactions: Array<{ hash: Hex; protocol?: boolean }>;
   commitments: Array<{ fromSeq: bigint; toSeq: bigint; headHash: Hex }>;
 };
 
@@ -43,6 +43,7 @@ type AuditPolicy = {
   receiptSigner: Address;
   genesisHash: Hex;
   inclusionDeadlineMs: bigint;
+  commitDeadlineMs?: bigint;
   timeToleranceMs: bigint;
 };
 
@@ -55,6 +56,8 @@ export type Violation = {
     | "BAD_SIGNATURE"
     | "BROKEN_CHAIN"
     | "COMMIT_MISMATCH"
+    | "COMMIT_MISSING"
+    | "COMMIT_LATE"
     | "ORDER_VIOLATION"
     | "NOT_INCLUDED"
     | "UNRECEIPTED_TX"
@@ -337,6 +340,7 @@ export async function audit(
   for (const block of blocks) {
     if (block.number < auditStartBlock) continue;
     for (const [index, transaction] of block.transactions.entries()) {
+      if (transaction.protocol) continue;
       const position = {
         block: block.number,
         blockHash: block.hash,
@@ -405,6 +409,7 @@ export async function audit(
     }
   }
 
+  const committedAt = new Map<bigint, AuditBlock>();
   for (const block of blocks) {
     for (const commitment of block.commitments) {
       const expectedHeadHash = recomputed.get(commitment.toSeq);
@@ -426,10 +431,41 @@ export async function audit(
             blockHash: block.hash,
           },
         });
+      } else if (policy.commitDeadlineMs !== undefined) {
+        for (
+          let seq = commitment.fromSeq;
+          seq <= commitment.toSeq && seq <= BigInt(receipts.length);
+          seq++
+        )
+          committedAt.set(seq, block);
       }
       lastCommitted = commitment.toSeq;
     }
   }
 
+  const tip = blocks.at(-1);
+  if (tip && policy.commitDeadlineMs !== undefined) {
+    for (const { receipt, position } of entries) {
+      if (!position) continue;
+      const commit = committedAt.get(receipt.seq);
+      const deadlineMs = position.timestampMs + policy.commitDeadlineMs;
+      if ((commit ?? tip).timestampMs <= deadlineMs) continue;
+      violations.push({
+        check: "C3",
+        type: commit ? "COMMIT_LATE" : "COMMIT_MISSING",
+        seqA: receipt.seq,
+        block: position.block,
+        txHash: receipt.txHash,
+        detail: commit
+          ? "Receipt commitment was late"
+          : "Missing receipt commitment past deadline",
+        evidence: {
+          position,
+          deadlineMs,
+          commit: commit && blockEvidence(commit),
+        },
+      });
+    }
+  }
   return { entries, violations, exclusions, decisions: checkedDecisions };
 }

@@ -17,7 +17,10 @@ export default function Layout({ children }: { children: ReactNode }) {
         <a className="skip-link" href="#role-workspace">
           アプリ画面へ
         </a>
-        <Dashboard demo={process.env.DEMO_MODE === "true"}>
+        <Dashboard
+          demo={process.env.DEMO_MODE === "true"}
+          network={process.env.LEDGERA_NETWORK === "op" ? "OP Stack" : "Raft"}
+        >
           {children}
         </Dashboard>
       </body>

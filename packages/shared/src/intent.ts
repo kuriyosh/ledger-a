@@ -157,6 +157,8 @@ const fields = {
     "bytes32 intentHash,bytes32 blockHash,uint256 gasLimit,bytes32 reasonHash",
   IntentRecord: "uint64 position,bytes32 recordHash",
   IntentCheckpoint: "uint64 position,bytes32 recordHash,bytes32 blockHash",
+  OpIntentCheckpoint:
+    "uint64 position,bytes32 recordHash,bytes32 blockHash,uint64 admitted",
 };
 export function digest(
   { chainId, relay }: Network,

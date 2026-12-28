@@ -44,6 +44,39 @@ function clients(...responses: Response[]) {
   return indexerRpc("http://l2.invalid", request);
 }
 
+test("accepts a nonce-less OP deposit but not a nonce-less signed transaction", async () => {
+  const tx = {
+    ...block.transactions[0],
+    type: "0x7e",
+    nonce: undefined,
+    mint: "0x2",
+  };
+  const read = (type: string) =>
+    clients(
+      reply({ ...block, transactions: [{ ...tx, type }] }),
+      reply([receipt]),
+    ).block(1n);
+  await expect(read("0x7e")).resolves.toMatchObject({
+    transactions: [{ type: 126, mint: 2n }],
+  });
+  await expect(read("0x2")).rejects.toThrow("inconsistent");
+});
+
+test("reads independent OP heads and rejects inconsistent finality", async () => {
+  const heads = (safe: string, finalized: string) =>
+    clients(
+      reply({ ...block, number: safe }),
+      reply({ ...block, number: finalized }),
+    ).finality(4n);
+  await expect(heads("0x3", "0x1")).resolves.toMatchObject({
+    unsafe: 4n,
+    safe: { number: 3n },
+    finalized: { number: 1n },
+  });
+  await expect(heads("0x1", "0x2")).rejects.toThrow("inconsistent");
+  await expect(heads("0x5", "0x1")).rejects.toThrow("inconsistent");
+});
+
 test("retains EIP-1559 nonce and receipt status from the matching block", async () => {
   const rpc = clients(reply(block), reply([receipt]));
   await expect(rpc.block(1n)).resolves.toMatchObject({

@@ -198,7 +198,15 @@ test.skipIf(!databaseUrl)(
 
       const last = await store.tip();
       if (!last) throw new Error("Expected an indexed block");
-      expect(initial?.finalizedBlock).toBe(1n);
+      expect(initial?.finalizedBlock).toBeNull();
+      expect(
+        await store.updateFinality(
+          { unsafe: 1n, safe: last, finalized: last },
+          last,
+        ),
+      ).toBe(true);
+      expect((await query.status()).finalizedBlock).toBe("1");
+      await expect(store.rewind(last, 0n)).rejects.toThrow("finalized block");
       await expect(
         store.append(last, block(2n, zeroHash, firstHash, [])),
       ).rejects.toThrow("does not continue");

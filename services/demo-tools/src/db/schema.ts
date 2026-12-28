@@ -31,7 +31,9 @@ export const mintRequests = demo.table(
     firstBlock: height("first_block").notNull(),
     txHash: bytes("tx_hash").notNull().unique(),
     rawTx: bytes("raw_tx").notNull(),
-    status: text("status", { enum: ["pending", "confirmed", "failed"] })
+    status: text("status", {
+      enum: ["pending", "submitted", "confirmed", "failed"],
+    })
       .notNull()
       .default("pending"),
     blockHash: bytes("block_hash"),

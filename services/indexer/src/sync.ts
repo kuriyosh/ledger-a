@@ -1,10 +1,16 @@
 import { setTimeout } from "node:timers/promises";
 import { logService } from "@ledgera/shared/server";
-import type { IndexerStore } from "./db/store.ts";
-import type { indexerRpc } from "./rpc.ts";
+import type { IndexerStore, Position } from "./db/store.ts";
+import type { BlockRef, indexerRpc } from "./rpc.ts";
 
-type Chain = Pick<ReturnType<typeof indexerRpc>, "latest" | "header" | "block">;
-type Store = Pick<IndexerStore, "tip" | "append"> &
+type Chain = Pick<
+  ReturnType<typeof indexerRpc>,
+  "chainId" | "latest" | "header" | "block" | "finality"
+>;
+type Store = Pick<
+  IndexerStore,
+  "tip" | "blockAt" | "rewind" | "append" | "updateFinality"
+> &
   Partial<Pick<IndexerStore, "backfill">>;
 
 export function indexerSync(
@@ -13,6 +19,28 @@ export function indexerSync(
   start: bigint,
   interval: number,
 ) {
+  let nextFinality = 0;
+
+  async function newestCommon(tip: Position, latest: bigint) {
+    let low = start;
+    let high = tip.number < latest ? tip.number : latest;
+    let match: Position | undefined;
+    while (low <= high) {
+      const center = (low + high) / 2n;
+      const [local, remote] = await Promise.all([
+        store.blockAt(center),
+        rpc.header(center),
+      ]);
+      if (local?.hash === remote.hash) {
+        match = local;
+        low = center + 1n;
+      } else {
+        high = center - 1n;
+      }
+    }
+    return match;
+  }
+
   async function sync(signal?: AbortSignal) {
     const latest = await rpc.latest();
     const anchor = await rpc.header(latest);
@@ -24,8 +52,13 @@ export function indexerSync(
         (prior.number === latest
           ? anchor.hash
           : (await rpc.header(prior.number)).hash) === prior.hash;
-      if (!sameTip)
-        throw new Error("Sequencer tip conflicts with finalized history");
+      if (!sameTip) indexed = await newestCommon(prior, latest);
+      if (prior.number !== indexed?.number) {
+        if ((await rpc.header(latest)).hash !== anchor.hash)
+          throw new Error("L2 reorganized during ancestor search");
+        if (!(await store.rewind(prior, indexed?.number ?? start - 1n))) return;
+        nextFinality = 0;
+      }
     }
 
     if (store.backfill && !(await store.backfill())) return;
@@ -47,6 +80,37 @@ export function indexerSync(
       if (!(await store.append(indexed, block))) return;
       indexed = { number: block.number, hash: block.hash };
       parent = block.hash;
+    }
+
+    if (Date.now() >= nextFinality) {
+      nextFinality = Date.now() + 5_000;
+      try {
+        const observed = await rpc.finality(latest);
+        async function bound(ref: BlockRef | null) {
+          if (!ref || !indexed || ref.number < start) return null;
+          return ref.number <= indexed.number
+            ? ref
+            : rpc.header(indexed.number);
+        }
+        const [safe, finalized] = await Promise.all([
+          bound(observed.safe),
+          bound(observed.finalized),
+        ]);
+        await store.updateFinality(
+          { unsafe: observed.unsafe, safe, finalized },
+          indexed,
+        );
+      } catch (error) {
+        logService(
+          "indexer",
+          "error",
+          "L2 finality could not be verified",
+          null,
+          {
+            reason: error instanceof Error ? error.message : "Unknown error",
+          },
+        );
+      }
     }
   }
 

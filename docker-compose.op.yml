@@ -1,0 +1,20 @@
+x-adapter: &adapter
+  build:
+    dockerfile: chain/execution/Dockerfile.op
+  networks: [chain]
+  environment:
+    OP_RPC_URL: ${OP_RPC_URL:?Use mise run app-up}
+services:
+  web:
+    environment:
+      LEDGERA_NETWORK: op
+  gateway:
+    environment:
+      DAILY_WEI: ${OP_DAILY_WEI:-100000000000000000}
+  node1: *adapter
+  node2: *adapter
+  node3: *adapter
+networks:
+  chain:
+    external: true
+    name: ledgera-chain

@@ -26,11 +26,16 @@ await chain.verify();
 
 const migrations = fileURLToPath(new URL("./db/migrations/", import.meta.url));
 const database = await openDatabase(env.DATABASE_URL, "demo", migrations);
+const transactions = mintService(
+  database,
+  chain,
+  rawSequencer(env.SEQUENCER_URL),
+);
 const treasury = treasuryService(
   database,
   deployment,
   chain,
-  mintService(database, chain, rawSequencer(env.SEQUENCER_URL)),
+  transactions,
   issuer.address,
   {
     a: {
@@ -117,4 +122,12 @@ app.post("/v1/treasury/:vasp/deposit", async (context) => {
     201,
   );
 });
-startService(app, env, { onClose: database.close });
+const stop = new AbortController();
+const worker = transactions.poll(stop.signal);
+startService(app, env, {
+  onShutdown: () => stop.abort(),
+  onClose: async () => {
+    await worker;
+    await database.close();
+  },
+});

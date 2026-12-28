@@ -9,25 +9,51 @@ export const exchangeTokens = [...walletTokens, "mockUsdc"] as const;
 export type ExchangeToken = (typeof exchangeTokens)[number];
 export type WalletToken = (typeof walletTokens)[number];
 
+export type WalletSummary = Record<ExchangeToken, string> & {
+  finalizedBlock: string;
+  funds: Record<
+    WalletToken,
+    { reserved: string; frozen: string; available: string } | null
+  >;
+};
+
 export function WalletBalances({
   balances,
   address,
   error,
   children,
 }: {
-  balances?: Record<ExchangeToken, string>;
+  balances?: WalletSummary;
   address?: string;
   error?: unknown;
   children?: ReactNode;
 }) {
   const [showFullAddress, setShowFullAddress] = useState(false);
   return (
-    <Section title="残高">
+    <Section title="確定済み残高">
+      {balances && (
+        <p className="small-note">
+          確定ブロック {balances.finalizedBlock}{" "}
+          時点。確定待ちの入金は含みません。
+        </p>
+      )}
       <div className="balance-grid">
         {exchangeTokens.map((symbol) => (
           <div key={symbol}>
             <span>{symbol === "mockUsdc" ? "Mock USDC" : symbol}</span>
             <strong>{displayAmount(balances?.[symbol])}</strong>
+            {balances &&
+              symbol !== "mockUsdc" &&
+              (balances.funds[symbol] ? (
+                <p className="small-note">
+                  凍結 {displayAmount(balances.funds[symbol].frozen)} ／
+                  送金予約 {displayAmount(balances.funds[symbol].reserved)}
+                  <br />
+                  差引残高 {displayAmount(balances.funds[symbol].available)}
+                </p>
+              ) : (
+                <p className="small-note">送金予約を照合中</p>
+              ))}
           </div>
         ))}
       </div>
