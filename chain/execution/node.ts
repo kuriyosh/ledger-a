@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, getAddress, type Hex, type LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { OpUnavailable, RpcError } from "./op.ts";
 import { rpcServer } from "./rpc.ts";
 import { type Options, openSequencer } from "./sequencer.ts";
 
@@ -20,8 +21,10 @@ export async function startNode(
   });
   let deadline = 0;
   let running = true;
-  const leader = () =>
+  let ready = !node.op;
+  const electedHere = () =>
     running && !node.stopped() && performance.now() < deadline;
+  const leader = () => ready && electedHere();
   const server = rpcServer(node, leader);
   const close = () => {
     running = false;
@@ -46,14 +49,25 @@ export async function startNode(
       if (performance.now() >= renew) {
         const start = performance.now();
         const elected = await node.elect();
-        if (elected && !leader()) await node.sync();
+        if (elected && !electedHere()) {
+          ready = !node.op;
+          await node.sync();
+        }
         deadline = elected ? start + 3000 : 0;
         renew = start + 1000;
       }
-      if (leader() && node.op) {
+      if (electedHere() && node.op) {
         if (performance.now() >= poll) {
-          await node.pump();
-          poll = performance.now() + 300;
+          try {
+            await node.pump();
+            ready = true;
+          } catch (error) {
+            if (!(error instanceof OpUnavailable || error instanceof RpcError))
+              throw error;
+            ready = false;
+            console.error("OP polling paused:", error.message);
+          }
+          poll = performance.now() + (ready ? 300 : 1000);
         }
       } else if (leader()) {
         const timestamp = Math.floor(Date.now() / 1000);

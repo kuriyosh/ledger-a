@@ -12,7 +12,6 @@ export function treasuryRoutes(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   key: string,
-  admin: LocalAccount,
   treasury: LocalAccount,
   chain: ReturnType<typeof registryChain>,
   network: Deployment,
@@ -51,7 +50,6 @@ export function treasuryRoutes(
         );
     }
     const register = input.action === "register";
-    const signer = register ? admin : treasury;
     const data = register
       ? encodeFunctionData({
           abi: kycRegistryAbi,
@@ -65,13 +63,16 @@ export function treasuryRoutes(
         });
     const result = previous ? await intents.resolve(previous) : await submit();
     async function submit() {
-      const plan = await chain.reader.sign(signer, id, {
+      const call = {
         to: register
           ? network.contracts.kycRegistry
           : network.contracts[input.token ?? "tJPY"],
         gas: 400000n,
         data,
-      });
+      };
+      const plan = register
+        ? await chain.signAdmin(id, call)
+        : await chain.reader.sign(treasury, id, call);
       return intents.forward(plan.request, id);
     }
     if (result.status === "rejected")

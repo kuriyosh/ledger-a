@@ -25,7 +25,7 @@ type Overview = {
   issues: {
     vasp: "a" | "b";
     amount: string;
-    status: "pending" | "confirmed" | "failed";
+    status: "pending" | "submitted" | "confirmed" | "failed";
     txHash: string;
     included: boolean;
   }[];
@@ -33,7 +33,8 @@ type Overview = {
 
 const issueStatusLabels = {
   pending: "取り込み待ち",
-  confirmed: "L2 取り込み済み",
+  submitted: "確定待ち",
+  confirmed: "確定済み",
   failed: "失敗",
 };
 
@@ -128,7 +129,7 @@ export function Issuer() {
               </table>
             </div>
             <p className="small-note">
-              累計発行額は、デモで発行に成功した金額の合計です。顧客に入金すると、自己勘定残高だけが減ります。
+              累計発行額は、デモで発行が確定した金額の合計です。顧客に入金すると、自己勘定残高だけが減ります。
             </p>
           </Section>
           <Section title={`デモでの ${token} 発行履歴`}>
@@ -157,7 +158,11 @@ export function Issuer() {
                         <td>
                           <Status
                             value={issue.status}
-                            label={issueStatusLabels[issue.status]}
+                            label={
+                              issue.status === "submitted" && !issue.included
+                                ? "再取り込み待ち"
+                                : issueStatusLabels[issue.status]
+                            }
                           />
                         </td>
                         <td>

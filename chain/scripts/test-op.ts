@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { parseEnv } from "node:util";
 import {
   createPublicClient,
   createTestClient,
@@ -24,7 +25,7 @@ import { indexerRpc } from "../../services/indexer/src/rpc.ts";
 import { startNode } from "../execution/node.ts";
 import { withCluster } from "../execution/raft.ts";
 import { checkRelay } from "./check-relay.ts";
-import { deploy, initialize } from "./raft-bootstrap.ts";
+import { deploy, finalizeOp, initialize } from "./raft-bootstrap.ts";
 
 await withCluster(async (cluster) => {
   const base = await mkdtemp(join(tmpdir(), "ledgera-op-"));
@@ -64,6 +65,7 @@ await withCluster(async (cluster) => {
     for (const [address, name] of [
       [genesis.registry, "RegistryPredeploy"],
       [admin, "ProxyAdminFixture"],
+      ["0x420000000000000000000000000000000000000F", "FeeOracleFixture"],
     ] as const) {
       const code = JSON.parse(
         await readFile(`contracts/out/OpBootstrap.sol/${name}.json`, "utf8"),
@@ -77,7 +79,16 @@ await withCluster(async (cluster) => {
     });
     const deployment = await deploy(dir, upstream, adminKey);
     assert(deployment.receiptLog);
+    await assert.rejects(readFile(join(dir, "deployments.json")), {
+      code: "ENOENT",
+    });
     await test.mine({ blocks: 128 });
+    await assert.rejects(
+      finalizeOp(dir, upstream, { ...deployment, bootstrapHash: zeroHash }),
+      /reorganized/,
+    );
+    await finalizeOp(dir, upstream, deployment);
+    await finalizeOp(dir, upstream, deployment, true);
     const options = {
       ...genesis,
       port: 0,
@@ -99,6 +110,24 @@ await withCluster(async (cluster) => {
     try {
       for (let i = 0; i < 50 && !instance.leader(); i++) await sleep(100);
       assert(instance.leader());
+      const roles = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
+      const invalid = await privateKeyToAccount(
+        roles.ISSUER_PRIVATE_KEY as Hex,
+      ).signTransaction({
+        chainId: 31337,
+        type: "eip1559",
+        nonce: 0,
+        to: genesis.registry,
+        data: "0x01",
+        gas: 21000n,
+        maxFeePerGas: 5_000_000_000n,
+        maxPriorityFeePerGas: 1n,
+      });
+      await assert.rejects(
+        intentRpc(url)("eth_sendRawTransaction", invalid),
+        /INVALID_TX/,
+      );
+      assert.equal(instance.node.entries.length, 0);
       const snapshot = await test.snapshot();
       const hash = await checkRelay(dir, url, deployment, instance);
       const call = intentRpc(url);

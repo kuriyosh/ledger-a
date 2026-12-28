@@ -40,7 +40,7 @@ import {
   receiptGenesisHash,
   signReceipt,
 } from "../../packages/shared/src/receipt.ts";
-import { type OpConfig, openOp } from "./op.ts";
+import { type OpConfig, OpUnavailable, openOp, RpcError } from "./op.ts";
 import { Journal } from "./raft.ts";
 
 export type Submission = { raw: Hex; receivedAtMs: number };
@@ -317,22 +317,16 @@ export async function openSequencer(
       (funds.get(sender) ?? 0n) +
       tx.gas * (tx.maxFeePerGas ?? 0n) +
       (tx.value ?? 0n);
-    if (!replay) {
+    if (!replay && op) {
+      const error = await op.admissionError(sender, tx, total);
+      if (error) throw new InvalidRequest(error);
+    } else if (!replay) {
       const state = await account(sender, undefined, raw).catch((error) => {
         if (error instanceof InvalidRequest)
           throw new InvalidRequest("INVALID_TX");
         throw error;
       });
       if (!state.eligible) throw new InvalidRequest("SENDER_NOT_ALLOWED");
-      if (op) {
-        if (state.nonce !== tx.nonce)
-          throw new InvalidRequest("OP_NONCE_CONFLICT");
-        const head = await op.block("latest");
-        if (tx.gas > BigInt(head.gasLimit))
-          throw new InvalidRequest("GAS_LIMIT_TOO_HIGH");
-        if ((tx.maxFeePerGas ?? 0n) < BigInt(head.baseFeePerGas))
-          throw new InvalidRequest("MAX_FEE_TOO_LOW");
-      }
       if (BigInt(state.balance) < total)
         throw new InvalidRequest("INSUFFICIENT_FUNDS");
     }
@@ -801,7 +795,12 @@ export async function openSequencer(
     tail = result.then(
       () => {},
       (error) => {
-        if (!stopped && !(error instanceof InvalidRequest)) {
+        if (
+          !stopped &&
+          !(error instanceof InvalidRequest) &&
+          !(error instanceof OpUnavailable) &&
+          !(error instanceof RpcError)
+        ) {
           console.error("Execution halted:", error);
           close();
         }

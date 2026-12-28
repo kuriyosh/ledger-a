@@ -11,7 +11,8 @@ import {
   parseEther,
 } from "viem";
 import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
-import { deploy, initialize } from "./raft-bootstrap.ts";
+import { readDeployment } from "../../packages/config/src/deployment.ts";
+import { deploy, finalizeOp, initialize } from "./raft-bootstrap.ts";
 
 const dir = "chain/runtime/op";
 const url = process.env.OP_RPC_URL;
@@ -40,7 +41,14 @@ if (!existsSync(dir)) {
 const config = JSON.parse(await readFile(`${dir}/genesis.json`, "utf8"));
 assert.equal(config.opGenesis, genesisHash);
 assert.equal(config.relayers[0], admin.address);
-assert(!existsSync(`${dir}/deployments.json`), "Already deployed");
+const manifest = `${dir}/deployments.json`;
+if (existsSync(manifest)) {
+  const existing = await readDeployment(manifest);
+  assert.equal(existing.chainId, chainId);
+  assert.equal(existing.receiptLog, config.receiptLog);
+  await finalizeOp(dir, url, existing, true);
+  process.exit(0);
+}
 if (
   !(await client.getTransactionCount({
     address: admin.address,
@@ -65,4 +73,4 @@ if (
     );
   }
 }
-await deploy(dir, url, adminKey);
+await finalizeOp(dir, url, await deploy(dir, url, adminKey));

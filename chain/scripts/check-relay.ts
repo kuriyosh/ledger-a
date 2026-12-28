@@ -28,6 +28,7 @@ import {
   sign,
   validateCalls,
 } from "../../packages/shared/src/intent.ts";
+import { feeCap } from "../../packages/shared/src/op-fee.ts";
 import type { startNode } from "../execution/node.ts";
 export async function checkRelay(
   dir: string,
@@ -113,7 +114,10 @@ export async function checkRelay(
     type: "eip1559",
     gas: BigInt(gas),
     nonce: 0,
-    maxFeePerGas: deployment.environment === "op" ? 5_000_000_000n : 1n,
+    maxFeePerGas:
+      deployment.environment === "op"
+        ? feeCap(BigInt(await call<Hex>("eth_gasPrice")))
+        : 1n,
     maxPriorityFeePerGas: 1n,
   });
   await assert.rejects(

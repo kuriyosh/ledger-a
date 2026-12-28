@@ -114,6 +114,7 @@ export function auditSource(deployment: Deployment, url: string) {
       return {
         ...domain,
         genesisHash: receiptGenesisHash(domain),
+        ...(deployment.environment === "op" && { commitDeadlineMs: 120_000n }),
         receiptSigner: deployment.receiptSigner,
       };
     },

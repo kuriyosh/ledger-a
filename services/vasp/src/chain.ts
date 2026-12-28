@@ -33,7 +33,20 @@ export function registryChain(
       args: [address],
       ...(blockHash && { blockHash, requireCanonical: true }),
     });
+  async function signAdmin(
+    id: string,
+    call: Parameters<typeof reader.sign>[2],
+  ) {
+    const head = await client.getBlock({ blockTag: "latest" });
+    const prevChainHash = await reader.chainHash(admin.address, head.hash);
+    return reader.sign(admin, id, call, undefined, {
+      number: head.number,
+      hash: head.hash,
+      prevChainHash,
+    });
+  }
   return {
+    signAdmin,
     client,
     account,
     reader,
@@ -57,11 +70,14 @@ export function registryChain(
       validUntil: Date,
       id: string,
     ) {
-      if (
-        action !== "register" &&
-        (await account(address)).status === (action === "suspend" ? 2 : 1)
-      )
-        return;
+      if (action !== "register") {
+        const final = await client.getBlock({ blockTag: "finalized" });
+        if (
+          (await account(address, final.hash)).status ===
+          (action === "suspend" ? 2 : 1)
+        )
+          return;
+      }
       const data =
         action === "register"
           ? encodeFunctionData({
@@ -84,19 +100,23 @@ export function registryChain(
                 functionName: "reinstateAccount",
                 args: [address],
               });
-      const { request } = await reader.sign(admin, id, {
+      const { request } = await signAdmin(id, {
         to: registry,
         data,
         gas: 400000n,
       });
       return { payload: request };
     },
-    async balances(address: Address) {
+    async balances(address: Address, at?: Hex) {
+      const blockHash =
+        at ?? (await client.getBlock({ blockTag: "finalized" })).hash;
       const read = (token: Address) =>
         client.readContract({
           address: token,
           abi: ledgerTokenAbi,
           functionName: "balanceOf",
+          blockHash,
+          requireCanonical: true,
           args: [address],
         });
       const [jpy, usd, usdc] = await Promise.all([

@@ -302,6 +302,24 @@ export function intentStore(
         throw new ServiceError("UNAUTHORIZED", "Audit key required", 401);
       await next();
     });
+    app.get(`${root}/:id/rejection`, async (c) => {
+      const id = z.uuidv7().parse(c.req.param("id"));
+      const [row] = (
+        await db.execute<{ body: RelayBody }>(sql`
+        select body from intents join intent_results using(id)
+        where id=${id} and result->>'kind'='rejected'`)
+      ).rows;
+      if (!row) throw new ServiceError("NOT_FOUND", "Missing rejection", 404);
+      // A signed Forwarder call must not leave the relaying path while still executable.
+      const final = await rpc<{ timestamp: Hex }>(
+        "eth_getBlockByNumber",
+        "finalized",
+        false,
+      );
+      if (BigInt(final.timestamp) <= BigInt(row.body.intent.deadline))
+        return c.json({ pending: true });
+      return c.json({ input: row.body.input });
+    });
     app.get(root, async (c) => {
       const query = z
         .object({ after: z.uuidv7().optional() })

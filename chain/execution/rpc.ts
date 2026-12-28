@@ -477,6 +477,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
           lastSeq: String(node.entries.length),
           lastCommittedSeq: String(node.entries.length - node.pending()),
           queueLength: node.pending(),
+          blocked: node.op?.blocked(),
         });
       if (url.pathname === "/v1/log/head")
         return send(200, {

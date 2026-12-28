@@ -16,6 +16,9 @@ export const deploymentSchema = z
   .object({
     environment: z.enum(["raft", "op"]),
     receiptLog: address.optional(),
+    bootstrapHash: z
+      .templateLiteral(["0x", z.string().regex(/^[0-9a-f]{64}$/)])
+      .optional(),
     chainId: z.int().positive(),
     receiptSigner: address,
     relay: z.object({
@@ -51,7 +54,9 @@ export const deploymentSchema = z
   .refine(
     (value) =>
       value.environment === "op"
-        ? !!value.receiptLog && value.auditStartBlock > value.enforcementBlock
+        ? !!value.bootstrapHash &&
+          !!value.receiptLog &&
+          value.auditStartBlock > value.enforcementBlock
         : !value.receiptLog && value.auditStartBlock === 1,
     "Invalid chain audit configuration",
   );

@@ -137,6 +137,40 @@ test.skipIf(!connection)(
       ).rejects.toMatchObject({ code: "ACCOUNT_FROZEN" });
       expect(await store.nextRegistryRequest()).toBeUndefined();
       expect((await store.customer(rejected.id)).kycStatus).toBe("error");
+      const waiting = await store.createCustomer({
+        ...person,
+        email: "waiting@example.invalid",
+      });
+      intents.finality.mockResolvedValue(null);
+      await expect(
+        service.mutate(waiting.id, "register", requestId()),
+      ).rejects.toMatchObject({ code: "REGISTRY_PENDING" });
+      const freeze = requestId();
+      await expect(
+        service.mutate(first.id, "suspend", freeze),
+      ).rejects.toMatchObject({ code: "REGISTRY_OPERATION_PENDING" });
+      const build = chain.build.getMockImplementation();
+      if (!build) throw Error("Missing registry mock");
+      chain.build.mockImplementationOnce(async (action, address) => {
+        const { payload } = await build(action, address);
+        return {
+          payload: {
+            ...payload,
+            prevChainHash:
+              `0x${"1".repeat(64)}` as typeof payload.prevChainHash,
+          },
+        };
+      });
+      await expect(
+        service.mutate(first.id, "suspend", freeze),
+      ).rejects.toMatchObject({ code: "REGISTRY_PENDING" });
+      expect((await store.nextRegistryRequest())?.action).toBe("suspend");
+      expect((await store.nextRegistryRequest(first.id))?.customerId).toBe(
+        waiting.id,
+      );
+      await expect(
+        service.mutate(first.id, "reinstate", requestId()),
+      ).rejects.toMatchObject({ code: "REGISTRY_OPERATION_PENDING" });
     } finally {
       await a.close();
       await b.close();

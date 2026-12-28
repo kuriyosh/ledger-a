@@ -47,13 +47,15 @@ mise run status
 mise run app-up
 ```
 
-[Web](http://127.0.0.1:13000/) のネットワーク欄で Unsafe、Safe、Finalized を区別して確認できます。初回の業務操作は、配備の最終ブロック（`chain/runtime/op/deployments.json` の `auditStartBlock - 1`）が Finalized になってから始めてください。L2 読み取り RPC は `127.0.0.1:8545`、受付用 RPC は `127.0.0.1:18545` です。
+[Web](http://127.0.0.1:13000/) のネットワーク欄で Unsafe、Safe、Finalized を区別して確認できます。`l2-bootstrap` は配備の最終ブロックが Finalized になるまで待ち、正規チェーン上のハッシュを確認してから `chain/runtime/op/deployments.json` を作成します。1 時間以内に確定しない場合や配備中に再編成が起きた場合は、Batcher と `mise run status` を確認し、同じ鍵・作業ディレクトリで `l2-bootstrap` を再実行してください。L2 読み取り RPC は `127.0.0.1:8545`、受付用 RPC は `127.0.0.1:18545` です。
 
 停止は `mise run app-down`、`mise run chain-down` の順です。再開時は `chain-up`、`app-up` のみを実行します。3 台構成の起動手順は [OP Stack DevNet](docs/op-stack.md) を参照してください。
 
 ### Sepolia に送信しないテスト
 
 `mise run test-op` は一時的な Anvil と etcd を起動し、テスト用のプロキシで L2 配備、署名付き代理送信、再編成後の再送、確定待ち、受付証のオンチェーン記録を検証します。実際の OP ノードやバッチ投稿は検証しません。
+
+`mise run test-op-reth` は、`mise run chain-image` で作成したフォーク版 op-reth を一時コンテナの開発モードで起動します。テスト用の Genesis とプロキシを使い、KYC による未登録口座の拒否、代理送信、確定ブロックでの事前実行、Deposit の識別、受付ログの照合を検証します。確定高は開発モードで進めるため、L1 への投稿・再導出や HA 切替は対象外です。
 
 ## Raft 開発ネットワーク
 
@@ -124,7 +126,7 @@ mise run test-contracts
 mise run test-integration
 ```
 
-DB の結合テストには、テストごとに空の PostgreSQL データベースを用意します。`TEST_VASP_DATABASE_URL`、`TEST_VASP_TRANSFERS_DATABASE_URL`、`TEST_INDEXER_DATABASE_URL`、`TEST_AUDITOR_DATABASE_URL` にそれぞれ別の接続先を指定してください。未設定の DB テストはスキップされます。
+DB の結合テストには、テストごとに空の PostgreSQL データベースを用意します。`TEST_VASP_DATABASE_URL`、`TEST_VASP_TRANSFERS_DATABASE_URL`、`TEST_INDEXER_DATABASE_URL`、`TEST_AUDITOR_DATABASE_URL`、`TEST_GATEWAY_DATABASE_URL`、`TEST_DEMO_DATABASE_URL` にそれぞれ別の接続先を指定してください。未設定の DB テストはスキップされます。
 
 | コマンド | 対象と影響 |
 | --- | --- |

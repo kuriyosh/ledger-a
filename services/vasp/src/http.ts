@@ -79,7 +79,7 @@ const registryActions = ["register", "suspend", "reinstate"] as const;
 export function vaspApp(
   store: VaspStore,
   service: ReturnType<typeof customerService>,
-  chain: Pick<ReturnType<typeof registryChain>, "balances">,
+  chain: Pick<ReturnType<typeof registryChain>, "balances" | "reader">,
   adminToken: string,
   transfers: ReturnType<typeof transferService>,
   travelRule: ReturnType<typeof travelRuleService>,
@@ -150,6 +150,10 @@ export function vaspApp(
     const customer = await session(context.req.header("Authorization"));
     if (!customer.address)
       return context.json({ tJPY: "0", tUSD: "0", mockUsdc: "0" });
+    if (context.req.query("details") === "1")
+      return context.json(
+        await store.walletSummary(customer.id, customer.address, chain),
+      );
     return context.json(await chain.balances(customer.address));
   });
   app.post("/v1/me/transfers", async (context) => {

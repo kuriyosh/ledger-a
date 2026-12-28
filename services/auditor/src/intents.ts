@@ -8,11 +8,13 @@ import {
   digest,
   intentRpc,
   signedIntent,
+  validateCalls,
   verify,
   verifyIntent,
 } from "@ledgera/shared/intent";
 import { IntentBook } from "@ledgera/shared/intent-book";
 import { hashReceiptDigest } from "@ledgera/shared/receipt";
+import { simulateRelay } from "@ledgera/shared/revert";
 import { logService, type serviceApp } from "@ledgera/shared/server";
 import { sql } from "drizzle-orm";
 import type { Hex } from "viem";
@@ -67,6 +69,7 @@ export async function auditIntents(
     );
   let book = new IntentBook(network);
   let through = 0;
+  const verifiedRejections = new Set<Hex>();
   const accepted = new Map<number, Hex>();
   async function networkLog() {
     let page = await rpc<Page>(
@@ -157,6 +160,14 @@ export async function auditIntents(
             false,
           );
           assert(anchor && BigInt(anchor.number) <= BigInt(block.number));
+          if (network.environment === "op") {
+            const canonical = await rpc<{ hash: Hex }>(
+              "eth_getBlockByNumber",
+              anchor.number,
+              false,
+            );
+            assert.equal(canonical.hash, event.proof.blockHash);
+          }
           if (event.kind === "expired") {
             const state = book.states.get(event.proof.intentHash);
             assert(
@@ -214,6 +225,36 @@ export async function auditIntents(
         seen.add(intentHash);
         const state = book.get(intent);
         if (state) assert.equal(state.ack.intentHash, intentHash);
+        if (
+          network.environment === "op" &&
+          state?.result?.kind === "rejected" &&
+          !verifiedRejections.has(intentHash)
+        ) {
+          const { proof } = state.result;
+          const evidence = await get(`/${intent.requestId}/rejection`);
+          if (evidence.pending) {
+            pending.push({
+              requestId: intent.requestId,
+              reason: "REJECTION_REPLAY_PENDING",
+              overdue: false,
+            });
+            continue;
+          }
+          const { gas } = await validateCalls(network, {
+            intent,
+            input: evidence.input,
+          });
+          assert.equal(gas, proof.gasLimit);
+          const reverted = await simulateRelay(
+            rpc,
+            network,
+            evidence.input,
+            gas,
+            proof.blockHash,
+          );
+          assert.equal(reverted?.code, proof.errorCode);
+          verifiedRejections.add(intentHash);
+        }
         if (!state?.result) {
           const reason = !state
             ? "NOT_ACKNOWLEDGED"
@@ -294,6 +335,7 @@ export async function auditIntents(
       summary = { status: "unverified" };
       book = new IntentBook(network);
       accepted.clear();
+      verifiedRejections.clear();
       through = 0;
       if (!signal.aborted)
         logService("auditor", "error", "Intent checkpoint not verified", null);

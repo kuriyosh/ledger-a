@@ -1,15 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import {
-  currencyRegistryAbi,
-  exchangeExecutorAbi,
-  exchangeRegistryAbi,
-  kycRegistryAbi,
-  ledgerForwarderAbi,
-  ledgerTokenAbi,
-  mockUsdcAbi,
-} from "@ledgera/abis";
+import { kycRegistryAbi } from "@ledgera/abis";
 import { readDeployment } from "@ledgera/config";
 import { databaseUrl, openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
@@ -24,6 +16,8 @@ import {
   validateCalls,
   verifyIntent,
 } from "@ledgera/shared/intent";
+import { dataFee, feeCap } from "@ledgera/shared/op-fee";
+import { preflight } from "@ledgera/shared/revert";
 import {
   logService,
   serverEnv,
@@ -31,16 +25,10 @@ import {
   startService,
 } from "@ledgera/shared/server";
 import { sql } from "drizzle-orm";
-import {
-  createPublicClient,
-  decodeErrorResult,
-  type Hex,
-  http,
-  keccak256,
-  toHex,
-} from "viem";
+import { createPublicClient, type Hex, http, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
+import { reserve } from "./budget.ts";
 
 const env = serverEnv
   .extend({
@@ -80,43 +68,6 @@ function authenticate(header: string | undefined, id: number) {
   const key = keys.get(id);
   if (!key || header !== `Bearer ${key}`)
     throw new ServiceError("UNAUTHORIZED", "Invalid VASP", 401);
-}
-function reason(data?: Hex): import("@ledgera/shared/intent").RejectionCode {
-  if (data)
-    try {
-      const { errorName } = decodeErrorResult({
-        abi: [
-          ...ledgerTokenAbi,
-          ...kycRegistryAbi,
-          ...exchangeExecutorAbi,
-          ...exchangeRegistryAbi,
-          ...currencyRegistryAbi,
-          ...mockUsdcAbi,
-          ...ledgerForwarderAbi,
-        ],
-        data,
-      });
-      switch (errorName) {
-        case "ERC20InsufficientBalance":
-          return "INSUFFICIENT_BALANCE";
-        case "InsufficientUnfrozenBalance":
-          return "INSUFFICIENT_AVAILABLE_BALANCE";
-        case "AccountFrozen":
-          return "ACCOUNT_FROZEN";
-        case "AccountNotEligible":
-        case "SignerNotAllowed":
-          return "ACCOUNT_NOT_ELIGIBLE";
-        case "Unavailable":
-          return "SWAP_UNAVAILABLE";
-        case "LimitExceeded":
-          return "QUOTE_CHANGED";
-        case "ERC20InsufficientAllowance":
-          return "INSUFFICIENT_ALLOWANCE";
-        case "InvalidChainHash":
-          return "INVALID_CHAIN_HASH";
-      }
-    } catch {}
-  return "EXECUTION_REVERTED";
 }
 type Signed = {
   intentHash: Hex;
@@ -182,22 +133,6 @@ async function recover() {
   );
   if (rows[0]) await submit(rows[0].submission);
 }
-async function reserve(body: RelayBody, gas: bigint) {
-  const { intentHash, intent } = body;
-  const { vaspId, requestId } = intent;
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${vaspId})`);
-    const result = await tx.execute(
-      sql`insert into relays(hash,vasp_id,request_id,payer,reserved) select ${intentHash},${vaspId},${requestId},${payer},${gas} from relays where vasp_id=${vaspId} and (cost is null or created_at>=date_trunc('day',now())) having count(*)<${env.DAILY_COUNT} and coalesce(sum(coalesce(cost,reserved)),0)+${gas}<=${String(env.DAILY_WEI)} on conflict do nothing returning hash`,
-    );
-    return (
-      !!result.rowCount ||
-      !!(
-        await tx.execute(sql`select hash from relays where hash=${intentHash}`)
-      ).rowCount
-    );
-  });
-}
 async function processRelay(body: RelayBody) {
   const { intentHash, intent, signature, input } = body;
   const { state: old } = await lookup(intentHash);
@@ -240,9 +175,6 @@ async function processRelay(body: RelayBody) {
   });
   if (owner.vaspId !== intent.vaspId)
     throw new ServiceError("INVALID_SENDER", "Wrong VASP", 403);
-  const maxFeePerGas =
-    network.environment === "op" ? 2n * (await client.getGasPrice()) + 1n : 1n;
-  if (!(await reserve(body, BigInt(gas) * maxFeePerGas))) return { state };
   const to = network.relay.forwarder;
   let response: Awaited<ReturnType<typeof finish>> = { state };
   await withPayer(async () => {
@@ -253,16 +185,50 @@ async function processRelay(body: RelayBody) {
       return;
     }
     const anchor = await client.getBlock({ blockTag: "finalized" });
+    const op = network.environment === "op";
+    const maxFeePerGas = op ? feeCap(await client.getGasPrice()) : 1n;
+    const nonce = await client.getTransactionCount({
+      address: payer,
+      blockTag: "pending",
+    });
+    const transaction = {
+      type: "eip1559",
+      chainId: network.chainId,
+      to,
+      gas: BigInt(gas),
+      data: input,
+      nonce,
+      maxFeePerGas,
+      maxPriorityFeePerGas: 1n,
+    } as const;
+    const l1Fee = op ? await dataFee(rpc, transaction) : 0n;
+    if (
+      !(await reserve(
+        db,
+        env,
+        payer,
+        body,
+        transaction.gas * maxFeePerGas + l1Fee,
+      ))
+    )
+      return;
+    let decision: Awaited<ReturnType<typeof preflight>>;
     try {
-      await rpc(
-        "eth_call",
-        { from: payer, to, gas: toHex(gas), value: "0x0", data: input },
-        "pending",
+      decision = await preflight(
+        rpc,
+        network,
+        input,
+        gas,
+        op ? anchor.hash : undefined,
       );
     } catch (error) {
       if (error instanceof RpcFailure && error.code === -32002) return;
-      if (!(error instanceof RpcFailure && error.code === 3)) throw error;
+      throw error;
+    }
+    if (decision === "defer") return;
+    if (decision !== "ready") {
       if (
+        !op &&
         (await client.getBlock({ blockTag: "finalized" })).hash !== anchor.hash
       )
         return;
@@ -270,7 +236,7 @@ async function processRelay(body: RelayBody) {
         intentHash,
         blockHash: anchor.hash,
         gasLimit: gas,
-        errorCode: reason(error.data),
+        errorCode: decision,
       };
       response = await finish(
         await rpc<IntentState>("ledgera_rejectIntent", {
@@ -283,20 +249,7 @@ async function processRelay(body: RelayBody) {
       );
       return;
     }
-    const nonce = await client.getTransactionCount({
-      address: payer,
-      blockTag: "pending",
-    });
-    const rawTx = await account.signTransaction({
-      type: "eip1559",
-      chainId: network.chainId,
-      to,
-      gas: BigInt(gas),
-      data: input,
-      nonce,
-      maxFeePerGas,
-      maxPriorityFeePerGas: 1n,
-    });
+    const rawTx = await account.signTransaction(transaction);
     const signed = {
       intentHash,
       rawTx,

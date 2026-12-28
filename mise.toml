@@ -169,6 +169,11 @@ depends = ["generate-abis"]
 tools = { etcd = "3.6.15" }
 run = ["forge build --root contracts test/OpBootstrap.sol", "node chain/scripts/test-op.ts"]
 
+[tasks.test-op-reth]
+depends = ["generate-abis"]
+tools = { etcd = "3.6.15" }
+run = ["forge build --root contracts test/OpBootstrap.sol", "node chain/scripts/test-op-reth.ts"]
+
 [tasks.raft-build]
 tools = { rust = "1.98.1" }
 run = "cargo build --locked --manifest-path chain/execution/Cargo.toml --target-dir chain/execution/target"

@@ -4,6 +4,12 @@ pragma solidity 0.8.28;
 import {Proxy} from "@openzeppelin/contracts/proxy/Proxy.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 
+contract FeeOracleFixture {
+    function getL1Fee(bytes calldata) external pure returns (uint256) {
+        return 1000;
+    }
+}
+
 contract RegistryPredeploy is Proxy {
     function upgrade(address implementation, bytes calldata init) external {
         require(msg.sender == 0x4200000000000000000000000000000000000018);

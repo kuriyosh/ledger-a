@@ -1,10 +1,12 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
 import type { rawSequencer } from "@ledgera/shared/sequencer";
-import { eq } from "drizzle-orm";
+import { logService } from "@ledgera/shared/server";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   type Address,
   bytesToHex,
@@ -56,7 +58,8 @@ export function mintChain(
 
   return {
     client,
-    latest: () => client.getBlockNumber({ cacheTime: 0 }),
+    finalized: async () =>
+      (await client.getBlock({ blockTag: "finalized" })).number,
     async verify() {
       if ((await client.getChainId()) !== deployment.chainId)
         throw new Error("Demo chain ID differs from the deployment");
@@ -113,11 +116,12 @@ export function mintChain(
     async receipt(hash: Hex) {
       try {
         const result = await client.getTransactionReceipt({ hash });
+        const finalized = result.blockNumber <= (await this.finalized());
         if (
           (await client.getBlock({ blockNumber: result.blockNumber })).hash ===
           result.blockHash
         )
-          return result;
+          return { ...result, finalized };
       } catch (error) {
         if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
       }
@@ -188,6 +192,32 @@ export function mintService(
   chain: ReturnType<typeof mintChain>,
   sequencer: ReturnType<typeof rawSequencer>,
 ) {
+  async function observe(
+    request: Mint,
+    receipt: Awaited<ReturnType<typeof chain.receipt>>,
+  ) {
+    if (!receipt && request.status === "pending") return;
+    const status = receipt?.finalized
+      ? receipt.status === "success"
+        ? "confirmed"
+        : "failed"
+      : "submitted";
+    const blockHash = receipt ? toBytes(receipt.blockHash) : null;
+    if (
+      request.status !== status ||
+      request.blockHash?.toString("hex") !== blockHash?.toString("hex")
+    )
+      await database.db
+        .update(mintRequests)
+        .set({ status, blockHash })
+        .where(
+          and(
+            eq(mintRequests.id, request.id),
+            eq(mintRequests.status, request.status),
+          ),
+        );
+    return status;
+  }
   async function settle(request: Mint) {
     const txHash = bytesToHex(request.txHash);
     const pending = () =>
@@ -198,8 +228,14 @@ export function mintService(
       new ServiceError("MINT_FAILED", "取引に失敗しました。", 422, {
         txHash,
       });
+    if (request.status === "confirmed")
+      return { txHash, status: request.status };
+    if (request.status === "failed") throw failed();
     let receipt = await chain.receipt(txHash);
-    if (!receipt && request.status === "failed") throw failed();
+    if (!receipt && request.status === "submitted") {
+      await observe(request, undefined);
+      return { txHash, status: request.status };
+    }
     if (!receipt) {
       const decision = await sequencer.submit({
         txHash,
@@ -222,11 +258,8 @@ export function mintService(
         throw pending();
       }
     }
-    const status = receipt.status === "success" ? "confirmed" : "failed";
-    await database.db
-      .update(mintRequests)
-      .set({ status, blockHash: toBytes(receipt.blockHash) })
-      .where(eq(mintRequests.id, request.id));
+    const status = await observe(request, receipt);
+    if (!status) throw pending();
     if (status === "failed") throw failed();
     return { txHash, status };
   }
@@ -253,6 +286,30 @@ export function mintService(
   }
 
   return {
+    async reconcile() {
+      const rows = await database.db
+        .select()
+        .from(mintRequests)
+        .where(inArray(mintRequests.status, ["pending", "submitted"]));
+      for (const row of rows) {
+        await observe(row, await chain.receipt(bytesToHex(row.txHash)));
+      }
+    },
+    async poll(signal: AbortSignal) {
+      while (!signal.aborted) {
+        try {
+          await this.reconcile();
+        } catch {
+          logService(
+            "demo-tools",
+            "error",
+            "Mint reconciliation pending",
+            null,
+          );
+        }
+        await sleep(3000, undefined, { signal }).catch(() => {});
+      }
+    },
     async resume(key: string, input: OperationInput) {
       const record = await existing(key, input);
       return record ? settle(record) : undefined;

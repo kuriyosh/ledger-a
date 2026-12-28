@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  type AccessList,
   type Address,
   decodeEventLog,
   decodeFunctionResult,
@@ -9,9 +10,15 @@ import {
   keccak256,
   type LocalAccount,
   parseAbi,
+  type TransactionSerializableEIP1559,
   toHex,
 } from "viem";
 import { kycRegistryAbi } from "../../packages/abis/src/index.ts";
+import {
+  dataFee,
+  feeCap,
+  minProtocolFee,
+} from "../../packages/shared/src/op-fee.ts";
 import type { Admission } from "./sequencer.ts";
 
 const logAbi = parseAbi([
@@ -21,6 +28,20 @@ const logAbi = parseAbi([
   "function commit(uint64,uint64,bytes32)",
   "event Committed(uint64 fromSeq,uint64 toSeq,bytes32 headHash)",
 ]);
+export function intrinsicGas(data: Hex = "0x", list: AccessList = []) {
+  let tokens = 0n;
+  for (let i = 2; i < data.length; i += 2)
+    tokens += data.slice(i, i + 2) === "00" ? 1n : 4n;
+  const access = list.reduce(
+    (gas, entry) => gas + 2400n + 1900n * BigInt(entry.storageKeys.length),
+    0n,
+  );
+  const standard = tokens * 4n + access;
+  const floor = tokens * 10n;
+  return 21000n + (floor > standard ? floor : standard);
+}
+
+export class OpUnavailable extends Error {}
 export class RpcError extends Error {
   code: number;
   data?: unknown;
@@ -54,14 +75,23 @@ async function rpc<T>(
   method: string,
   params: unknown[] = [],
 ): Promise<T> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal: AbortSignal.timeout(4000),
-  });
-  assert(response.ok, "OP RPC unavailable");
-  const reply = await response.json();
+  let reply: {
+    id: number;
+    result: T;
+    error?: ConstructorParameters<typeof RpcError>[0];
+  };
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    reply = await response.json();
+  } catch (cause) {
+    throw new OpUnavailable("OP RPC unavailable", { cause });
+  }
   if (reply.error) throw new RpcError(reply.error);
   assert(reply.id === 1 && "result" in reply);
   return reply.result;
@@ -83,7 +113,8 @@ export async function openOp(
         ).catch(() => false),
       ),
     );
-    assert.equal(flags.filter(Boolean).length, 1, "No unique OP leader");
+    if (flags.filter(Boolean).length !== 1)
+      throw new OpUnavailable("No unique OP leader");
     return `http://op-reth-${flags.indexOf(true) + 1}:8545`;
   }
   let url = await leader();
@@ -110,20 +141,21 @@ export async function openOp(
     );
   }
   await check(url);
-  const call = (to: Address, data: Hex, tag = "latest") =>
+  type BlockTag = string | { blockHash: Hex; requireCanonical: true };
+  const call = (to: Address, data: Hex, tag: BlockTag = "latest") =>
     request<Hex>("eth_call", { to, data }, tag);
-  const nonce = async (address: Address, tag: string) =>
+  const nonce = async (address: Address, tag: BlockTag) =>
     Number(await request<Hex>("eth_getTransactionCount", address, tag));
-  async function account(address: Address) {
+  async function account(address: Address, tag: BlockTag = "latest") {
     const fn = {
       abi: kycRegistryAbi,
       functionName: "isActive",
       args: [address],
     } as const;
     const [balance, count, eligible] = await Promise.all([
-      request<Hex>("eth_getBalance", address, "latest"),
-      nonce(address, "latest"),
-      call(registry, encodeFunctionData(fn)),
+      request<Hex>("eth_getBalance", address, tag),
+      nonce(address, tag),
+      call(registry, encodeFunctionData(fn), tag),
     ]);
     return {
       balance,
@@ -131,6 +163,29 @@ export async function openOp(
       eligible: decodeFunctionResult({ ...fn, data: eligible }),
       code: "0x" as Hex,
     };
+  }
+  async function admissionError(
+    sender: Address,
+    tx: TransactionSerializableEIP1559,
+    total: bigint,
+  ) {
+    // Contract creation is confined to bootstrap, before the journal starts.
+    if (!tx.to || !tx.gas || tx.gas < intrinsicGas(tx.data, tx.accessList))
+      return "INVALID_TX";
+    const head = await block("latest");
+    if (tx.gas > 16_777_216n || tx.gas > BigInt(head.gasLimit))
+      return "GAS_LIMIT_TOO_HIGH";
+    const price = tx.maxFeePerGas ?? 0n;
+    if (price < minProtocolFee || price < BigInt(head.baseFeePerGas))
+      return "MAX_FEE_TOO_LOW";
+    const at = { blockHash: head.hash, requireCanonical: true } as const;
+    const [state, fee] = await Promise.all([
+      account(sender, at),
+      dataFee(request, tx, at),
+    ]);
+    if (!state.eligible) return "SENDER_NOT_ALLOWED";
+    if (state.nonce !== tx.nonce) return "OP_NONCE_CONFLICT";
+    if (BigInt(state.balance) < total + fee) return "INSUFFICIENT_FUNDS";
   }
   async function canonical(hash: Hex) {
     const receipt = await request<Receipt | null>(
@@ -220,7 +275,7 @@ export async function openOp(
       nonce: n,
       to: config.receiptLog,
       gas: 150000n,
-      maxFeePerGas: 2n * BigInt(head.baseFeePerGas) + 1n,
+      maxFeePerGas: feeCap(BigInt(await request<Hex>("eth_gasPrice"))),
       maxPriorityFeePerGas: 1n,
       data: encodeFunctionData({
         abi: logAbi,
@@ -236,6 +291,7 @@ export async function openOp(
   }
   let last: Receipt | undefined;
   let retry = 0;
+  let blocked: { seq: number; txHash: Hex; reason: string } | undefined;
   let cursor = 0;
   async function pump(
     entries: Admission[],
@@ -249,6 +305,7 @@ export async function openOp(
     }
     // An unsafe inclusion may disappear on L1 derivation or conductor failover.
     if (last && (await block(last.blockNumber))?.hash !== last.blockHash) {
+      blocked = undefined;
       positions.clear();
       cursor = 0;
       last = undefined;
@@ -265,14 +322,19 @@ export async function openOp(
               await request("eth_sendRawTransaction", entry.raw),
               entry.txHash,
             );
+            blocked = undefined;
           } catch (error) {
-            if (
-              !(
-                error instanceof RpcError &&
-                /already known|already imported/i.test(error.message)
-              )
-            )
-              throw error;
+            if (!(error instanceof RpcError)) throw error;
+            if (/already known|already imported/i.test(error.message))
+              blocked = undefined;
+            else {
+              blocked = {
+                seq: entry.seq,
+                txHash: entry.txHash,
+                reason: error.message,
+              };
+              console.error("OP submission blocked", blocked);
+            }
           }
         }
         break;
@@ -284,6 +346,7 @@ export async function openOp(
               Number(receipt.transactionIndex) > Number(last.transactionIndex)),
           "OP receipt order conflict",
         );
+      blocked = undefined;
       positions.set(entry.txHash, {
         height: Number(receipt.blockNumber),
         index: Number(receipt.transactionIndex),
@@ -295,5 +358,15 @@ export async function openOp(
     await commit(entries, cursor);
     return cursor;
   }
-  return { block, request, account, call, wait, commitments, pump };
+  return {
+    block,
+    request,
+    account,
+    admissionError,
+    call,
+    wait,
+    commitments,
+    pump,
+    blocked: () => blocked,
+  };
 }

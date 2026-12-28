@@ -36,7 +36,7 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
   });
   const issue = useMutation({
     mutationFn: ({ token, amount, key }: Issue) =>
-      api<{ txHash: string }>(
+      api<{ txHash: string; status: "submitted" | "confirmed" }>(
         "demo",
         `${path}/issue`,
         jsonPost({ token, amount: baseAmount(amount), requestId: key }),
@@ -67,7 +67,7 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
               {shortAddress(treasury.data.address)}
             </code>
           </dd>
-          <dt>自己勘定残高</dt>
+          <dt>自己勘定残高（確定済み）</dt>
           <dd>
             {walletTokens.map((token) => (
               <div key={token}>
@@ -117,7 +117,10 @@ export function DemoTreasury({ bank }: { bank: "a" | "b" }) {
       </form>
       {issue.data && (
         <p role="status">
-          発行完了：{issue.variables.amount} {issue.variables.token}{" "}
+          {issue.data.status === "confirmed"
+            ? "発行確定"
+            : "発行受付済み（確定状況は発行履歴で確認）"}
+          ：{issue.variables.amount} {issue.variables.token}{" "}
           <code>{shortAddress(issue.data.txHash)}</code>
         </p>
       )}

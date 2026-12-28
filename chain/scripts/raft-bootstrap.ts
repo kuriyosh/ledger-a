@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseEnv } from "node:util";
 import {
   type Abi,
@@ -18,7 +19,10 @@ import {
   zeroAddress,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { deploymentSchema } from "../../packages/config/src/deployment.ts";
+import {
+  type Deployment,
+  deploymentSchema,
+} from "../../packages/config/src/deployment.ts";
 
 const opRegistry = "0x4200000000000000000000000000000000000700";
 const proxyAdmin = "0x4200000000000000000000000000000000000018";
@@ -361,6 +365,7 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
   );
   const deployment = deploymentSchema.parse({
     environment: opGenesis ? "op" : "raft",
+    ...(opGenesis && { bootstrapHash: receipts.at(-1)?.blockHash }),
     receiptLog,
     relay,
     chainId,
@@ -380,12 +385,58 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
     },
     vasps: { network: 0, a: 1, b: 2 },
   });
+  if (opGenesis) {
+    for (const [height, hash] of new Map(
+      receipts.map((r) => [r.blockNumber, r.blockHash]),
+    ))
+      assert.equal(
+        (await client.getBlock({ blockNumber: height })).hash,
+        hash,
+        "Bootstrap reorganized, rerun l2-bootstrap",
+      );
+    return deployment;
+  }
   await writeFile(
     join(dir, "deployments.json"),
     JSON.stringify(deployment, null, 2),
   );
   return deployment;
 }
+export async function finalizeOp(
+  dir: string,
+  url: string,
+  deployment: Deployment,
+  existing = false,
+) {
+  const client = createPublicClient({ transport: http(url), cacheTime: 0 });
+  const blockNumber = BigInt(deployment.auditStartBlock - 1);
+  assert(deployment.environment === "op" && deployment.bootstrapHash);
+  const end = Date.now() + 60 * 60 * 1000;
+  console.log("Waiting for finalized L2 bootstrap block", blockNumber);
+  for (;;) {
+    const final = await client.getBlock({ blockTag: "finalized" });
+    assert.equal(
+      (await client.getBlock({ blockNumber })).hash,
+      deployment.bootstrapHash,
+      "Bootstrap reorganized, rerun l2-bootstrap",
+    );
+    if (final.number >= blockNumber) break;
+    assert(
+      Date.now() < end,
+      "Bootstrap not finalized; check batcher and rerun l2-bootstrap",
+    );
+    await sleep(3000);
+  }
+  if (existing) return;
+  const tmp = join(dir, `deployments.${randomBytes(8).toString("hex")}.tmp`);
+  await writeFile(tmp, JSON.stringify(deployment, null, 2), { flag: "wx" });
+  try {
+    await link(tmp, join(dir, "deployments.json"));
+  } finally {
+    await rm(tmp);
+  }
+}
+
 if (import.meta.main) {
   const dir = "chain/runtime/raft";
   if (process.argv[2] === "init") {
