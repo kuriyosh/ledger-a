@@ -14,12 +14,14 @@
   },
   "dependencies": {
     "@scure/bip39": "1.6.0",
+    "pg": "8.23.1",
     "smol-toml": "1.9.1",
     "viem": "2.58.4"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
     "knip": "6.48.0",
     "typescript": "7.0.2",
     "vitest": "5.1.1"

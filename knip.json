@@ -10,10 +10,11 @@
         "chain/scripts/deploy-l1.ts",
         "chain/scripts/e2e-local.ts",
         "chain/scripts/ha-control.mjs",
+        "chain/scripts/import-journal.ts",
         "chain/scripts/op-bootstrap.ts"
       ],
       "ignore": ["contracts/lib/**"],
-      "ignoreBinaries": ["anvil", "etcd"]
+      "ignoreBinaries": ["anvil"]
     }
   },
   "ignoreIssues": {

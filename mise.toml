@@ -193,12 +193,10 @@ run = "bash chain/scripts/op-app.sh down"
 
 [tasks.test-op]
 depends = ["generate-abis"]
-tools = { etcd = "3.6.15" }
 run = ["forge build --root contracts test/OpBootstrap.sol", "node chain/scripts/test-op.ts"]
 
 [tasks.test-op-reth]
 depends = ["generate-abis"]
-tools = { etcd = "3.6.15" }
 run = ["forge build --root contracts test/OpBootstrap.sol", "node chain/scripts/test-op-reth.ts"]
 
 [tasks.e2e-local]
