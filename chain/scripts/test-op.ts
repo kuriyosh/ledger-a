@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseEnv } from "node:util";
+import { Client } from "pg";
 import {
   createPublicClient,
   createTestClient,
@@ -23,11 +24,11 @@ import {
 } from "../../services/auditor/src/sources.ts";
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
 import { startNode } from "../execution/node.ts";
-import { withCluster } from "../execution/raft.ts";
 import { checkRelay } from "./check-relay.ts";
 import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
+import { withPostgres } from "./test-postgres.ts";
 
-await withCluster(async (cluster) => {
+await withPostgres(async (databaseUrl) => {
   const base = await mkdtemp(join(tmpdir(), "ledgera-op-"));
   const dir = join(base, "op");
   const anvil = spawn(
@@ -100,16 +101,20 @@ await withCluster(async (cluster) => {
         start: deployment.auditStartBlock,
       },
     };
-    const instance = await startNode(
-      await cluster.leader(),
+    let instance = await startNode(
+      databaseUrl,
       genesis.relayers,
       signer,
       options,
     );
     const url = `http://127.0.0.1:${instance.port}`;
     try {
-      for (let i = 0; i < 50 && !instance.leader(); i++) await sleep(100);
-      assert(instance.leader());
+      for (let i = 0; i < 50 && !instance.writable(); i++) await sleep(100);
+      assert(instance.writable());
+      await assert.rejects(
+        startNode(databaseUrl, genesis.relayers, signer, options),
+        /journal already in use/,
+      );
       const roles = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
       const invalid = await privateKeyToAccount(
         roles.ISSUER_PRIVATE_KEY as Hex,
@@ -143,6 +148,25 @@ await withCluster(async (cluster) => {
       assert(Number(settled.blockNumber) > observed.finalized.number);
       assert.equal(await call("ledgera_waitForFinality", hash, 0), null);
       for (let i = 0; i < 50 && instance.node.pending(); i++) await sleep(100);
+      assert.equal(instance.node.pending(), 0);
+      const { entries, book } = instance.node;
+      instance.close();
+      await instance.done;
+      await assert.rejects(
+        startNode(databaseUrl, genesis.relayers, signer, {
+          ...options,
+          relay: { ...options.relay, salt: zeroHash },
+        }),
+        /genesis mismatch/,
+      );
+      instance = await startNode(databaseUrl, genesis.relayers, signer, {
+        ...options,
+        port: instance.port,
+      });
+      assert.deepEqual(instance.node.entries, entries);
+      assert.deepEqual(instance.node.book.records, book.records);
+      for (let i = 0; i < 50 && !instance.writable(); i++) await sleep(100);
+      assert(instance.writable());
       assert.equal(instance.node.pending(), 0);
       await test.revert({ id: snapshot });
       const receipt = await l2.waitForTransactionReceipt({
@@ -182,13 +206,30 @@ await withCluster(async (cluster) => {
         (await rpc.block(receipt.blockNumber)).transactions[0].hash,
         hash,
       );
-      console.log(
-        "OP adapter: bootstrap, relay, reorg replay, finality and on-chain receipt commitment passed",
-      );
     } finally {
       instance.close();
       await instance.done;
     }
+
+    const db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    try {
+      await db.query("DELETE FROM admission.journal WHERE position = 1");
+      await assert.rejects(
+        startNode(databaseUrl, genesis.relayers, signer, options),
+        /Non-contiguous journal/,
+      );
+      await db.query("DELETE FROM admission.journal WHERE position > 0");
+      await assert.rejects(
+        startNode(databaseUrl, genesis.relayers, signer, options),
+        /Lost OP receipt history/,
+      );
+    } finally {
+      await db.end();
+    }
+    console.log(
+      "OP adapter: bootstrap, relay, PostgreSQL restart, reorg replay, finality and journal integrity passed",
+    );
   } finally {
     anvil.kill();
     await rm(base, { recursive: true, force: true });

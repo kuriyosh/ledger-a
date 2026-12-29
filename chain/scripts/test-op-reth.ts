@@ -19,9 +19,9 @@ import { preflight } from "../../packages/shared/src/revert.ts";
 import { auditSource } from "../../services/auditor/src/sources.ts";
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
 import { startNode } from "../execution/node.ts";
-import { withCluster } from "../execution/raft.ts";
 import { checkRelay } from "./check-relay.ts";
 import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
+import { withPostgres } from "./test-postgres.ts";
 
 const docker = (...args: string[]) =>
   execFileSync("docker", args, {
@@ -135,9 +135,9 @@ try {
   );
   const receiptLog = deployment.receiptLog;
   assert(receiptLog);
-  await withCluster(async (cluster) => {
+  await withPostgres(async (databaseUrl) => {
     const instance = await startNode(
-      await cluster.leader(),
+      databaseUrl,
       genesis.relayers.slice(1),
       signer,
       {
@@ -153,8 +153,8 @@ try {
       },
     );
     try {
-      for (let i = 0; i < 60 && !instance.leader(); i++) await sleep(100);
-      assert(instance.leader());
+      for (let i = 0; i < 60 && !instance.writable(); i++) await sleep(100);
+      assert(instance.writable());
       const url = `http://127.0.0.1:${instance.port}`;
       const hash = await checkRelay(dir, url, deployment, instance);
       const receipt = await intentRpc(url)<{ blockNumber: Hex; status: Hex }>(

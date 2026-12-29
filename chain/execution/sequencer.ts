@@ -35,8 +35,8 @@ import {
   signReceipt,
 } from "../../packages/shared/src/receipt.ts";
 import { settlement } from "../../packages/shared/src/settlement.ts";
+import { Journal } from "./journal.ts";
 import { type OpConfig, OpUnavailable, openOp, RpcError } from "./op.ts";
-import { Journal } from "./raft.ts";
 
 export type Submission = { raw: Hex; receivedAtMs: number };
 export type Admission = Submission & {
@@ -52,7 +52,6 @@ export type Options = {
   op: OpConfig;
   chainId: number;
   gasLimit: number;
-  writer?: string;
   registry: Address;
   relay: RelayConfig;
 };
@@ -61,12 +60,16 @@ type Outcome = Admission | { error: string };
 export class InvalidRequest extends Error {}
 
 export async function openSequencer(
-  endpoint: string,
+  databaseUrl: string,
   relayers: Address[],
   signer: LocalAccount,
   options: Options,
 ) {
-  const journal = new Journal<RecordEntry>(endpoint, options.writer);
+  let stopped = false;
+  const journal = new Journal<RecordEntry>(databaseUrl, (error) => {
+    console.error("Admission database disconnected:", error.message);
+    stopped = true;
+  });
   const { chainId, gasLimit, registry, relay } = options;
   const op = await openOp(options.op, chainId, registry, signer);
   const domain = { chainId, verifyingContract: signer.address };
@@ -399,8 +402,8 @@ export async function openSequencer(
     } else await appendEvent(event);
     return book.states.get(event.proof.intentHash);
   }
-  async function sync(local = false) {
-    for await (const record of journal.replay(local)) {
+  async function replay() {
+    for await (const record of journal.replay()) {
       if (record.audit) {
         const event = record.audit.event;
         await evidence(event);
@@ -419,24 +422,26 @@ export async function openSequencer(
       await admit(record.admissions, record.admissions, record.audit);
     }
   }
-  await journal.bind(
-    JSON.stringify([
-      "op-v1",
-      chainId,
-      options.op.genesis,
-      genesisHash,
-      options.relay,
-      options.op.receiptLog,
-    ]),
-  );
-  await sync();
+  try {
+    await journal.bind(
+      JSON.stringify([
+        "op-v1",
+        chainId,
+        options.op.genesis,
+        genesisHash,
+        options.relay,
+        options.op.receiptLog,
+      ]),
+    );
+    await replay();
+    await op.verifyHistory(entries);
+  } catch (error) {
+    await journal.close();
+    throw error;
+  }
 
   // After an uncertain commit only replay can distinguish a lost reply from a lost write.
   let tail = Promise.resolve();
-  let stopped = false;
-  const close = () => {
-    stopped = true;
-  };
   function ordered<T>(operation: () => Promise<T>) {
     const result = tail.then(async () => {
       assert(!stopped, "Sequencer stopped");
@@ -452,7 +457,7 @@ export async function openSequencer(
           !(error instanceof RpcError)
         ) {
           console.error("Execution halted:", error);
-          close();
+          stopped = true;
         }
       },
     );
@@ -488,13 +493,15 @@ export async function openSequencer(
     positions,
     head,
     pending,
-    close,
+    async close() {
+      stopped = true;
+      await tail;
+      await journal.close();
+    },
     book,
     changeIntent: (method: string, input: unknown) =>
       ordered(() => changeIntent(method, input)),
     stopped: () => stopped,
-    elect: () => journal.elect(),
-    sync: (local = false) => ordered(() => sync(local)),
     batch: (inputs: Submission[]) => ordered(() => admit(inputs)),
   };
 }

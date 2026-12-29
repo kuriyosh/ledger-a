@@ -88,7 +88,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
         return [];
       case "eth_sendRawTransaction":
       case "ledgera_sendRawTransaction": {
-        if (!writable()) throw new Fault(-32002, "Not leader");
+        if (!writable()) throw new Fault(-32002, "Admission unavailable");
         const [item] = await node.batch([
           { raw: hex(a), receivedAtMs: Date.now() },
         ]);
@@ -102,7 +102,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
       case "ledgera_rejectIntent":
       case "ledgera_submitIntent":
       case "ledgera_expireIntent": {
-        if (!writable()) throw new Fault(-32002, "Not leader");
+        if (!writable()) throw new Fault(-32002, "Admission unavailable");
         return node.changeIntent(method, object(a));
       }
       case "ledgera_getIntent": {

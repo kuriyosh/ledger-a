@@ -250,10 +250,7 @@ export async function openOp(
     }
     return result.slice(0, limit);
   }
-  let nextCommit = 0;
-  async function commit(entries: Admission[], through: number) {
-    if (!through || Date.now() < nextCommit) return;
-    nextCommit = Date.now() + 10000;
+  async function verifyHistory(entries: Admission[]) {
     const head = await block("latest");
     const field = async (name: "lastSeq" | "lastHash") =>
       call(
@@ -265,6 +262,13 @@ export async function openOp(
     assert(last <= entries.length, "Lost OP receipt history");
     if (last)
       assert.equal(await field("lastHash"), entries[last - 1].entryHash);
+    return { head, last };
+  }
+  let nextCommit = 0;
+  async function commit(entries: Admission[], through: number) {
+    if (!through || Date.now() < nextCommit) return;
+    nextCommit = Date.now() + 10000;
+    const { head, last } = await verifyHistory(entries);
     if (last >= through) return;
     const n = await nonce(signer.address, head.number);
     if (n !== (await nonce(signer.address, "pending"))) return;
@@ -365,6 +369,7 @@ export async function openOp(
     call,
     wait,
     commitments,
+    verifyHistory,
     pump,
     blocked: () => blocked,
   };

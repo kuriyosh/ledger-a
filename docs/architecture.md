@@ -16,13 +16,13 @@ VASP は顧客の指図に署名し、共通 Gateway がガス代を全額負担
 
 顧客が VASP に依頼すると、VASP は宛先、取引資格、利用可能残高を調べる。相手方の承認が必要な取引では、承認を得てから顧客鍵で署名する。VASP は署名した内容を自社 DB に保存してから Gateway に渡す。顧客の操作時刻、Gateway の受領時刻、Sequencer の受付通番はそれぞれ別の記録である。
 
-Gateway は署名付きの受領証を VASP に返す。送金・両替に加え、口座登録、交換条件の更新、キャンセルも代理送信する。支払い口座の鍵で外側の EIP-1559 取引に署名し、HAProxy を通してリーダーに送る。顧客や VASP のアドレスにガス代用の ETH を配る必要はない。発行体とコンソーシアムは自らの権限を行使する取引をそれぞれの鍵で直接送信する。
+Gateway は署名付きの受領証を VASP に返す。送金・両替に加え、口座登録、交換条件の更新、キャンセルも代理送信する。支払い口座の鍵で外側の EIP-1559 取引に署名し、受付サービスに送る。顧客や VASP のアドレスにガス代用の ETH を配る必要はない。発行体とコンソーシアムは自らの権限を行使する取引をそれぞれの鍵で直接送信する。
 
 ### ブロックの生成と読み取り
 
 | 構成要素 | 責務 |
 | --- | --- |
-| 受付サービス | 3 台のうちリーダーが受付通番と署名付き受付証を発行する。etcd に受付・依頼ログを複製する。 |
+| 受付サービス | 受付通番と署名付き受付証を発行し、取引の受付と代理送信依頼の処理結果を PostgreSQL に記録する。 |
 | op-reth・op-node | L2 の実行とブロック生成を担う。op-node は L1 から L2 の履歴を導出する。 |
 | op-batcher | L2 のバッチを L1 に投稿する。 |
 | Indexer | 未確定のブロックも取り込み、再編成時には分岐点から取り込み直す。 |
@@ -71,7 +71,7 @@ flowchart TB
 | [`LedgerAccount`](../contracts/src/LedgerAccount.sol) | 顧客口座と VASP 自己勘定の資産をそれぞれ保有する。Forwarder 経由で口座種別に応じた操作だけを実行する。 |
 | `LedgerToken` | 管理通貨（JPYLA・USDLA）の発行、焼却、移転、保有資格の検査、口座・残高の凍結、強制移転、一時停止と権限管理を担う。 |
 | `ExchangeExecutor` | 本人宛ての両替と第三者宛ての異通貨送金で、両通貨の移転を 1 件の取引で執行する。 |
-| `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。Raft の過半数とは別の業務上の承認である。 |
+| `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。 |
 
 口座の登録状態は `KycRegistry.getAccount`、顧客・自己勘定の KYC 資格は `isVerified`、遮断の有無は `Blocklist.isBlocked` で確認する。取引の可否は、遮断も含めて判定する `KycRegistry.isActive`（署名者）と `isHolder`（保有者）で確認する。Indexer も登録状態の `status` と遮断の有無を示す `blocked` を分けて返す。
 
@@ -103,7 +103,7 @@ VASP は停止依頼を受けた時点で対象口座の新規依頼と通常の
 
 ## 受付順と確定
 
-1. 受付リーダーは署名・権限・nonce を検査し、etcd に生取引、通番、署名付き受付証を保存してから応答する。
+1. 受付サービスは署名・権限・nonce を検査し、PostgreSQL に生取引、通番、署名付き受付証を保存してから応答する。
 2. OP アダプターが生取引を op-reth に送り、L2 への取り込みを確認する。実行結果が Revert でもレシートは残る。
 3. VASP は Sequencer を信頼し、正規の L2 ブロック上のレシートと移転内容を照合して送金結果を確定する。
 4. op-batcher が L1 に投稿したデータから L2 を導出できると Safe になる。L1 の確定に伴って Finalized になる。
@@ -283,6 +283,6 @@ Auditor は [ReceiptLog](../contracts/src/ReceiptLog.sol) の `Committed` イベ
 
 ## 技術スタックと関連資料
 
-L2 の実行は op-reth、受付ログの複製は etcd が担う。コントラクトは Solidity、Foundry、OpenZeppelin、Safe を使う。業務サービスは TypeScript、Node.js、Hono、viem、PostgreSQL、Drizzle ORM、画面は Next.js と React で構成する。バージョンは [mise.toml](../mise.toml) を参照。
+L2 の実行は op-reth、受付ログの保存は PostgreSQL が担う。コントラクトは Solidity、Foundry、OpenZeppelin、Safe を使う。業務サービスは TypeScript、Node.js、Hono、viem、PostgreSQL、Drizzle ORM、画面は Next.js と React で構成する。バージョンは [mise.toml](../mise.toml) を参照。
 
 [業務要件](overview.md) · [関数とテスト](code-deep-dive.md) · [デモの操作](demo.md)
