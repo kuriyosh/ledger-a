@@ -87,12 +87,8 @@ export function registryChain(
         action === "register"
           ? encodeFunctionData({
               abi: kycRegistryAbi,
-              functionName: "registerAccount",
-              args: [
-                address,
-                1,
-                BigInt(Math.floor(validUntil.getTime() / 1000)),
-              ],
+              functionName: "registerCustomer",
+              args: [address, BigInt(Math.floor(validUntil.getTime() / 1000))],
             })
           : action === "suspend"
             ? encodeFunctionData({

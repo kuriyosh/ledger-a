@@ -10,6 +10,7 @@ import { VaspStore } from "../src/db/store.ts";
 import { TransferStore, transferBytes } from "../src/db/transfers.ts";
 import { transferChain } from "../src/transfer-chain.ts";
 import { createWalletVault } from "../src/wallet-vault.ts";
+import { factory } from "./account-factory.ts";
 
 const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
 const address = (n: number) => toHex(n, { size: 20 });
@@ -28,7 +29,7 @@ test.skipIf(!url)(
       fileURLToPath(new URL("../src/db/migrations/", import.meta.url)),
     );
     try {
-      const vault = createWalletVault(Buffer.alloc(32, 7));
+      const vault = createWalletVault(Buffer.alloc(32, 7), factory);
       const customers = new VaspStore(database.db, "A", vault);
       const owner = await customers.createCustomer({
         familyName: "A",

@@ -23,6 +23,7 @@ test("UUIDv7, ABI payload and EIP-712 intent match the published vectors", () =>
       forwarder: vector.domain.verifyingContract,
       tokens: [],
       registry: zeroAddress,
+      customerImplementation: zeroAddress,
       exchangeExecutor: zeroAddress,
       exchangeRegistry: zeroAddress,
       mockUsdc: zeroAddress,
