@@ -10,6 +10,7 @@ import { Client } from "pg";
 import {
   createPublicClient,
   createTestClient,
+  encodeFunctionData,
   type Hex,
   http,
   pad,
@@ -17,12 +18,18 @@ import {
   zeroHash,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { intentRpc } from "../../packages/shared/src/intent.ts";
+import { kycRegistryAbi } from "../../packages/abis/src/index.ts";
+import {
+  calldata,
+  intentRpc,
+  requestId,
+} from "../../packages/shared/src/intent.ts";
 import {
   auditSource,
   sequencerSource,
 } from "../../services/auditor/src/sources.ts";
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
+import { registryChain } from "../../services/vasp/src/chain.ts";
 import { startNode } from "../execution/node.ts";
 import { checkRelay } from "./check-relay.ts";
 import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
@@ -147,6 +154,31 @@ await withPostgres(async (databaseUrl) => {
       assert.equal(settled.status, "0x1");
       assert(Number(settled.blockNumber) > observed.finalized.number);
       assert.equal(await call("ledgera_waitForFinality", hash, 0), null);
+      const signerA = privateKeyToAccount(
+        roles.VASP_A_ADMIN_PRIVATE_KEY as Hex,
+      );
+      const { reader } = registryChain(deployment, url, signerA, 1);
+      const query = {
+        signer: signerA,
+        to: deployment.contracts.kycRegistry,
+        gas: 100000n,
+        data: encodeFunctionData({
+          abi: kycRegistryAbi,
+          functionName: "vaspOf",
+          args: [signerA.address],
+        }),
+      };
+      const batch = await reader.signBatch(
+        requestId(),
+        [query, query],
+        Math.floor(Date.now() / 1000) + 120,
+      );
+      assert.notEqual(batch.requests[0].prevChainHash, zeroHash);
+      await l2.call({
+        account: deployment.relay.gateway,
+        to: deployment.contracts.ledgerForwarder,
+        data: calldata(batch.requests),
+      });
       for (let i = 0; i < 50 && instance.node.pending(); i++) await sleep(100);
       assert.equal(instance.node.pending(), 0);
       const { entries, book } = instance.node;
@@ -206,6 +238,35 @@ await withPostgres(async (databaseUrl) => {
         (await rpc.block(receipt.blockNumber)).transactions[0].hash,
         hash,
       );
+
+      const pending = [...instance.node.book.states.values()].find(
+        (state) => !state.result,
+      );
+      assert(pending);
+      const { intentHash } = pending.ack;
+      const beforeExpiry = await test.snapshot();
+      await test.increaseTime({ seconds: 180 });
+      await test.mine({ blocks: 1 });
+      const expiry = await l2.getBlock();
+      await call("ledgera_expireIntent", { intentHash });
+      const records = instance.node.book.records;
+      instance.close();
+      await instance.done;
+      await test.revert({ id: beforeExpiry });
+      instance = await startNode(databaseUrl, genesis.relayers, signer, {
+        ...options,
+        port: instance.port,
+      });
+      for (let i = 0; i < 50 && !instance.node.evidenceConflict(); i++)
+        await sleep(100);
+      assert.equal(instance.node.evidenceConflict(), expiry.hash);
+      assert(!instance.writable());
+      await assert.rejects(
+        call("ledgera_expireIntent", { intentHash }),
+        /Admission unavailable/,
+      );
+      const log = await call<{ entries: unknown[] }>("ledgera_getIntentLog");
+      assert.deepEqual(log.entries, records);
     } finally {
       instance.close();
       await instance.done;

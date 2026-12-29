@@ -478,19 +478,25 @@ await waitFor(async () => {
   }
 }, "Indexer and auditor did not catch up");
 await api("auditor", "/v1/fifo/run", { method: "POST" });
-await waitFor(async () => {
-  const summary = await api<{
-    vasps?: { vaspId: number; requestCount: number; status: string }[];
-  }>("auditor", "/v1/intents/summary");
-  if (
-    summary.vasps?.length === 2 &&
-    summary.vasps.every(
-      (v) =>
-        v.status === "verified" && v.requestCount >= (v.vaspId === 1 ? 6 : 2),
+// 拒否された両替の署名期限を Finalized の時刻が過ぎるまで、監査用 calldata は開示されない。
+const intentAuditTimeout = 600_000 + 360_000;
+await waitFor(
+  async () => {
+    const summary = await api<{
+      vasps?: { vaspId: number; requestCount: number; status: string }[];
+    }>("auditor", "/v1/intents/summary");
+    if (
+      summary.vasps?.length === 2 &&
+      summary.vasps.every(
+        (v) =>
+          v.status === "verified" && v.requestCount >= (v.vaspId === 1 ? 6 : 2),
+      )
     )
-  )
-    return true;
-}, "Auditor did not verify both VASPs’ requests");
+      return true;
+  },
+  "Auditor did not verify both VASPs’ requests",
+  intentAuditTimeout,
+);
 const trace = await api<{ transfers: { txHash: Hex }[] }>(
   "auditor",
   `/v1/trace/${b.address}`,

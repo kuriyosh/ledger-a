@@ -68,15 +68,15 @@ function fixture() {
     Object.assign(row, update),
   );
   const settled = {
+    create: vi.fn(),
     update,
     pending: async () => [row],
     prune: vi.fn(),
     recoveries: async () => [],
     trackedTip: async () => ({ number: 8n, hash: blockHash }),
-    trackedBlock: vi.fn(async (_number: bigint) => ({
-      number: 8n,
-      hash: blockHash,
-    })),
+    trackedBlock: vi.fn(async (number: bigint) =>
+      number === 8n ? { number, hash: blockHash } : undefined,
+    ),
   };
   const execution = vi.fn(async (_hash: Hex) => ({
     ...included,
@@ -91,39 +91,82 @@ function fixture() {
   >(async () => undefined);
   const chain = {
     startBlock: 3n,
-    block: vi.fn(async () => ({ number: 8n, hash: blockHash })),
+    block: vi.fn(
+      async (_input: { blockTag: "latest" } | { blockNumber: bigint }) => ({
+        number: 8n,
+        hash: blockHash,
+      }),
+    ),
     execution,
     finalizedRequest,
   };
+  const service = (controller: AbortController) =>
+    transferService(
+      settled as unknown as TransferStore,
+      chain as unknown as ReturnType<typeof transferChain>,
+      {} as ReturnType<typeof sequencerRelay>,
+      {
+        advance: vi.fn(),
+        approvalExpiry: vi.fn(),
+        begin: vi.fn(),
+        report: vi.fn(),
+      },
+      async (_name, run) => {
+        try {
+          await run();
+        } finally {
+          controller.abort();
+        }
+      },
+    );
   return {
     chain,
     update,
     settled,
     execution,
     finalizedRequest,
-    async sweep() {
+    create: service(new AbortController()).create,
+    sweep() {
       const controller = new AbortController();
-      await transferService(
-        settled as unknown as TransferStore,
-        chain as unknown as ReturnType<typeof transferChain>,
-        {} as ReturnType<typeof sequencerRelay>,
-        {
-          advance: vi.fn(),
-          approvalExpiry: vi.fn(),
-          begin: vi.fn(),
-          report: vi.fn(),
-        },
-        async (_name, run) => {
-          try {
-            await run();
-          } finally {
-            controller.abort();
-          }
-        },
-      ).poll(controller.signal);
+      return service(controller).poll(controller.signal);
     },
   };
 }
+
+test("blocks a new payment if a longer chain replaced the tracked tip", async () => {
+  const payment = fixture();
+  payment.chain.block
+    .mockResolvedValueOnce({ number: 9n, hash: zeroHash })
+    .mockResolvedValueOnce({ number: 8n, hash: alternative });
+  await expect(
+    payment.create("fixture", {
+      requestId: "request",
+      to: receiver,
+      symbol: "JPYLA",
+      amount: 1n,
+    }),
+  ).rejects.toMatchObject({ code: "SETTLEMENT_HISTORY_CONFLICT", status: 503 });
+  expect(payment.settled.create).not.toHaveBeenCalled();
+});
+
+test("does not settle a later receipt when the tip changes after scanning", async () => {
+  const payment = fixture();
+  payment.chain.block
+    .mockResolvedValueOnce({ number: 8n, hash: blockHash })
+    .mockImplementation(async (input) =>
+      "blockNumber" in input && input.blockNumber === 8n
+        ? { number: 8n, hash: alternative }
+        : { number: 9n, hash: zeroHash },
+    );
+  payment.execution.mockResolvedValue({
+    ...included,
+    blockNumber: 9n,
+    blockHash: zeroHash,
+  });
+  await payment.sweep();
+  expect(payment.execution).toHaveBeenCalled();
+  expect(payment.update).not.toHaveBeenCalled();
+});
 
 test("settles on the sequencer head without L1 finality", async () => {
   const payment = fixture();
@@ -183,7 +226,7 @@ test("fails immediately on a tracked revert without waiting for the deadline", a
   );
 });
 
-test("takes the actual transaction from a finalized chain update with matching calldata", async () => {
+test("takes the actual transaction from a canonical chain update with matching calldata", async () => {
   const consumed = fixture();
   consumed.execution.mockImplementation(async (hash) =>
     hash === zeroHash

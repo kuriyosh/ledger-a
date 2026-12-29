@@ -30,7 +30,7 @@ type Page = {
 export async function auditIntents(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
-  network: Deployment,
+  network: Pick<Deployment, "chainId" | "relay" | "receiptSigner">,
   env: z.infer<typeof auditorEnv>,
   signal: AbortSignal,
 ) {
@@ -63,10 +63,6 @@ export async function auditIntents(
         "Head rollback or fork",
       );
   }
-  const mark = (id: number, position: number, hash: Hex) =>
-    db.execute(
-      sql`update intent_heads set verified=true where vasp_id=${id} and position=${position} and hash=${hash}`,
-    );
   let book = new IntentBook(network);
   let through = 0;
   const verifiedRejections = new Set<Hex>();
@@ -80,15 +76,13 @@ export async function auditIntents(
     );
     const head = page.checkpoint;
     assert(head);
+    const proof = { ...head, admitted: page.admitted };
     await verify(
       network.receiptSigner,
-      digest(network, "OpIntentCheckpoint", {
-        ...head,
-        admitted: page.admitted,
-      }),
+      digest(network, "OpIntentCheckpoint", proof),
       head.signature,
     );
-    await observe(0, head.position, head.recordHash, head);
+    await observe(0, head.position, head.recordHash, proof);
     const block = await rpc<{ number: Hex }>(
       "eth_getBlockByHash",
       head.blockHash,
@@ -194,7 +188,11 @@ export async function auditIntents(
       assert.equal(canonical.hash, hash);
       pendingAnchors.delete(hash);
     }
-    if (!pendingAnchors.size) await mark(0, head.position, head.recordHash);
+    if (!pendingAnchors.size)
+      await db.execute(
+        sql`update intent_heads set verified=true, proof=${JSON.stringify(proof)}
+            where vasp_id=0 and position=${head.position} and hash=${head.recordHash}`,
+      );
     return head;
   }
   async function local({ id, url, key }: (typeof bankList)[number]) {

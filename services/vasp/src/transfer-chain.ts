@@ -112,7 +112,7 @@ export function transferChain(
     calls: Array<Call & { signer: LocalAccount }>,
     deadline: number,
   ) {
-    const block = await client.getBlock({ blockTag: "finalized" });
+    const block = await client.getBlock({ blockTag: settlement.blockTag });
     const signers = new Map(calls.map((c) => [c.signer.address, c.signer]));
     const heads = new Map(
       await Promise.all(

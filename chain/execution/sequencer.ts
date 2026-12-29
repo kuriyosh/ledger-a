@@ -253,21 +253,24 @@ export async function openSequencer(
     const audit = await signedRecord(event);
     await journal.append({ admissions: [], audit });
     book.apply(audit);
+    if (event.kind === "rejected" || event.kind === "expired") {
+      pendingAnchors.add(event);
+      checkedHead = undefined;
+    }
   }
-  async function evidence(event: Event) {
-    if (event.kind !== "rejected" && event.kind !== "expired") return;
-    const anchor = await op.request<{ number: Hex; timestamp: Hex }>(
+  type Anchored = Extract<Event, { kind: "rejected" | "expired" }>;
+  const pendingAnchors = new Set<Anchored>();
+  let conflict: Hex | undefined;
+  let checkedHead: Hex | undefined;
+
+  async function evidence(event: Anchored) {
+    const { blockHash } = event.proof;
+    const anchor = await op.request<{ number: Hex; timestamp: Hex } | null>(
       "eth_getBlockByHash",
-      event.proof.blockHash,
+      blockHash,
       false,
     );
-    assert(
-      anchor && (await op.block(anchor.number)).hash === event.proof.blockHash,
-    );
-    assert(
-      Number(anchor.number) <=
-        Number((await op.block(settlement.blockTag)).number),
-    );
+    if (!anchor || (await op.block(anchor.number))?.hash !== blockHash) return;
     if (event.kind === "expired") {
       const state = book.states.get(event.proof.intentHash);
       assert(
@@ -276,7 +279,32 @@ export async function openSequencer(
           Number(anchor.timestamp) > state.ack.intent.deadline,
       );
     }
+    return Number(anchor.number);
   }
+
+  // 署名済みの履歴は再編成でも書き換えず、根拠を再確認できるまで新規受付を止める。
+  async function reconcileEvidence() {
+    if (!pendingAnchors.size) return;
+    const latest = await op.block(settlement.blockTag);
+    if (latest.hash === checkedHead && !conflict) return;
+    const finalized = await op.block("finalized");
+    for (const event of pendingAnchors) {
+      const height = await evidence(event);
+      if (height === undefined || height > Number(latest.number)) {
+        if (conflict !== event.proof.blockHash)
+          console.error(
+            "Admission paused: noncanonical intent evidence",
+            event.proof.blockHash,
+          );
+        conflict = event.proof.blockHash;
+        return;
+      }
+      if (height <= Number(finalized.number)) pendingAnchors.delete(event);
+    }
+    checkedHead = latest.hash;
+    conflict = undefined;
+  }
+
   async function changeIntent(method: string, input: unknown) {
     const n = book.network;
     let event: Event, raw: Hex | undefined;
@@ -323,7 +351,13 @@ export async function openSequencer(
         return previous;
       }
       if (event.kind !== "accepted") {
-        await evidence(event);
+        if (event.kind === "rejected" || event.kind === "expired") {
+          const height = await evidence(event);
+          assert(
+            height !== undefined &&
+              height <= Number((await op.block(settlement.blockTag)).number),
+          );
+        }
         await book.check(event);
       }
     } catch {
@@ -406,7 +440,6 @@ export async function openSequencer(
     for await (const record of journal.replay()) {
       if (record.audit) {
         const event = record.audit.event;
-        await evidence(event);
         assert.equal(
           record.admissions.length,
           event.kind === "accepted" ? 1 : 0,
@@ -418,6 +451,8 @@ export async function openSequencer(
           domain.verifyingContract,
           record.admissions[0]?.raw,
         );
+        if (event.kind === "rejected" || event.kind === "expired")
+          pendingAnchors.add(event);
       }
       await admit(record.admissions, record.admissions, record.audit);
     }
@@ -463,12 +498,20 @@ export async function openSequencer(
     );
     return result;
   }
+  function write<T>(operation: () => Promise<T>) {
+    return ordered(() => {
+      if (conflict) throw new InvalidRequest("INTENT_EVIDENCE_CONFLICT");
+      return operation();
+    });
+  }
   return {
     op,
+    evidenceConflict: () => conflict,
     pump: () =>
       ordered(async () => {
         through = await op.pump(entries, positions);
         reserved.clear();
+        await reconcileEvidence();
       }),
     opCheckpoint: () =>
       ordered(async () => {
@@ -500,9 +543,9 @@ export async function openSequencer(
     },
     book,
     changeIntent: (method: string, input: unknown) =>
-      ordered(() => changeIntent(method, input)),
+      write(() => changeIntent(method, input)),
     stopped: () => stopped,
-    batch: (inputs: Submission[]) => ordered(() => admit(inputs)),
+    batch: (inputs: Submission[]) => write(() => admit(inputs)),
   };
 }
 export type Sequencer = Awaited<ReturnType<typeof openSequencer>>;

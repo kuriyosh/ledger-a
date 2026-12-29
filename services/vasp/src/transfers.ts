@@ -1,5 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import type { openDatabase } from "@ledgera/shared/db";
+import { ServiceError } from "@ledgera/shared/errors";
 import { logService } from "@ledgera/shared/server";
 import { settlement } from "@ledgera/shared/settlement";
 import {
@@ -40,16 +41,10 @@ export function transferService(
   let cursor: string | undefined;
 
   async function tracked(position: { blockNumber: bigint; blockHash: Hex }) {
+    const { latest } = await checkedTip();
+    if (latest.number < position.blockNumber) return false;
     const known = await store.trackedBlock(position.blockNumber);
-    if (!known) {
-      if (
-        (await chain.block({ blockTag: settlement.blockTag })).number <
-        position.blockNumber
-      )
-        return false;
-    } else if (known.hash !== position.blockHash) {
-      return false;
-    }
+    if (known && known.hash !== position.blockHash) return false;
     return (
       (await chain.block({ blockNumber: position.blockNumber })).hash ===
       position.blockHash
@@ -260,8 +255,10 @@ export function transferService(
       ? await sequencer.find(requested, initial)
       : undefined;
     if (!result && !fresh && (await resolveInclusion(row))) return;
-    // gateway に送信 (services/gateway/src/index.ts の /v1/relayes)
-    result ??= await sequencer.forward(requested, row.id);
+    if (!result) {
+      await checkedTip();
+      result = await sequencer.forward(requested, row.id);
+    }
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });
@@ -284,16 +281,28 @@ export function transferService(
         .catch(() => {});
   }
 
-  async function track() {
-    const latest = await chain.block({ blockTag: settlement.blockTag });
+  async function checkedTip() {
     const checkpoint = await store.trackedTip();
-    if (
-      checkpoint &&
-      (checkpoint.number > latest.number ||
-        (checkpoint.number === latest.number &&
-          checkpoint.hash !== latest.hash))
-    )
-      throw new Error("Sequencer tip conflicts with settled transfers");
+    const latest = await chain.block({ blockTag: settlement.blockTag });
+    if (checkpoint) {
+      const canonical =
+        checkpoint.number === latest.number
+          ? latest
+          : checkpoint.number < latest.number
+            ? await chain.block({ blockNumber: checkpoint.number })
+            : undefined;
+      if (canonical?.hash !== checkpoint.hash)
+        throw new ServiceError(
+          "SETTLEMENT_HISTORY_CONFLICT",
+          "Sequencer tip conflicts with settled transfers",
+          503,
+        );
+    }
+    return { latest, checkpoint };
+  }
+
+  async function track() {
+    const { latest, checkpoint } = await checkedTip();
     const base = checkpoint?.number ?? chain.startBlock - 1n;
     const maximum = base + 32n;
     const end = latest.number < maximum ? latest.number : maximum;
@@ -421,7 +430,7 @@ export function transferService(
         beneficiaryName?: Transfer["beneficiaryName"];
       },
     ) {
-      // 実行
+      await checkedTip();
       const row = await store.create(id, {
         ...command,
         token: chain.tokens[command.symbol],

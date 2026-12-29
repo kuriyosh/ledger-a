@@ -40,7 +40,7 @@ export async function startNode(
       if (node.stopped()) throw new Error("Sequencer stopped");
       try {
         await node.pump();
-        ready = true;
+        ready = !node.evidenceConflict();
       } catch (error) {
         if (!(error instanceof OpUnavailable || error instanceof RpcError))
           throw error;
