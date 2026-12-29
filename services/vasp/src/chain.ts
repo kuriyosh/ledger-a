@@ -1,5 +1,6 @@
 import { blocklistAbi, kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
+import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   createPublicClient,
@@ -58,19 +59,6 @@ export function registryChain(
         args: [address],
       });
     },
-    async registrationIncluded(hash: Hex) {
-      const receipt = await client.request({
-        method: "eth_getTransactionReceipt",
-        params: [hash],
-      });
-      if (receipt?.transactionHash !== hash || receipt.status !== "0x1")
-        return false;
-      const block = await client.request({
-        method: "eth_getBlockByNumber",
-        params: [receipt.blockNumber, false],
-      });
-      return block?.hash === receipt.blockHash;
-    },
     async senderKind(address: Address, blockHash: Hex) {
       return (await account(address, blockHash)).kind;
     },
@@ -89,9 +77,9 @@ export function registryChain(
       id: string,
     ) {
       if (action !== "register") {
-        const final = await client.getBlock({ blockTag: "finalized" });
+        const head = await client.getBlock({ blockTag: settlement.blockTag });
         if (
-          (await account(address, final.hash)).status ===
+          (await account(address, head.hash)).status ===
           (action === "suspend" ? 2 : 1)
         )
           return;
@@ -127,7 +115,7 @@ export function registryChain(
     },
     async balances(address: Address, at?: Hex) {
       const blockHash =
-        at ?? (await client.getBlock({ blockTag: "finalized" })).hash;
+        at ?? (await client.getBlock({ blockTag: settlement.blockTag })).hash;
       const read = (token: Address) =>
         client.readContract({
           address: token,

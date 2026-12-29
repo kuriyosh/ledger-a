@@ -8,10 +8,7 @@ import type { IntentStore } from "./intents.ts";
 
 export function customerService(
   store: VaspStore,
-  chain: Pick<
-    ReturnType<typeof registryChain>,
-    "build" | "registrationIncluded"
-  >,
+  chain: Pick<ReturnType<typeof registryChain>, "build">,
   intents: Pick<IntentStore, "forward" | "finality" | "status">,
   validityDays: number,
 ) {
@@ -29,11 +26,6 @@ export function customerService(
           "Registry operation pending",
           503,
           { requestId: pending.requestId },
-        );
-      if (txHash)
-        await store.updateRegistration(
-          pending,
-          await chain.registrationIncluded(txHash),
         );
       return {
         customer: await store.customer(pending.customerId),

@@ -9,6 +9,7 @@ import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
 import type { ForwardSigner } from "@ledgera/shared/forward-request";
 import { hashOrder } from "@ledgera/shared/quote";
+import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   bytesToHex,
@@ -178,7 +179,9 @@ export function quoteService(
         );
       const recipient = input.recipient ?? taker;
       const exactOutput = input.buyAmount !== undefined;
-      const block = await chain.client.getBlock({ blockTag: "finalized" });
+      const block = await chain.client.getBlock({
+        blockTag: settlement.blockTag,
+      });
       const at = {
         ...market,
         blockHash: block.hash,

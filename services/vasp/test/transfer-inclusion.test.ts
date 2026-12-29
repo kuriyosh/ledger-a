@@ -70,6 +70,8 @@ function fixture() {
   const settled = {
     update,
     pending: async () => [row],
+    prune: vi.fn(),
+    recoveries: async () => [],
     trackedTip: async () => ({ number: 8n, hash: blockHash }),
     trackedBlock: vi.fn(async (_number: bigint) => ({
       number: 8n,
@@ -89,11 +91,12 @@ function fixture() {
   >(async () => undefined);
   const chain = {
     startBlock: 3n,
-    block: async () => ({ number: 8n, hash: blockHash }),
+    block: vi.fn(async () => ({ number: 8n, hash: blockHash })),
     execution,
     finalizedRequest,
   };
   return {
+    chain,
     update,
     settled,
     execution,
@@ -121,6 +124,23 @@ function fixture() {
     },
   };
 }
+
+test("settles on the sequencer head without L1 finality", async () => {
+  const payment = fixture();
+  await payment.sweep();
+  expect(payment.chain.block).toHaveBeenCalledWith({ blockTag: "latest" });
+  expect(payment.chain.block).not.toHaveBeenCalledWith({
+    blockTag: "finalized",
+  });
+  expect(payment.update).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      status: "confirmed",
+      blockHash: transferBytes(blockHash),
+    }),
+    expect.anything(),
+  );
+});
 
 test("requires a tracked block and a Transfer event before confirming an executed request", async () => {
   const outside = fixture();

@@ -53,7 +53,7 @@ VASP の代理送信依頼の署名鍵は顧客鍵、管理者鍵、トラベル
 
 事前実行は Gateway が担当する。VASP は本人確認と必要な業務承認を終えてから署名済み依頼を送る。Gateway はブロックタグに `pending` を指定し、共通口座から、提出予定と同じ宛先・calldata・値・ガス上限で `eth_call` を行う。一括署名した操作は分けずに `executeAll` のまま試す。事前実行で台帳の状態や nonce は変わらない。
 
-OP Stack では、`pending` で Revert した場合に同じ呼び出しを確定ブロックのハッシュを指定して再実行する。Revert データが一致した場合に限って拒否に署名する。確定状態では成功する場合や理由が異なる場合は保留し、同じ依頼を再試行する。
+OP Stack では、`pending` で Revert した場合に同じ呼び出しをSequencer の最新 L2 ブロックのハッシュを指定して再実行する。Revert データが一致した場合に限って拒否に署名する。そのブロックでは成功する場合や理由が異なる場合は保留し、同じ依頼を再試行する。
 
 | 判定 | 利用者への応答 |
 | --- | --- |
@@ -63,7 +63,7 @@ OP Stack では、`pending` で Revert した場合に同じ呼び出しを確�
 
 Gateway は既知のコントラクトエラーを利用者向けのコードに変換する。たとえば `InsufficientUnfrozenBalance` は `INSUFFICIENT_AVAILABLE_BALANCE`、`AccountFrozen` は `ACCOUNT_FROZEN` とする。原因を特定できない Revert は `EXECUTION_REVERTED` とし、生のエラーデータや内部の RPC メッセージを画面に出さない。
 
-事前実行に成功しても、先行取引で状態が変われば本番実行は失敗し得る。VASP は受付直後から `ledgera_waitForFinality` で結果を待ち、照合した結果を DB に保存してから通知する。待ち時間切れなら照会を続ける。確定した Revert は `reverted` として扱う。実行レシートから原因が分からない場合は推測しない。
+事前実行に成功しても、先行取引で状態が変われば本番実行は失敗し得る。VASP は受付直後から `ledgera_waitForSettlement` で結果を待ち、照合した結果を DB に保存してから通知する。待ち時間切れなら照会を続ける。確定した Revert は `reverted` として扱う。実行レシートから原因が分からない場合は推測しない。
 
 クライアントは `GET /v1/me/requests/:requestId` で最新状態を取得する。`Accept: text/event-stream` を指定すると、接続時の状態とその後の変更を SSE で受信できる。再接続には同じ `requestId` を使う。VASP は照会と購読のどちらでも依頼者を認証し、他の利用者の結果を返さない。
 

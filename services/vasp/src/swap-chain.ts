@@ -9,6 +9,7 @@ import {
   hashForwardRequest,
 } from "@ledgera/shared/forward-request";
 import { hashOrder } from "@ledgera/shared/quote";
+import { settlement } from "@ledgera/shared/settlement";
 import {
   encodeFunctionData,
   getAbiItem,
@@ -38,7 +39,7 @@ export function swapChain(
 
   return {
     async funding(wire: QuoteWire) {
-      const block = await client.getBlock({ blockTag: "finalized" });
+      const block = await client.getBlock({ blockTag: settlement.blockTag });
       const options = {
         blockHash: block.hash,
         requireCanonical: true,

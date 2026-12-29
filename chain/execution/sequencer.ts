@@ -34,6 +34,7 @@ import {
   receiptGenesisHash,
   signReceipt,
 } from "../../packages/shared/src/receipt.ts";
+import { settlement } from "../../packages/shared/src/settlement.ts";
 import { type OpConfig, OpUnavailable, openOp, RpcError } from "./op.ts";
 import { Journal } from "./raft.ts";
 
@@ -261,7 +262,8 @@ export async function openSequencer(
       anchor && (await op.block(anchor.number)).hash === event.proof.blockHash,
     );
     assert(
-      Number(anchor.number) <= Number((await op.block("finalized")).number),
+      Number(anchor.number) <=
+        Number((await op.block(settlement.blockTag)).number),
     );
     if (event.kind === "expired") {
       const state = book.states.get(event.proof.intentHash);
@@ -287,7 +289,7 @@ export async function openSequencer(
       } else if (method === "ledgera_rejectIntent")
         event = { kind: "rejected", proof: rejection.parse(input) };
       else if (method === "ledgera_expireIntent") {
-        const anchor = await op.block("finalized");
+        const anchor = await op.block(settlement.blockTag);
         event = {
           kind: "expired",
           proof: {

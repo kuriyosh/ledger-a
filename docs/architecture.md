@@ -105,8 +105,8 @@ VASP は停止依頼を受けた時点で対象口座の新規依頼と通常の
 
 1. 受付リーダーは署名・権限・nonce を検査し、etcd に生取引、通番、署名付き受付証を保存してから応答する。
 2. OP アダプターが生取引を op-reth に送り、L2 への取り込みを確認する。実行結果が Revert でもレシートは残る。
-3. op-batcher が L1 に投稿したデータから L2 を導出できると Safe になる。L1 の確定に伴って Finalized になる。
-4. VASP は正規チェーン上の確定レシートと移転内容を検査して送金結果を記録する。
+3. VASP は Sequencer を信頼し、正規の L2 ブロック上のレシートと移転内容を照合して送金結果を確定する。
+4. op-batcher が L1 に投稿したデータから L2 を導出できると Safe になる。L1 の確定に伴って Finalized になる。
 
 ### 顧客と自己勘定の署名鍵と資産口座
 
@@ -131,7 +131,7 @@ VASP は停止依頼を受けた時点で対象口座の新規依頼と通常の
 
 ### 取り込みと確定の違い
 
-先行取引の L2 取り込みが済むまで、受付サービスは後続取引を受け付けない。Gateway は処理中の取引があれば事前実行を保留する。次の受付に Finalized は必要ないが、顧客の入金や利用可能残高の計算には確定状態を使う。
+先行取引の L2 取り込みが済むまで、受付サービスは後続取引を受け付けない。Gateway は処理中の取引があれば事前実行を保留する。次の受付にも、顧客の入金や利用可能残高の計算にも Finalized は必要ない。残高は `latest` で取得した同一のブロックハッシュを指定して読む。
 
 ## 連続送金とキャンセル
 
@@ -271,7 +271,7 @@ Auditor は [ReceiptLog](../contracts/src/ReceiptLog.sol) の `Committed` イベ
 | 用途 | メソッドと読み方 |
 | --- | --- |
 | 署名済み取引の送信 | `eth_sendRawTransaction` は取引ハッシュ、`ledgera_sendRawTransaction` は取引ハッシュと受付証を返す。EIP-1559 型のみ。 |
-| 受付・確定待ち | `ledgera_getReceipt(txHash)` は受付証。`ledgera_waitForFinality(txHash, timeoutMs)` は確定した実行レシート、時間切れなら `null`。既定 10 秒、上限 30 秒。 |
+| 受付・確定待ち | `ledgera_getReceipt(txHash)` は受付証。`ledgera_waitForSettlement(txHash, timeoutMs)` は L2 取り込み後、`ledgera_waitForFinality(txHash, timeoutMs)` は Finalized 到達後に正規の実行レシートを返す。時間切れなら `null`。既定 10 秒、上限 30 秒。 |
 | ブロック・取引 | `eth_getBlockByNumber`、`eth_getBlockByHash`、`eth_getTransactionByHash`、`eth_getTransactionReceipt`、`eth_getBlockReceipts`、`eth_getLogs`。 |
 | 状態・試行 | `eth_getBalance`、`eth_getCode`、`eth_getStorageAt`、`eth_getTransactionCount`、`eth_call`、`eth_estimateGas`。過去の状態も照会できる。WebSocket と実行トレースは未対応。 |
 | 監査 | `ledgera_getReceiptCommitments(hexHeight, limit)` は指定高までの受付通番の範囲と末尾ハッシュを返す。 |

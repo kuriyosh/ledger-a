@@ -53,7 +53,6 @@ test.skipIf(!connection)(
       ).toBeUndefined();
       const id = requestId();
       const chain = {
-        registrationIncluded: vi.fn().mockResolvedValue(false),
         build: vi.fn(async (_action: string, address: Address) => ({
           payload: {
             to: address,
@@ -152,8 +151,6 @@ test.skipIf(!connection)(
       const retry = () => service.mutate(waiting.id, "register", registration);
       expect((await retry()).customer.kycStatus).toBe("registering");
       expect(intents.finality).toHaveBeenLastCalledWith(zeroHash, 0);
-      chain.registrationIncluded.mockResolvedValue(true);
-      expect((await retry()).customer.kycStatus).toBe("provisional");
       expect(await store.addresses()).not.toContainEqual(
         expect.objectContaining({ id: waiting.id }),
       );
@@ -163,9 +160,6 @@ test.skipIf(!connection)(
       await expect(
         service.mutate(waiting.id, "register", requestId()),
       ).rejects.toMatchObject({ code: "REGISTRY_OPERATION_PENDING" });
-      chain.registrationIncluded.mockResolvedValueOnce(false);
-      expect((await retry()).customer.kycStatus).toBe("registering");
-      expect((await retry()).customer.kycStatus).toBe("provisional");
       const pending = await store.nextRegistryRequest();
       if (!pending) throw Error("Missing registration");
       const freeze = requestId();
@@ -215,7 +209,7 @@ test.skipIf(!connection)(
         controller.abort();
         await polling;
       }
-      await store.updateRegistration(pending, false);
+      await store.settleRegistry(pending);
       expect((await store.customer(waiting.id)).kycStatus).toBe("approved");
       expect(await store.nextRegistryRequest()).toBeUndefined();
     } finally {

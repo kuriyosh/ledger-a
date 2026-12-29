@@ -35,7 +35,7 @@ VASP はこの依頼とダイジェスト `intentHash`、署名、`input` を自
 | 記録 | 照合する内容 |
 | --- | --- |
 | `ledgera_ackIntent` | VASP の署名と Gateway の受領署名。同じ依頼への再応答は元の記録を返す。 |
-| `ledgera_rejectIntent` | Gateway の署名付き拒否理由、事前実行の起点となる確定ブロック、ガス上限。 |
+| `ledgera_rejectIntent` | Gateway の署名付き拒否理由、事前実行の起点となる最新 L2 ブロック、ガス上限。 |
 | `ledgera_submitIntent` | Gateway が署名した生取引、取引ハッシュと依頼の対応、送信元の所属、Forwarder の直前ハッシュ。 |
 | `ledgera_getIntent` | `intentHash` または `(vaspId, requestId)` で受領と処理結果を照会する。 |
 | `ledgera_getReceipt` | 受付通番、受付時刻、直前の受付ハッシュ、送信者、署名、生取引を確認する。 |
@@ -52,6 +52,6 @@ VASP は受付証の署名と取引ハッシュを検証し、生取引から復
 
 `GET /vasp/v1/audit/intents` は監査専用の Bearer キーを要求し、署名済みの依頼を UUID 順に最大 1,000 件返す。続きは最後の依頼 ID を `?after=<requestId>` に指定する。この並び順はページ取得用であり、実行順の証明には使わない。
 
-OP Stack では、拒否された依頼の署名期限を確定ブロックの時刻が過ぎた後、監査専用の `GET /vasp/v1/audit/intents/:id/rejection` から元の calldata を取得できる。期限前は保留とし、署名済みの呼び出しは返さない。Auditor は依頼のハッシュとガス上限を確認し、拒否証明のブロックで同じ呼び出しを再実行して理由を照合する。
+OP Stack では、拒否された依頼の署名期限を Finalized ブロックの時刻が過ぎた後、監査専用の `GET /vasp/v1/audit/intents/:id/rejection` から元の calldata を取得できる。それまでは署名済みの呼び出しを返さない。Auditor は拒否・期限切れの根拠となるブロックが Finalized に達するまで検証を保留し、その後に正規チェーンとの一致を再確認する。Auditor は依頼のハッシュとガス上限を確認し、拒否証明のブロックで同じ呼び出しを再実行して理由を照合する。
 
 [Auditor](../services/auditor/src/intents.ts) は VASP の署名と Sequencer の `ledgera_getIntentLog`、署名付き受付証を照合する。受領後も未提出の依頼や、受付証に対応する提出記録の欠落を調べる。VASP 内でしか記録していない依頼の削除や、異なる署名者の受付前の順番は検証できない。

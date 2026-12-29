@@ -51,24 +51,19 @@ assert.equal(
   bootstrapHash,
   "Expected local OP deployment",
 );
-async function finalized(hash: Hex) {
+async function settled(hash: Hex) {
   await waitFor(async () => {
     const receipt = await client
       .getTransactionReceipt({ hash })
       .catch(() => null);
-    if (
-      !receipt ||
-      receipt.blockNumber >
-        (await client.getBlock({ blockTag: "finalized" })).number
-    )
-      return;
+    if (!receipt || receipt.transactionHash !== hash) return;
     assert.equal(
       (await client.getBlock({ blockNumber: receipt.blockNumber })).hash,
       receipt.blockHash,
     );
     assert.equal(receipt.status, "success");
     return true;
-  }, "Transaction not finalized");
+  }, "Transaction not included on L2");
 }
 const overview = (token?: "JPYLA" | "USDLA") =>
   api<{
@@ -169,7 +164,7 @@ await api("demo", "/v1/treasury/a/issue", {
   body: { ...usdIssue, token: "JPYLA" },
   status: 409,
 });
-await finalized(usdTx.txHash);
+await settled(usdTx.txHash);
 assert.equal((await treasuryStatus("a")).balances.USDLA, usdIssue.amount);
 assert.equal((await overview()).totalSupply, "0");
 const amount = "1000000";
@@ -177,7 +172,7 @@ for (const bank of ["a", "b"] as const) {
   const key = requestId();
   const issued = await issueJpyla(bank, amount, key);
   assert.equal((await issueJpyla(bank, amount, key)).txHash, issued.txHash);
-  await finalized(issued.txHash);
+  await settled(issued.txHash);
   assert.equal((await treasuryStatus(bank)).balance, amount);
 }
 const issued = await overview();
@@ -188,7 +183,7 @@ assert.deepEqual(
 );
 await depositJpyla("a", a.address, amount);
 assert.equal((await treasuryStatus("a")).balance, "0");
-await finalized((await issueJpyla("b", "500000", requestId())).txHash);
+await settled((await issueJpyla("b", "500000", requestId())).txHash);
 const { treasuries } = await overview();
 assert.equal(treasuries.a.minted, amount);
 assert.equal(treasuries.a.balance, "0");
@@ -430,7 +425,7 @@ async function freezeRecipient(freeze: boolean) {
     }),
   });
   const hash = await client.sendRawTransaction({ serializedTransaction: raw });
-  await finalized(hash);
+  await settled(hash);
 }
 await freezeRecipient(true);
 const frozen = await api<Movement>(bankA, "/v1/me/transfers", {
@@ -444,7 +439,7 @@ const cancellationHash = await waitFor(async () => {
     address: contracts.ledgerForwarder,
     abi: ledgerForwarderAbi,
     functionName: "chainHashes",
-    blockTag: "finalized",
+    blockTag: "latest",
     args: [a.address],
   });
   if (current !== second.next) return current;
@@ -486,7 +481,7 @@ const rawMint = await issuer.signTransaction({
 const mintHash = await client.sendRawTransaction({
   serializedTransaction: rawMint,
 });
-await finalized(mintHash);
+await settled(mintHash);
 const externalAllowance = (owner: Address) =>
   client.readContract({
     address: contracts.mockUsdc,
