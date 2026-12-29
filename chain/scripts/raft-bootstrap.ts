@@ -235,18 +235,18 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
   );
   const ledgerForwarder = create(forwarder, registry, relay.gateway);
   assert.equal(ledgerForwarder, relay.forwarder);
-  const tJPY = create(
+  const JPYLA = create(
     token,
-    "Test Yen",
-    "tJPY",
+    "JPYLA",
+    "JPYLA",
     registry,
     ledgerForwarder,
     admin.address,
   );
-  const tUSD = create(
+  const USDLA = create(
     token,
-    "Test Dollar",
-    "tUSD",
+    "USDLA",
+    "USDLA",
     registry,
     ledgerForwarder,
     admin.address,
@@ -270,7 +270,7 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
     );
   }
   call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
-  for (const target of [tJPY, tUSD]) {
+  for (const target of [JPYLA, USDLA]) {
     call(currencyRegistry, currency, "setCurrency", target, 1);
     call(target, token, "addAgent", address("ISSUER"));
     call(target, token, "transferOwnership", address("ISSUER"));
@@ -381,8 +381,8 @@ export async function deploy(dir: string, url: string, opAdminKey?: Hex) {
       kycRegistry,
       blocklist,
       ledgerForwarder,
-      tJPY,
-      tUSD,
+      JPYLA,
+      USDLA,
       currencyRegistry,
       exchangeRegistry,
       exchangeExecutor,

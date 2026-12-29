@@ -15,7 +15,7 @@ test("accepts an explicit exchange provider and external currency without enabli
   const order = {
     vaspId: 2,
     sellToken: "mockUsdc",
-    buyToken: "tUSD",
+    buyToken: "USDLA",
     buyAmount: "5000",
   };
   expect(quoteInput.parse(order)).toEqual(order);
@@ -27,23 +27,23 @@ test("accepts an explicit exchange provider and external currency without enabli
 test("rejects invalid amounts, token pairs and nonpositive rates", () => {
   expect(
     quoteInput.safeParse({
-      sellToken: "tUSD",
-      buyToken: "tJPY",
+      sellToken: "USDLA",
+      buyToken: "JPYLA",
       sellAmount: "10",
       buyAmount: "20",
     }).success,
   ).toBe(false);
   expect(
     quoteInput.safeParse({
-      sellToken: "tUSD",
-      buyToken: "tUSD",
+      sellToken: "USDLA",
+      buyToken: "USDLA",
       sellAmount: "10",
     }).success,
   ).toBe(false);
   expect(
     quoteInput.safeParse({
-      sellToken: "tUSD",
-      buyToken: "tJPY",
+      sellToken: "USDLA",
+      buyToken: "JPYLA",
       sellAmount: "not a number",
     }).success,
   ).toBe(false);

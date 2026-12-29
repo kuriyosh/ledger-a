@@ -50,15 +50,15 @@ export const treasuryStatus = (bank: "a" | "b") =>
     issuer: Address;
     address: Address;
     balance: string;
-    balances: Record<"tJPY" | "tUSD", string>;
+    balances: Record<"JPYLA" | "USDLA", string>;
   }>("demo", `/v1/treasury/${bank}`);
 
-export const issueTjpy = (bank: "a" | "b", amount: string, id = requestId()) =>
+export const issueJpyla = (bank: "a" | "b", amount: string, id = requestId()) =>
   api<{ txHash: Hash }>("demo", `/v1/treasury/${bank}/issue`, {
     body: { amount, requestId: id },
   });
 
-export const depositTjpy = (
+export const depositJpyla = (
   bank: "a" | "b",
   to: string,
   amount: string,

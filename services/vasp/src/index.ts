@@ -108,8 +108,8 @@ const alerts = alertService(
   new AlertStore(database.db),
   chain,
   {
-    tUSD: deployments.contracts.tUSD,
-    tJPY: deployments.contracts.tJPY,
+    USDLA: deployments.contracts.USDLA,
+    JPYLA: deployments.contracts.JPYLA,
     mockUsdc: deployments.contracts.mockUsdc,
   },
   {
@@ -118,9 +118,9 @@ const alerts = alertService(
     url: env.CONSORTIUM_URL,
     rules: {
       thresholds: {
-        tUSD: env.AML_THRESHOLD_TUSD,
-        tJPY: env.AML_THRESHOLD_TJPY,
-        mockUsdc: env.AML_THRESHOLD_TUSD,
+        USDLA: env.AML_THRESHOLD_USDLA,
+        JPYLA: env.AML_THRESHOLD_JPYLA,
+        mockUsdc: env.AML_THRESHOLD_USDLA,
       },
       watchlist: env.AML_WATCHLIST,
     },

@@ -405,7 +405,7 @@ export function registryQuery(
           );
         return { block, indexed };
       });
-      async function tokenBalance(symbol: "tJPY" | "tUSD" | "mockUsdc") {
+      async function tokenBalance(symbol: "JPYLA" | "USDLA" | "mockUsdc") {
         const token = contracts[symbol];
         const row = indexed.find((row) => row.token.equals(bytes(token)));
         const amount =
@@ -415,15 +415,15 @@ export function registryQuery(
             : 0n);
         return amount.toString();
       }
-      const [tJPY, tUSD, mockUsdc] = await Promise.all([
-        tokenBalance("tJPY"),
-        tokenBalance("tUSD"),
+      const [JPYLA, USDLA, mockUsdc] = await Promise.all([
+        tokenBalance("JPYLA"),
+        tokenBalance("USDLA"),
         tokenBalance("mockUsdc"),
       ]);
       return {
         address: account,
         blockNumber: block.at.toString(),
-        balances: { tJPY, tUSD, mockUsdc },
+        balances: { JPYLA, USDLA, mockUsdc },
       };
     },
   };

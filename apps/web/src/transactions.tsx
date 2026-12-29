@@ -60,7 +60,7 @@ export function transactionAmount(tx: ChainTransaction) {
     return null;
   const token = calls(tx).find(
     (entry) =>
-      ["tJPY", "tUSD", "MockUSDC"].includes(entry.contract) &&
+      ["JPYLA", "USDLA", "MockUSDC"].includes(entry.contract) &&
       ["transfer", "mint", "burn", "approve"].includes(entry.function),
   );
   const value =

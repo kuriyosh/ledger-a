@@ -49,8 +49,8 @@ export const vaspEnv = serverEnv
       .positive()
       .max(maximumTravelRuleTtlSeconds)
       .default(600),
-    AML_THRESHOLD_TUSD: amlThreshold.prefault("5000"),
-    AML_THRESHOLD_TJPY: amlThreshold.prefault("500000"),
+    AML_THRESHOLD_USDLA: amlThreshold.prefault("5000"),
+    AML_THRESHOLD_JPYLA: amlThreshold.prefault("500000"),
     AML_WATCHLIST: amlWatchlist,
     TREASURY_PRIVATE_KEY: privateKey.optional(),
     RFQ_RATE_JPY_PER_USD: rateInput.default("155.20"),

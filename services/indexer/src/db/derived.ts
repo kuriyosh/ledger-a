@@ -28,7 +28,7 @@ type Entry = {
 export type Derived = {
   decode: ReturnType<typeof decoder>;
   state: ReturnType<typeof chainState>;
-  tokens: { tJPY: Address; tUSD: Address; mockUsdc: Address };
+  tokens: { JPYLA: Address; USDLA: Address; mockUsdc: Address };
 };
 
 const zero = { enforcementEnabled: false, registryVersion: 0n };

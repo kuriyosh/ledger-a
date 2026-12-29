@@ -54,8 +54,8 @@ contract ExchangeExecutorTest is Test {
         currencies = new CurrencyRegistry(registry);
         market = new ExchangeRegistry(currencies, address(forwarder));
         executor = new ExchangeExecutor(market, address(forwarder));
-        yen = _token("tJPY");
-        usd = _token("tUSD");
+        yen = _token("JPYLA");
+        usd = _token("USDLA");
         usdc = new MockUSDC(address(this), address(forwarder));
         currencies.setCurrency(address(usdc), CurrencyRegistry.Kind.EXTERNAL);
         yen.mint(customer, 32000);

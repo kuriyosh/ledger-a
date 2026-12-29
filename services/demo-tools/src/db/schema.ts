@@ -19,7 +19,7 @@ export const mintRequests = demo.table(
   "mint_requests",
   {
     id: text("id").primaryKey(),
-    token: text("token", { enum: ["tJPY", "tUSD"] }),
+    token: text("token", { enum: ["JPYLA", "USDLA"] }),
     recipient: bytes("recipient").notNull(),
     amount: numeric("amount", {
       precision: 78,

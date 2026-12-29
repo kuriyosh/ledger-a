@@ -75,8 +75,8 @@ test.skipIf(!url)(
           chainId,
           contracts: {
             ledgerForwarder: forwarder,
-            tJPY: token,
-            tUSD: other,
+            JPYLA: token,
+            USDLA: other,
             kycRegistry: address(5),
             blocklist: address(6),
           },
@@ -184,15 +184,15 @@ test.skipIf(!url)(
         reader: chain,
         balances: async (_address, hash) => {
           expect(hash).toBe(zeroHash);
-          return { tJPY: "50000", tUSD: "50000", mockUsdc: "0" };
+          return { JPYLA: "50000", USDLA: "50000", mockUsdc: "0" };
         },
       });
-      expect(summary.funds.tJPY).toEqual({
+      expect(summary.funds.JPYLA).toEqual({
         reserved: "30000",
         frozen: "5000",
         available: "15000",
       });
-      expect(summary.funds.tUSD?.available).toBe("45000");
+      expect(summary.funds.USDLA?.available).toBe("45000");
       const excess = await store.create(owner.id, command(15001n));
       await store.prepare(excess, chain, signer, undefined, 43n, 1);
       expect((await store.get(owner.id, excess.id)).errorCode).toBe(

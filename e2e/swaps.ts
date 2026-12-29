@@ -45,7 +45,7 @@ const submit = (user: User, quoteId: string, id = requestId(), status = 202) =>
     status,
   });
 const balances = (user: User, bank = "vasp-a") =>
-  api<{ tJPY: string; tUSD: string; mockUsdc: string }>(
+  api<{ JPYLA: string; USDLA: string; mockUsdc: string }>(
     bank,
     "/v1/me/balances",
     { token: user.token },
@@ -70,8 +70,8 @@ export async function verifySwaps(
   const before = await balances(user);
   const initial = await treasuryStatus("a");
   const input = {
-    sellToken: "tJPY",
-    buyToken: "tUSD",
+    sellToken: "JPYLA",
+    buyToken: "USDLA",
     buyAmount: "5000",
     vaspId: 1,
   };
@@ -135,13 +135,13 @@ export async function verifySwaps(
     0n,
   );
   assert.deepEqual(await balances(user), {
-    tJPY: "250000",
-    tUSD: "1005000",
+    JPYLA: "250000",
+    USDLA: "1005000",
     mockUsdc: "0",
   });
   const reverse = await offer(user, {
-    sellToken: "tUSD",
-    buyToken: "tJPY",
+    sellToken: "USDLA",
+    buyToken: "JPYLA",
     sellAmount: "5000",
   });
   await settle(user, await submit(user, reverse.quoteId));
@@ -155,8 +155,8 @@ export async function verifySwaps(
 export async function verifyExchangeTransfer(a: User, b: User) {
   await settings("vasp-b", "150");
   const q = await offer(a, {
-    sellToken: "tUSD",
-    buyToken: "tJPY",
+    sellToken: "USDLA",
+    buyToken: "JPYLA",
     sellAmount: "10",
     vaspId: 2,
     recipient: b.address,
@@ -175,14 +175,14 @@ export async function verifyExchangeTransfer(a: User, b: User) {
       (m) => m.requestId === row.requestId && m.status === "pending",
     )?.refId;
   }, "Exchange approval was not requested");
-  assert.equal((await balances(a)).tUSD, "969993");
+  assert.equal((await balances(a)).USDLA, "969993");
   await api("vasp-b", `/v1/admin/travel-rule/${ref}/approve`, {
     method: "POST",
   });
   const done = await settle(a, row);
   assert.equal(done.settledOut, "1500");
-  assert.equal((await balances(b, "vasp-b")).tJPY, "1001500");
-  assert.equal((await balances(a)).tUSD, "969983");
+  assert.equal((await balances(b, "vasp-b")).JPYLA, "1001500");
+  assert.equal((await balances(a)).USDLA, "969983");
   await waitFor(async () => {
     const { messages } = await api<{ messages: { refId: Hex; txHash: Hex }[] }>(
       "vasp-a",
@@ -201,13 +201,13 @@ export async function verifyExternal(a: User) {
   const before = await balances(a);
   const buy = await offer(a, {
     sellToken: "mockUsdc",
-    buyToken: "tUSD",
+    buyToken: "USDLA",
     sellAmount: "100",
   });
   await settle(a, await submit(a, buy.quoteId));
   assert.equal((await balances(a)).mockUsdc, "0");
   const sell = await offer(a, {
-    sellToken: "tUSD",
+    sellToken: "USDLA",
     buyToken: "mockUsdc",
     buyAmount: "100",
   });
@@ -221,7 +221,7 @@ export async function verifyExternal(a: User) {
   await settings("vasp-a", "150", false);
   await offer(
     a,
-    { sellToken: "mockUsdc", buyToken: "tUSD", sellAmount: "100" },
+    { sellToken: "mockUsdc", buyToken: "USDLA", sellAmount: "100" },
     409,
   );
   console.log(

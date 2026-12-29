@@ -85,7 +85,7 @@ export function indexerRoutes(
 ) {
   const token = z.union([
     z
-      .enum(["tJPY", "tUSD", "mockUsdc"])
+      .enum(["JPYLA", "USDLA", "mockUsdc"])
       .transform((symbol) => contracts[symbol]),
     address,
   ]);

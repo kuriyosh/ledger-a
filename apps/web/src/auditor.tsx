@@ -53,7 +53,7 @@ type Registry = {
 };
 type Balances = {
   blockNumber: string;
-  balances: { tJPY: string; tUSD: string };
+  balances: { JPYLA: string; USDLA: string };
 };
 type Transfer = {
   txHash: string;
@@ -391,12 +391,12 @@ function AddressTrace({ address }: { address: string }) {
             {balances && (
               <div className="balance-grid">
                 <div>
-                  <span>tJPY</span>
-                  <strong>{displayAmount(balances.balances.tJPY)}</strong>
+                  <span>JPYLA</span>
+                  <strong>{displayAmount(balances.balances.JPYLA)}</strong>
                 </div>
                 <div>
-                  <span>tUSD</span>
-                  <strong>{displayAmount(balances.balances.tUSD)}</strong>
+                  <span>USDLA</span>
+                  <strong>{displayAmount(balances.balances.USDLA)}</strong>
                 </div>
               </div>
             )}

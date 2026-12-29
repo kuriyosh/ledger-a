@@ -80,7 +80,7 @@ export function travelRuleService(
   const confirmationBatchSize = 20;
   let confirmationCursor: Buffer | undefined;
   const tokens = new Map(
-    (["tJPY", "tUSD", "mockUsdc"] as const).map((symbol) => [
+    (["JPYLA", "USDLA", "mockUsdc"] as const).map((symbol) => [
       deployment.contracts[symbol].toLowerCase(),
       symbol,
     ]),

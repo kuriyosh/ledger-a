@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { copyText } from "./browser";
 import { displayAmount, ErrorNotice, Section, shortAddress } from "./ui";
 
-export const walletTokens = ["tJPY", "tUSD"] as const;
+export const walletTokens = ["JPYLA", "USDLA"] as const;
 export const exchangeTokens = [...walletTokens, "mockUsdc"] as const;
 export type ExchangeToken = (typeof exchangeTokens)[number];
 export type WalletToken = (typeof walletTokens)[number];

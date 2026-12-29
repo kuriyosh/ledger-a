@@ -39,7 +39,7 @@ const issueStatusLabels = {
 };
 
 export function Issuer() {
-  const [token, setToken] = useState<WalletToken>("tJPY");
+  const [token, setToken] = useState<WalletToken>("JPYLA");
   const overview = useQuery({
     queryKey: ["demo", "issuer", token],
     queryFn: () => api<Overview>("demo", `/v1/issuer/overview?token=${token}`),

@@ -32,8 +32,8 @@ const contracts = {
   kycRegistry: address(1),
   blocklist: address(3),
   ledgerForwarder: address(2),
-  tJPY: address(4),
-  tUSD: address(5),
+  JPYLA: address(4),
+  USDLA: address(5),
   exchangeExecutor: address(6),
   exchangeRegistry: address(21),
   currencyRegistry: address(22),
@@ -60,7 +60,7 @@ function event(
     args: topicArgs,
   }).filter((value) => typeof value === "string");
   return {
-    address: abi === "token" ? contracts.tUSD : contracts.kycRegistry,
+    address: abi === "token" ? contracts.USDLA : contracts.kycRegistry,
     topics,
     data,
   };
@@ -89,7 +89,7 @@ function block(
         ...position,
         type: 2,
         from: sender,
-        to: contracts.tUSD,
+        to: contracts.USDLA,
         value: 0n,
         nonce: number,
         gas: 100_000n,

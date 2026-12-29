@@ -14,8 +14,8 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import {
   api,
-  depositTjpy,
-  issueTjpy,
+  depositJpyla,
+  issueJpyla,
   treasuryStatus,
   waitFor,
 } from "../../e2e/support.ts";
@@ -43,7 +43,7 @@ const client = createPublicClient({
   cacheTime: 0,
 });
 assert.equal(await client.getChainId(), 202611);
-const overview = (token?: "tJPY" | "tUSD") =>
+const overview = (token?: "JPYLA" | "USDLA") =>
   api<{
     totalSupply: string;
     treasuries: Record<"a" | "b", { minted: string; balance: string }>;
@@ -95,7 +95,7 @@ const rejection = {
   requestId: requestId(),
   toAddress: recipient.address,
   amount: "7",
-  token: "tJPY",
+  token: "JPYLA",
 };
 const start = performance.now();
 const reject = () =>
@@ -130,22 +130,22 @@ await api(bankA, `/v1/me/requests/${rejection.requestId}`, {
   token: recipient.token,
   status: 404,
 });
-const usdIssue = { token: "tUSD", amount: "3456789", requestId: requestId() };
+const usdIssue = { token: "USDLA", amount: "3456789", requestId: requestId() };
 const mintUsd = () =>
   api<{ txHash: Hex }>("demo", "/v1/treasury/a/issue", { body: usdIssue });
 const usdTx = await mintUsd();
 assert.equal((await mintUsd()).txHash, usdTx.txHash);
 await api("demo", "/v1/treasury/a/issue", {
-  body: { ...usdIssue, token: "tJPY" },
+  body: { ...usdIssue, token: "JPYLA" },
   status: 409,
 });
-assert.equal((await treasuryStatus("a")).balances.tUSD, usdIssue.amount);
+assert.equal((await treasuryStatus("a")).balances.USDLA, usdIssue.amount);
 assert.equal((await overview()).totalSupply, "0");
 const amount = "1000000";
 for (const bank of ["a", "b"] as const) {
   const key = requestId();
-  const issued = await issueTjpy(bank, amount, key);
-  assert.equal((await issueTjpy(bank, amount, key)).txHash, issued.txHash);
+  const issued = await issueJpyla(bank, amount, key);
+  assert.equal((await issueJpyla(bank, amount, key)).txHash, issued.txHash);
   assert.equal((await treasuryStatus(bank)).balance, amount);
 }
 const issued = await overview();
@@ -154,18 +154,18 @@ assert.deepEqual(
   issued.issues.map((row) => row.status),
   ["confirmed", "confirmed"],
 );
-await depositTjpy("a", a.address, amount);
+await depositJpyla("a", a.address, amount);
 assert.equal((await treasuryStatus("a")).balance, "0");
-await issueTjpy("b", "500000", requestId());
+await issueJpyla("b", "500000", requestId());
 const { treasuries } = await overview();
 assert.equal(treasuries.a.minted, amount);
 assert.equal(treasuries.a.balance, "0");
 assert.equal(treasuries.b.minted, "1500000");
 assert.equal(treasuries.b.balance, "1500000");
 await api("demo", "/v1/treasury/a/deposit", {
-  body: { token: "tUSD", to: a.address, amount: "1000000" },
+  body: { token: "USDLA", to: a.address, amount: "1000000" },
 });
-const usd = await overview("tUSD");
+const usd = await overview("USDLA");
 assert.equal(usd.totalSupply, usdIssue.amount);
 assert.equal(usd.treasuries.a.minted, usdIssue.amount);
 assert.equal(usd.treasuries.a.balance, "2456789");
@@ -176,17 +176,17 @@ assert.deepEqual(
   [usdTx.txHash],
 );
 assert.deepEqual((await treasuryStatus("a")).balances, {
-  tJPY: "0",
-  tUSD: "2456789",
+  JPYLA: "0",
+  USDLA: "2456789",
 });
 assert.equal(
-  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
-    .tUSD,
+  (await api<{ USDLA: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .USDLA,
   "1000000",
 );
 assert.equal(
-  (await api<{ tJPY: string }>(bankA, "/v1/me/balances", { token: a.token }))
-    .tJPY,
+  (await api<{ JPYLA: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .JPYLA,
   amount,
 );
 await verifySwaps(client, a, recipient.token);
@@ -197,7 +197,7 @@ const { id, requestId: transferId } = await api<{
   status: 202,
   body: {
     toAddress: b.address,
-    token: "tJPY",
+    token: "JPYLA",
     amount: "1000000",
     beneficiaryName: {
       primaryIdentifier: "RaftPrivacyTest",
@@ -250,8 +250,8 @@ const tx = await waitFor(async () => {
   if (tx.status === "confirmed") return tx;
 }, "Transfer not confirmed");
 assert.equal(
-  (await api<{ tJPY: string }>(bankB, "/v1/me/balances", { token: b.token }))
-    .tJPY,
+  (await api<{ JPYLA: string }>(bankB, "/v1/me/balances", { token: b.token }))
+    .JPYLA,
   "1000000",
 );
 const receipt = await client.getTransactionReceipt({ hash: tx.txHash });
@@ -297,7 +297,7 @@ type Movement = {
 async function sendUsd(amount: string) {
   const body = {
     requestId: requestId(),
-    token: "tUSD",
+    token: "USDLA",
     toAddress: recipient.address,
     amount,
   };
@@ -345,8 +345,8 @@ const [previous, first, second] = await Promise.all([
 assert.equal(first.previous, previous.next);
 assert.equal(second.previous, first.next);
 assert.equal(
-  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
-    .tUSD,
+  (await api<{ USDLA: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .USDLA,
   "970000",
 );
 console.log(
@@ -358,7 +358,7 @@ async function freezeRecipient(freeze: boolean) {
   const raw = await issuer.signTransaction({
     chainId: 202611,
     type: "eip1559",
-    to: contracts.tUSD,
+    to: contracts.USDLA,
     gas: 120000n,
     nonce: await client.getTransactionCount({
       address: issuer.address,
@@ -388,7 +388,7 @@ await freezeRecipient(true);
 const frozen = await api<Movement>(bankA, "/v1/me/transfers", {
   token: a.token,
   status: 422,
-  body: { token: "tUSD", toAddress: recipient.address, amount: "5" },
+  body: { token: "USDLA", toAddress: recipient.address, amount: "5" },
 });
 assert.equal(frozen.errorCode, "ACCOUNT_FROZEN");
 const cancellationHash = await waitFor(async () => {
@@ -401,16 +401,16 @@ const cancellationHash = await waitFor(async () => {
   if (current !== second.next) return current;
 }, "Missing signed cancellation after Gateway rejection");
 assert.equal(
-  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
-    .tUSD,
+  (await api<{ USDLA: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .USDLA,
   "970000",
 );
 await freezeRecipient(false);
 const resumed = await confirmed(await sendUsd("7"));
 assert.equal(resumed.previous, cancellationHash);
 assert.equal(
-  (await api<{ tUSD: string }>(bankA, "/v1/me/balances", { token: a.token }))
-    .tUSD,
+  (await api<{ USDLA: string }>(bankA, "/v1/me/balances", { token: a.token }))
+    .USDLA,
   "969993",
 );
 console.log(

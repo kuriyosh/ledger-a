@@ -49,9 +49,7 @@ contract TransferBenchmark {
         registry.enableEnforcement();
 
         forwarder = new BenchmarkForwarder(address(registry));
-        token = new LedgerToken(
-            "Test Yen", "tJPY", address(registry), address(forwarder), address(this)
-        );
+        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(this));
         token.addAgent(address(this));
         for (uint256 i; i < senders.length; ++i) {
             token.mint(senders[i], amount / senders.length);
