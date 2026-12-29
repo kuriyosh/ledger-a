@@ -93,7 +93,7 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       blocklist: wrapper,
       exchangeExecutor: wrapper,
       exchangeRegistry: wrapper,
-      currencyRegistry: wrapper,
+      contractRegistry: wrapper,
       mockUsdc: wrapper,
       consortiumSafe: wrapper,
     },

@@ -8,9 +8,13 @@ import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
 import {LedgerToken} from "../src/LedgerToken.sol";
 import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegistry.sol";
-import {CurrencyRegistry} from "../src/CurrencyRegistry.sol";
+import {ContractRegistry} from "../src/ContractRegistry.sol";
+import {TokenAmlChecker} from "../src/TokenAmlChecker.sol";
+import {ExchangeAmlChecker} from "../src/ExchangeAmlChecker.sol";
+import {RegistryAmlChecker} from "../src/RegistryAmlChecker.sol";
 import {ExchangeRegistry} from "../src/ExchangeRegistry.sol";
 import {ExchangeExecutor} from "../src/ExchangeExecutor.sol";
+import {IAmlChecker} from "../src/interfaces/IAmlChecker.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 
 contract ExchangeExecutorTest is Test {
@@ -20,7 +24,8 @@ contract ExchangeExecutorTest is Test {
     LedgerToken usd;
     ExchangeRegistry market;
     ExchangeExecutor executor;
-    CurrencyRegistry currencies;
+    ContractRegistry targets;
+    TokenAmlChecker tokenChecker;
     MockUSDC usdc;
     address constant ADMIN = address(0xA1);
     address constant BANK = address(0xB1);
@@ -50,14 +55,21 @@ contract ExchangeExecutorTest is Test {
         registry.registerAccount(RECIPIENT, AccountKind.CUSTOMER, 0);
         vm.prank(DEALER);
         registry.registerAccount(INVENTORY, AccountKind.VASP_TREASURY, 0);
-        forwarder = new LedgerForwarder(address(registry), address(this));
-        currencies = new CurrencyRegistry(registry);
-        market = new ExchangeRegistry(currencies, address(forwarder));
+        targets = new ContractRegistry(registry);
+        forwarder = new LedgerForwarder(targets, address(this));
+        market = new ExchangeRegistry(targets, address(forwarder));
         executor = new ExchangeExecutor(market, address(forwarder));
+        tokenChecker = new TokenAmlChecker(registry, address(executor));
+        targets.setContract(
+            address(executor), ContractRegistry.Kind.APPLICATION, new ExchangeAmlChecker(registry), true
+        );
+        targets.setContract(
+            address(market), ContractRegistry.Kind.APPLICATION, new RegistryAmlChecker(registry, address(market)), true
+        );
         yen = _token("JPYLA");
         usd = _token("USDLA");
         usdc = new MockUSDC(address(this), address(forwarder));
-        currencies.setCurrency(address(usdc), CurrencyRegistry.Kind.EXTERNAL);
+        targets.setContract(address(usdc), ContractRegistry.Kind.EXTERNAL_CURRENCY, tokenChecker, true);
         yen.mint(customer, 32000);
         usd.mint(INVENTORY, 500);
         usdc.mint(customer, 32000);
@@ -70,7 +82,7 @@ contract ExchangeExecutorTest is Test {
     function _token(string memory name) private returns (LedgerToken t) {
         t = new LedgerToken(name, name, address(registry), address(forwarder), address(this));
         t.addAgent(address(this));
-        currencies.setCurrency(address(t), CurrencyRegistry.Kind.MANAGED);
+        targets.setContract(address(t), ContractRegistry.Kind.MANAGED_CURRENCY, tokenChecker, true);
     }
 
     function _publish(address input, uint256 numerator, uint256 denominator) private {
@@ -139,8 +151,10 @@ contract ExchangeExecutorTest is Test {
     function testCurrencyAndDirection() public {
         vm.expectRevert(ExchangeRegistry.Unavailable.selector);
         market.quote(3, address(usd), address(yen), true, 1);
-        currencies.setCurrency(address(yen), CurrencyRegistry.Kind.NONE);
-        vm.expectRevert(abi.encodeWithSelector(CurrencyRegistry.InvalidCurrency.selector, address(yen)));
+        vm.expectRevert(abi.encodeWithSelector(ContractRegistry.InvalidCurrency.selector, address(market)));
+        targets.requirePair(address(yen), address(market));
+        targets.setContract(address(yen), ContractRegistry.Kind.MANAGED_CURRENCY, tokenChecker, false);
+        vm.expectRevert(abi.encodeWithSelector(ContractRegistry.InvalidCurrency.selector, address(yen)));
         market.quote(3, address(yen), address(usd), true, 1);
     }
 
@@ -196,6 +210,22 @@ contract ExchangeExecutorTest is Test {
         vm.expectRevert(ExchangeExecutor.LimitExceeded.selector);
         forwarder.executeAll(calls);
         assertEq(usd.balanceOf(RECIPIENT), 0);
+    }
+
+    function testAmlDenialOfBatchMiddleCallRollsBackApproval() public {
+        ExchangeExecutor.Order memory o = _order();
+        o.recipient = RECIPIENT;
+        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o);
+        registry.blocklist().blockAccount(RECIPIENT, bytes32(0));
+        (, IAmlChecker checker,) = targets.contracts(address(executor));
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.AmlCheckFailed.selector, address(executor), checker));
+        forwarder.executeAll(calls);
+        assertEq(yen.allowance(customer, address(executor)), 0);
+        assertEq(forwarder.chainHashes(customer), bytes32(0));
+        assertFalse(executor.executed(executor.hashOrder(o)));
+        registry.blocklist().unblockAccount(RECIPIENT);
+        forwarder.executeAll(calls);
+        assertEq(usd.balanceOf(RECIPIENT), 100);
     }
 
     function testRollbackIncludesExchangeAndAllowance() public {
@@ -280,7 +310,7 @@ contract ExchangeExecutorTest is Test {
         vm.expectRevert(LedgerForwarder.InvalidSignature.selector);
         forwarder.executeAll(calls);
         o.recipient = customer;
-        o.inventory = address(123);
+        o.inventory = RECIPIENT;
         calls = _batch(o);
         vm.expectRevert(ExchangeExecutor.InvalidOrder.selector);
         forwarder.executeAll(calls);

@@ -8,7 +8,7 @@ test("sends the exact canonical block hash with contract state requests", async 
   const contracts = {
     exchangeExecutor: address,
     exchangeRegistry: address,
-    currencyRegistry: address,
+    contractRegistry: address,
     mockUsdc: address,
     consortiumSafe: address,
     kycRegistry: address,

@@ -53,7 +53,7 @@ const deployment: Deployment = {
     USDLA: token,
     exchangeExecutor: recipient,
     exchangeRegistry: recipient,
-    currencyRegistry: recipient,
+    contractRegistry: recipient,
     mockUsdc: recipient,
     consortiumSafe: recipient,
   },

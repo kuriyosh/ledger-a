@@ -6,7 +6,7 @@ import {IERC20, SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeE
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {IKycRegistry, AccountKind} from "./interfaces/IKycRegistry.sol";
 import {ExchangeRegistry} from "./ExchangeRegistry.sol";
-import {CurrencyRegistry} from "./CurrencyRegistry.sol";
+import {ContractRegistry} from "./ContractRegistry.sol";
 
 interface IReceiveWithAuthorization {
     function receiveWithAuthorization(
@@ -122,7 +122,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
     function _collect(Order calldata o, uint256 amount, bytes32 digest, bytes calldata auth) private {
         IERC20 token = IERC20(o.tokenIn);
         uint256 beforeBalance = token.balanceOf(o.inventory);
-        if (market.currencies().currencies(o.tokenIn) == CurrencyRegistry.Kind.MANAGED) {
+        if (market.contractRegistry().currencyKind(o.tokenIn) == ContractRegistry.Kind.MANAGED_CURRENCY) {
             if (auth.length != 0) revert InvalidApproval();
             token.safeTransferFrom(o.payer, o.inventory, amount);
         } else {

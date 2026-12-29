@@ -7,6 +7,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {Test} from "forge-std/Test.sol";
 
+import {ContractRegistry} from "../src/ContractRegistry.sol";
+import {TokenAmlChecker} from "../src/TokenAmlChecker.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
 import {LedgerToken} from "../src/LedgerToken.sol";
@@ -48,8 +50,12 @@ contract LedgerTokenTest is Test {
         registry.registerAccount(TREASURY, AccountKind.VASP_TREASURY, 0);
         vm.stopPrank();
 
-        forwarder = new LedgerForwarder(address(registry), address(this));
+        ContractRegistry targets = new ContractRegistry(registry);
+        forwarder = new LedgerForwarder(targets, address(this));
         token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(this));
+        targets.setContract(
+            address(token), ContractRegistry.Kind.MANAGED_CURRENCY, new TokenAmlChecker(registry, OUTSIDER), true
+        );
         token.addAgent(ISSUER);
         vm.prank(ISSUER);
         token.mint(alice, 1_000);
@@ -233,6 +239,29 @@ contract LedgerTokenTest is Test {
         forwarder.execute(transfer);
         assertEq(token.balanceOf(alice), 990);
         assertEq(token.balanceOf(CAROL), 10);
+    }
+
+    function testForwarderChecksRecipientAndTransferFromOwner() public {
+        LedgerForwarder.ForwardRequestData memory transfer = _signRequest(abi.encodeCall(IERC20.transfer, (BOB, 10)));
+        LedgerForwarder.ForwardRequestData memory delegated =
+            _signRequest(abi.encodeCall(IERC20.transferFrom, (BOB, CAROL, 1)));
+        assertTrue(forwarder.verify(transfer));
+        assertTrue(forwarder.verify(delegated));
+        registry.blocklist().blockAccount(BOB, bytes32(0));
+        assertFalse(forwarder.verify(transfer));
+        assertFalse(forwarder.verify(delegated));
+        vm.expectPartialRevert(LedgerForwarder.AmlCheckFailed.selector);
+        forwarder.execute(transfer);
+        vm.expectPartialRevert(LedgerForwarder.AmlCheckFailed.selector);
+        forwarder.execute(delegated);
+        assertEq(forwarder.chainHashes(alice), bytes32(0));
+        assertEq(token.balanceOf(alice), 1000);
+    }
+
+    function testUnknownOrTruncatedTokenCallsAreNotApproved() public view {
+        assertFalse(forwarder.verify(_signRequest(abi.encodeCall(IERC20.balanceOf, (BOB)))));
+        assertFalse(forwarder.verify(_signRequest(abi.encodePacked(IERC20.transfer.selector))));
+        assertFalse(forwarder.verify(_signRequest(abi.encodeCall(IERC20.approve, (BOB, 1)))));
     }
 
     function _signRequest(bytes memory data) private view returns (LedgerForwarder.ForwardRequestData memory request) {

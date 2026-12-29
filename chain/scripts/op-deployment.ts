@@ -94,13 +94,13 @@ export async function initialize(
       gateway,
       signers,
       registry,
-      tokens: [5n, 6n].map((nonce) =>
+      tokens: [6n, 7n].map((nonce) =>
         getContractAddress({ from: admin, nonce }),
       ),
       exchangeRegistry: getContractAddress({ from: admin, nonce: 8n }),
       exchangeExecutor: getContractAddress({ from: admin, nonce: 9n }),
       mockUsdc: getContractAddress({ from: admin, nonce: 10n }),
-      forwarder: getContractAddress({ from: admin, nonce: 4n }),
+      forwarder: getContractAddress({ from: admin, nonce: 5n }),
       salt: `0x${randomBytes(32).toString("hex")}` as Hex,
     },
     receiptSigner: privateKeyToAccount(key).address,
@@ -142,7 +142,10 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
       "InitializedSafeProxy",
       "LedgerForwarder",
       "LedgerToken",
-      "CurrencyRegistry",
+      "ContractRegistry",
+      "TokenAmlChecker",
+      "ExchangeAmlChecker",
+      "RegistryAmlChecker",
       "ExchangeRegistry",
       "ExchangeExecutor",
       "MockUSDC",
@@ -154,7 +157,10 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     safeProxy,
     forwarder,
     token,
-    currency,
+    targets,
+    tokenChecker,
+    exchangeChecker,
+    registryChecker,
     market,
     executor,
     external,
@@ -211,7 +217,8 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
       ],
     }),
   );
-  const ledgerForwarder = create(forwarder, registry, relay.gateway);
+  const contractRegistry = create(targets, registry);
+  const ledgerForwarder = create(forwarder, contractRegistry, relay.gateway);
   assert.equal(ledgerForwarder, relay.forwarder);
   const JPYLA = create(
     token,
@@ -229,8 +236,8 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     ledgerForwarder,
     admin.address,
   );
-  const currencyRegistry = create(currency, registry);
-  const exchangeRegistry = create(market, currencyRegistry, ledgerForwarder);
+  assert.deepEqual([JPYLA, USDLA], relay.tokens);
+  const exchangeRegistry = create(market, contractRegistry, ledgerForwarder);
   const exchangeExecutor = create(executor, exchangeRegistry, ledgerForwarder);
   const mockUsdc = create(external, address("ISSUER"), ledgerForwarder);
   assert.deepEqual(
@@ -242,9 +249,21 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     },
   );
   assert.equal(create(await artifact("ReceiptLog"), receiptSigner), receiptLog);
-  call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
+  const tokenAml = create(tokenChecker, registry, exchangeExecutor);
+  const exchangeAml = create(exchangeChecker, registry);
+  const registryAml = create(registryChecker, registry, exchangeRegistry);
+  const kind = { managed: 1, external: 2, application: 3 };
+  for (const [target, type, checker] of [
+    [JPYLA, kind.managed, tokenAml],
+    [USDLA, kind.managed, tokenAml],
+    [mockUsdc, kind.external, tokenAml],
+    [exchangeExecutor, kind.application, exchangeAml],
+    [exchangeRegistry, kind.application, registryAml],
+    [kycRegistry, kind.application, registryAml],
+  ] as const) {
+    call(contractRegistry, targets, "setContract", target, type, checker, true);
+  }
   for (const target of [JPYLA, USDLA]) {
-    call(currencyRegistry, currency, "setCurrency", target, 1);
     call(target, token, "addAgent", address("ISSUER"));
     call(target, token, "transferOwnership", address("ISSUER"));
   }
@@ -355,7 +374,7 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
       ledgerForwarder,
       JPYLA,
       USDLA,
-      currencyRegistry,
+      contractRegistry,
       exchangeRegistry,
       exchangeExecutor,
       mockUsdc,

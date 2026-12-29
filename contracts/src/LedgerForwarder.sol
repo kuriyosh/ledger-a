@@ -4,7 +4,9 @@ pragma solidity 0.8.28;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {ContractRegistry} from "./ContractRegistry.sol";
 import {IKycRegistry, AccountStatus} from "./interfaces/IKycRegistry.sol";
+import {IAmlChecker} from "./interfaces/IAmlChecker.sol";
 
 contract LedgerForwarder is EIP712 {
     struct ForwardRequestData {
@@ -24,6 +26,7 @@ contract LedgerForwarder is EIP712 {
     );
     bytes32 private constant BATCH_TYPEHASH = keccak256("ForwardBatch(address from,bytes32 requestsHash)");
 
+    ContractRegistry public immutable contractRegistry;
     IKycRegistry public immutable registry;
     address public immutable gateway;
     mapping(address signer => bytes32) public chainHashes;
@@ -35,14 +38,18 @@ contract LedgerForwarder is EIP712 {
     error InvalidRequest();
     error ExpiredRequest(uint48 deadline);
     error UntrustedTarget(address target);
+    error AmlCheckFailed(address target, address checker);
     error InsufficientGas();
+
+    event AmlCheckPassed(bytes16 indexed requestId, address indexed target, address indexed checker);
 
     event ChainHashUpdated(
         address indexed signer, bytes32 indexed prevChainHash, bytes16 indexed requestId, bytes32 chainHash
     );
 
-    constructor(address registry_, address gateway_) EIP712("ledgerA Forwarder", "2") {
-        registry = IKycRegistry(registry_);
+    constructor(ContractRegistry contracts_, address gateway_) EIP712("ledgerA Forwarder", "2") {
+        contractRegistry = contracts_;
+        registry = contracts_.registry();
         gateway = gateway_;
     }
 
@@ -68,10 +75,21 @@ contract LedgerForwarder is EIP712 {
         );
     }
 
-    function _trusted(address target) private view returns (bool) {
+    function _checker(address target) private view returns (IAmlChecker) {
+        (, IAmlChecker checker, bool active) = contractRegistry.contracts(target);
+        if (!active) return IAmlChecker(address(0));
         (bool ok, bytes memory result) =
             target.staticcall(abi.encodeCall(ERC2771Context.isTrustedForwarder, (address(this))));
-        return ok && result.length >= 32 && abi.decode(result, (uint256)) == 1;
+        if (!ok || result.length < 32 || abi.decode(result, (uint256)) != 1) return IAmlChecker(address(0));
+        return checker;
+    }
+
+    function _approved(IAmlChecker checker, ForwardRequestData calldata request) private view returns (bool) {
+        if (address(checker) == address(0)) return false;
+        // verify は Checker の revert や不正な戻り値も false として扱う。
+        (bool ok, bytes memory result) =
+            address(checker).staticcall(abi.encodeCall(IAmlChecker.check, (request.from, request.to, request.data)));
+        return ok && result.length == 32 && abi.decode(result, (uint256)) == 1;
     }
 
     function _eligible(ForwardRequestData calldata request) private view returns (bool) {
@@ -90,7 +108,8 @@ contract LedgerForwarder is EIP712 {
     function verify(ForwardRequestData calldata request) external view returns (bool) {
         return request.value == 0 && request.requestId != 0 && request.deadline >= block.timestamp
             && request.prevChainHash == chainHashes[request.from] && _eligible(request)
-            && (request.to == address(0) || _trusted(request.to)) && _signed(request, hashRequest(request));
+            && _signed(request, hashRequest(request))
+            && (request.to == address(0) || _approved(_checker(request.to), request));
     }
 
     function _advance(ForwardRequestData calldata request, bytes32 digest) private {
@@ -104,7 +123,10 @@ contract LedgerForwarder is EIP712 {
     }
 
     function _call(ForwardRequestData calldata request) private {
-        if (!_trusted(request.to)) revert UntrustedTarget(request.to);
+        IAmlChecker checker = _checker(request.to);
+        if (address(checker) == address(0)) revert UntrustedTarget(request.to);
+        if (!_approved(checker, request)) revert AmlCheckFailed(request.to, address(checker));
+        emit AmlCheckPassed(request.requestId, request.to, address(checker));
         bytes memory input = abi.encodePacked(request.data, request.from); // 呼び出しデータの末尾に署名者のアドレスを付与 (ERC-2771 準拠)
         uint256 gasLimit = request.gas;
         address target = request.to;
@@ -126,8 +148,8 @@ contract LedgerForwarder is EIP712 {
     }
 
     function execute(ForwardRequestData calldata request) external {
-        _requireGateway();      // gateway からのアクセスのみ許可
-        _advance(request, hashRequest(request)); //
+        _requireGateway(); // gateway からのアクセスのみ許可
+        _advance(request, hashRequest(request));
         // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
         _emit(request);

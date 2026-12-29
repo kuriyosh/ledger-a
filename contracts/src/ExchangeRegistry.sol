@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AccountKind, IKycRegistry} from "./interfaces/IKycRegistry.sol";
-import {CurrencyRegistry} from "./CurrencyRegistry.sol";
+import {ContractRegistry} from "./ContractRegistry.sol";
 
 contract ExchangeRegistry is ERC2771Context {
     struct Terms {
@@ -24,7 +24,7 @@ contract ExchangeRegistry is ERC2771Context {
         bool isActive;
     }
 
-    CurrencyRegistry public immutable currencies;
+    ContractRegistry public immutable contractRegistry;
     IKycRegistry public immutable registry;
     mapping(uint32 vaspId => mapping(address tokenIn => mapping(address tokenOut => Terms))) private _terms;
 
@@ -34,9 +34,9 @@ contract ExchangeRegistry is ERC2771Context {
     error Unavailable();
     error InvalidAmount();
 
-    constructor(CurrencyRegistry currencies_, address forwarder) ERC2771Context(forwarder) {
-        currencies = currencies_;
-        registry = currencies_.registry();
+    constructor(ContractRegistry contractRegistry_, address forwarder) ERC2771Context(forwarder) {
+        contractRegistry = contractRegistry_;
+        registry = contractRegistry_.registry();
     }
 
     function _check(uint32 id, address inventory) private view {
@@ -56,7 +56,7 @@ contract ExchangeRegistry is ERC2771Context {
         for (uint256 i; i < offers.length; ++i) {
             Offer calldata o = offers[i];
             if (o.isActive) {
-                currencies.requirePair(o.tokenIn, o.tokenOut);
+                contractRegistry.requirePair(o.tokenIn, o.tokenOut);
                 if (o.validUntil <= block.timestamp || o.rateNumerator == 0 || o.rateDenominator == 0) {
                     revert InvalidTerms();
                 }
@@ -76,7 +76,7 @@ contract ExchangeRegistry is ERC2771Context {
         view
         returns (address inventory, uint256 amountIn, uint256 amountOut)
     {
-        currencies.requirePair(tokenIn, tokenOut);
+        contractRegistry.requirePair(tokenIn, tokenOut);
         Terms storage t = _terms[id][tokenIn][tokenOut];
         if (!t.isActive || block.timestamp > t.validUntil) revert Unavailable();
         inventory = t.inventoryAddress;

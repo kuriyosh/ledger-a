@@ -36,7 +36,7 @@ const contracts = {
   USDLA: address(5),
   exchangeExecutor: address(6),
   exchangeRegistry: address(21),
-  currencyRegistry: address(22),
+  contractRegistry: address(22),
   mockUsdc: address(23),
   consortiumSafe: address(9),
 };
