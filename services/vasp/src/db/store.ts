@@ -4,6 +4,7 @@ import { ServiceError } from "@ledgera/shared/errors";
 import { requestId } from "@ledgera/shared/intent";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { type Address, bytesToHex, getAddress, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import type { registryChain } from "../chain.ts";
 import { claim } from "../intents.ts";
 import type { createWalletVault } from "../wallet-vault.ts";
@@ -319,11 +320,13 @@ export class VaspStore {
         Math.floor(Date.now() / 1000) * 1000 + expiresInDays * 86_400_000,
       );
       let address = customer.address;
+      let registrationKey: Address | undefined;
       if (!address) {
         if (action !== "register")
           throw new Error("Approved customer has no wallet");
         const wallet = this.vault.create(id);
         address = wallet.address;
+        registrationKey = wallet.signer;
         await tx.insert(wallets).values({
           customerId: id,
           address: toBuffer(address),
@@ -331,7 +334,16 @@ export class VaspStore {
           validUntil,
         });
       }
-      const signed = await sign(address, validUntil);
+      if (action === "register" && !registrationKey) {
+        const [wallet] = await tx
+          .select()
+          .from(wallets)
+          .where(eq(wallets.customerId, id));
+        registrationKey = privateKeyToAccount(
+          this.vault.recover(id, address, wallet.encryptedPrivateKey),
+        ).address;
+      }
+      const signed = await sign(registrationKey ?? address, validUntil);
       if (!signed) return unchanged();
       // Admin operations may await finality together but must never sign competing successors.
       const [conflict] = await tx
@@ -349,6 +361,10 @@ export class VaspStore {
         );
       if (action === "register") {
         await tx
+          .update(customers)
+          .set({ kycStatus: "registering", updatedAt: new Date() })
+          .where(eq(customers.id, id));
+        await tx
           .update(wallets)
           .set({ validUntil })
           .where(eq(wallets.customerId, id));
@@ -359,6 +375,19 @@ export class VaspStore {
         .returning();
       return pending;
     });
+  }
+
+  async updateRegistration(pending: RegistryRequest, included: boolean) {
+    const status = included ? "provisional" : "registering";
+    // A late observation must not overwrite finality or a later registration.
+    await this.db.execute(sql`
+      update customers set kyc_status=${status}, updated_at=now()
+      where id=${pending.customerId} and kyc_status in ('registering', 'provisional')
+        and kyc_status <> ${status}
+        and exists (select 1 from registry_requests
+          where customer_id=${pending.customerId} and request_id=${pending.requestId}
+            and action='register')
+    `);
   }
 
   async settleRegistry(pending: RegistryRequest, result?: RegistryResult) {

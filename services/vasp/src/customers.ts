@@ -8,20 +8,38 @@ import type { IntentStore } from "./intents.ts";
 
 export function customerService(
   store: VaspStore,
-  chain: Pick<ReturnType<typeof registryChain>, "build">,
+  chain: Pick<
+    ReturnType<typeof registryChain>,
+    "build" | "registrationIncluded"
+  >,
   intents: Pick<IntentStore, "forward" | "finality" | "status">,
   validityDays: number,
 ) {
   async function processRequest(pending: RegistryRequest, timeout = 6000) {
     const decision = await intents.forward(pending.payload, pending.requestId);
-    const uncertain = () =>
-      new ServiceError("REGISTRY_PENDING", "Registry operation pending", 503, {
-        requestId: pending.requestId,
-      });
-    if (decision.status === "unavailable") throw uncertain();
+    const registering = pending.action === "register";
     const txHash = decision.status === "accepted" ? decision.txHash : undefined;
-    const result = txHash ? await intents.finality(txHash, timeout) : null;
-    if (txHash && !result) throw uncertain();
+    const result = txHash
+      ? await intents.finality(txHash, registering ? 0 : timeout)
+      : null;
+    if (!result && decision.status !== "rejected") {
+      if (!registering)
+        throw new ServiceError(
+          "REGISTRY_PENDING",
+          "Registry operation pending",
+          503,
+          { requestId: pending.requestId },
+        );
+      if (txHash)
+        await store.updateRegistration(
+          pending,
+          await chain.registrationIncluded(txHash),
+        );
+      return {
+        customer: await store.customer(pending.customerId),
+        txHash: txHash ?? null,
+      };
+    }
     const success = result?.status === "0x1";
     const errorCode =
       decision.status === "rejected"

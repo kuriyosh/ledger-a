@@ -16,6 +16,7 @@ import { kycRegistryAbi } from "../../packages/abis/src/index.ts";
 import type { Deployment } from "../../packages/config/src/deployment.ts";
 import {
   forwardId,
+  ledgerAddress,
   signForwardRequest,
 } from "../../packages/shared/src/forward-request.ts";
 import {
@@ -41,21 +42,22 @@ export async function checkRelay(
   const gateway = privateKeyToAccount(env.GATEWAY_PRIVATE_KEY as Hex);
   const order = privateKeyToAccount(env.VASP_A_ORDER_PRIVATE_KEY as Hex);
   const { ledgerForwarder, kycRegistry } = deployment.contracts;
-  const treasury = getAddress(env.VASP_A_TREASURY_ADDRESS ?? "");
+  const signer = getAddress(env.VASP_A_TREASURY_ADDRESS ?? "");
+  const treasury = ledgerAddress(deployment.relay, signer, 2);
   const call = intentRpc(url);
   const id = requestId();
   const message = {
     from: admin.address,
     to: kycRegistry,
     value: 0n,
-    gas: 200000n,
+    gas: 400000n,
     prevChainHash: zeroHash,
     requestId: forwardId(id),
     deadline: Math.floor(Date.now() / 1000) + 120,
     data: encodeFunctionData({
       abi: kycRegistryAbi,
-      functionName: "registerAccount",
-      args: [treasury, 2, 0n],
+      functionName: "registerLedgerAccount",
+      args: [signer, 2, 0n],
     }),
   };
   const signature = await signForwardRequest(

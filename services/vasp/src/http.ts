@@ -223,11 +223,15 @@ export function vaspApp(
         action,
         input.requestId,
       );
-      return context.json({
-        ...updated.customer,
-        requestId: input.requestId,
-        txHash: updated.txHash,
-      });
+      const status = updated.customer.kycStatus;
+      return context.json(
+        {
+          ...updated.customer,
+          requestId: input.requestId,
+          txHash: updated.txHash,
+        },
+        status === "registering" || status === "provisional" ? 202 : 200,
+      );
     });
   }
   app.post("/v1/me/swaps/quote", async (context) => {

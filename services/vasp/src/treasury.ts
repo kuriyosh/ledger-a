@@ -2,8 +2,9 @@ import { kycRegistryAbi, ledgerTokenAbi } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
+import type { ledgerSigner } from "@ledgera/shared/forward-request";
 import type { serviceApp } from "@ledgera/shared/server";
-import { encodeFunctionData, getAddress, type LocalAccount } from "viem";
+import { encodeFunctionData, getAddress } from "viem";
 import { z } from "zod";
 import type { registryChain } from "./chain.ts";
 import { claim, type IntentStore } from "./intents.ts";
@@ -12,7 +13,7 @@ export function treasuryRoutes(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   key: string,
-  treasury: LocalAccount,
+  treasury: ReturnType<typeof ledgerSigner>,
   chain: ReturnType<typeof registryChain>,
   network: Deployment,
   vaspId: number,
@@ -53,8 +54,8 @@ export function treasuryRoutes(
     const data = register
       ? encodeFunctionData({
           abi: kycRegistryAbi,
-          functionName: "registerAccount",
-          args: [treasury.address, 2, 0n],
+          functionName: "registerLedgerAccount",
+          args: [treasury.signer, 2, 0n],
         })
       : encodeFunctionData({
           abi: ledgerTokenAbi,

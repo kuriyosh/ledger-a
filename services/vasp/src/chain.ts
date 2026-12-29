@@ -58,6 +58,19 @@ export function registryChain(
         args: [address],
       });
     },
+    async registrationIncluded(hash: Hex) {
+      const receipt = await client.request({
+        method: "eth_getTransactionReceipt",
+        params: [hash],
+      });
+      if (receipt?.transactionHash !== hash || receipt.status !== "0x1")
+        return false;
+      const block = await client.request({
+        method: "eth_getBlockByNumber",
+        params: [receipt.blockNumber, false],
+      });
+      return block?.hash === receipt.blockHash;
+    },
     async senderKind(address: Address, blockHash: Hex) {
       return (await account(address, blockHash)).kind;
     },
@@ -87,7 +100,7 @@ export function registryChain(
         action === "register"
           ? encodeFunctionData({
               abi: kycRegistryAbi,
-              functionName: "registerAccount",
+              functionName: "registerLedgerAccount",
               args: [
                 address,
                 1,

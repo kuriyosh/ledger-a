@@ -9,6 +9,7 @@ const network: Network = {
     gateway: zeroAddress,
     forwarder: zeroAddress,
     registry: zeroAddress,
+    ledgerAccountImplementation: zeroAddress,
     salt: zeroHash,
     signers: {},
     tokens: [],

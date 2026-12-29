@@ -3,6 +3,8 @@ import { ApiError } from "./api";
 
 const labels: Record<string, string> = {
   pending: "審査中",
+  registering: "登録処理中",
+  provisional: "仮承認（確定待ち）",
   approved: "承認済み",
   rejected: "却下",
   created: "受付済み",

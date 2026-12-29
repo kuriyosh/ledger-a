@@ -6,6 +6,7 @@ import {
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
+  type ForwardSigner,
   forwardId,
   hashForwardRequest,
   signForwardBatch,
@@ -16,7 +17,6 @@ import {
   encodeFunctionData,
   getAbiItem,
   type Hex,
-  type LocalAccount,
   parseEventLogs,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -84,7 +84,7 @@ export function transferChain(
     };
   }
   async function sign(
-    signer: LocalAccount,
+    signer: ForwardSigner,
     id: string,
     call: Call,
     deadline = Math.floor(Date.now() / 1000) + 300,
@@ -107,49 +107,29 @@ export function transferChain(
     };
   }
   async function signBatch(
+    signer: ForwardSigner,
     id: string,
-    calls: Array<Call & { signer: LocalAccount }>,
+    calls: Call[],
     deadline: number,
   ) {
-    const block = await client.getBlock({ blockTag: "finalized" });
-    const signers = new Map(calls.map((c) => [c.signer.address, c.signer]));
-    const heads = new Map(
-      await Promise.all(
-        [...signers.keys()].map(
-          async (from) => [from, await chainHash(from, block.hash)] as const,
-        ),
-      ),
-    );
-    const messages = calls.map(({ signer, ...call }) => {
-      const prevChainHash = heads.get(signer.address);
-      if (!prevChainHash) throw Error("Missing signer head");
-      return {
-        ...call,
-        from: signer.address,
-        prevChainHash,
-        value: 0n,
-        deadline,
-        requestId: forwardId(id),
-      };
-    });
-    const signatures = new Map(
-      await Promise.all(
-        [...signers.values()].map(
-          async (signer) =>
-            [
-              signer.address,
-              await signForwardBatch(signer, domain, messages),
-            ] as const,
-        ),
-      ),
-    );
+    const { number, prevChainHash } = await snapshot(signer.address);
+    const messages = calls.map((call) => ({
+      ...call,
+      from: signer.address,
+      prevChainHash,
+      value: 0n,
+      deadline,
+      requestId: forwardId(id),
+    }));
+    const signature = await signForwardBatch(signer, domain, messages);
     return {
-      firstBlock: block.number,
-      requests: messages.map((m) => {
-        const signature = signatures.get(m.from);
-        if (!signature) throw Error("Missing signature");
-        return { ...m, value: "0", gas: String(m.gas), signature };
-      }),
+      firstBlock: number,
+      requests: messages.map((m) => ({
+        ...m,
+        value: "0",
+        gas: String(m.gas),
+        signature,
+      })),
     };
   }
 
@@ -184,7 +164,7 @@ export function transferChain(
     },
     /** トークン送金のための署名リクエストを作成する関数 */
     async plan(
-      signer: LocalAccount,
+      signer: ForwardSigner,
       id: string,
       token: Address,
       to: Address,

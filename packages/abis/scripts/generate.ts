@@ -5,6 +5,7 @@ const artifacts = {
   blocklistAbi: "Blocklist",
   ledgerTokenAbi: "LedgerToken",
   ledgerForwarderAbi: "LedgerForwarder",
+  ledgerAccountAbi: "LedgerAccount",
   exchangeExecutorAbi: "ExchangeExecutor",
   exchangeRegistryAbi: "ExchangeRegistry",
   currencyRegistryAbi: "CurrencyRegistry",
