@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { readDeployment } from "@ledgera/config";
 import { openDatabase } from "@ledgera/shared/db";
+import { ledgerSigner } from "@ledgera/shared/forward-request";
 import { startService } from "@ledgera/shared/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { alertService } from "./alerts.ts";
@@ -51,7 +52,7 @@ if (
   throw new Error("VASP keys do not match KycRegistry");
 }
 
-const vault = createWalletVault(env.VASP_KEY_ENCRYPTION_KEY);
+const vault = createWalletVault(env.VASP_KEY_ENCRYPTION_KEY, deployments.relay);
 const store = new VaspStore(database.db, env.CUSTOMER_ID_PREFIX, vault);
 await store.verifyWalletKey();
 const customers = customerService(store, chain, intents, env.KYC_VALIDITY_DAYS);
@@ -75,7 +76,11 @@ const sequencer = sequencerRelay(
   intents,
 );
 const maker = env.TREASURY_PRIVATE_KEY
-  ? privateKeyToAccount(env.TREASURY_PRIVATE_KEY)
+  ? ledgerSigner(
+      deployments.relay,
+      privateKeyToAccount(env.TREASURY_PRIVATE_KEY),
+      2,
+    )
   : undefined;
 
 const quotes = quoteService(

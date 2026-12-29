@@ -46,6 +46,10 @@ const registryOperations: Record<string, [string, string, string?]> = {
     "事業者権限の設定",
     "顧客管理と両替の権限を事業者ごとに設定します。",
   ],
+  registerLedgerAccount: [
+    "顧客口座・自己勘定の登録",
+    "署名鍵に対応する専用口座を作成し、資産の保有先として登録します。",
+  ],
   registerAccount: [
     "アカウントの登録",
     "対象アドレスを自社のアカウントとして有効にする操作です。",
@@ -121,6 +125,8 @@ export function transactionOperation(tx: Transaction): Operation {
     const args = registry.args ?? {};
     const spec = registryOperations[registry.function];
     const fields: Field[] = [];
+    if (typeof args.signer === "string")
+      fields.push({ label: "署名鍵", value: args.signer, address: true });
     if (typeof args.account === "string")
       fields.push({
         label: spec?.[2] ?? "対象アカウント",
@@ -150,6 +156,10 @@ export function transactionOperation(tx: Transaction): Operation {
         address: true,
       });
     let title = spec?.[0] ?? `登録情報の変更（${registry.function}）`;
+    if (registry.function === "registerLedgerAccount") {
+      if (String(args.kind) === "1") title = "顧客口座の登録";
+      if (String(args.kind) === "2") title = "自己勘定の登録";
+    }
     if (registry.function === "setVaspStatus") {
       if (String(args.status) === "1") title = "VASP の有効化";
       if (String(args.status) === "2") title = "VASP の停止";
@@ -162,6 +172,7 @@ export function transactionOperation(tx: Transaction): Operation {
         tx.call?.contract === "KycRegistry" &&
         [
           "registerAccount",
+          "registerLedgerAccount",
           "suspendAccount",
           "reinstateAccount",
           "revokeAccount",

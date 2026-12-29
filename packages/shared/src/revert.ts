@@ -4,6 +4,7 @@ import {
   exchangeExecutorAbi,
   exchangeRegistryAbi,
   kycRegistryAbi,
+  ledgerAccountAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
   mockUsdcAbi,
@@ -27,6 +28,7 @@ function reason(data?: Hex): RejectionCode {
           ...currencyRegistryAbi,
           ...mockUsdcAbi,
           ...ledgerForwarderAbi,
+          ...ledgerAccountAbi,
         ],
         data,
       });

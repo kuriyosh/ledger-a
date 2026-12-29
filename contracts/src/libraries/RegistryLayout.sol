@@ -23,6 +23,8 @@ library RegistryLayout {
         mapping(address => uint32) adminVaspIdPlus1;
         mapping(uint32 => uint8) permissions;
         IBlocklist blocklist;
+        address ledgerAccountImplementation;
+        mapping(address account => address) accountSigner;
     }
 
     function get() internal pure returns (Layout storage layout) {
