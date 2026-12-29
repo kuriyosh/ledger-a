@@ -21,8 +21,8 @@ export const contracts = {
   kycRegistry: address(4),
   blocklist: address(6),
   ledgerForwarder: address(5),
-  tJPY: address(7),
-  tUSD: address(8),
+  JPYLA: address(7),
+  USDLA: address(8),
 };
 
 test("decodes known calls, Forwarder signers, and ABI amounts with full precision", () => {
@@ -41,7 +41,7 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
       [
         {
           from: signer,
-          to: contracts.tUSD,
+          to: contracts.USDLA,
           deadline: 17,
           requestId: "0x00000000000000000000000000000001" as const,
           prevChainHash:
@@ -69,8 +69,8 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
       inner: [
         {
           signer,
-          to: contracts.tUSD,
-          contract: "tUSD",
+          to: contracts.USDLA,
+          contract: "USDLA",
           function: "transfer",
           args: { to: receiver, value: amount.toString() },
         },
@@ -99,7 +99,7 @@ test("only recognizes ERC20 events emitted by the deployed tokens", () => {
     input: "0x",
     logs: [
       { ...log, address: address(13) },
-      { ...log, address: contracts.tUSD, logIndex: 2 },
+      { ...log, address: contracts.USDLA, logIndex: 2 },
     ],
   });
   expect(result).toEqual({
@@ -107,7 +107,7 @@ test("only recognizes ERC20 events emitted by the deployed tokens", () => {
     call: undefined,
     events: [
       {
-        contract: "tUSD",
+        contract: "USDLA",
         name: "Transfer",
         logIndex: 2,
         args: { from: zeroAddress, to: recipient, value: "9" },

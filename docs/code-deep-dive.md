@@ -92,7 +92,7 @@
 | --- | --- | --- |
 | [1. 口座開設](#1-口座開設) | 顧客が口座開設を申し込む | VASP の `POST /v1/customers` |
 | [2. KYC の承認とチェーンへの登録](#2-kyc-の承認とチェーンへの登録) | VASP 管理者が KYC を承認する | VASP の `POST /v1/admin/customers/:id/kyc/approve` |
-| [3. tJPY と tUSD の発行](#3-tjpy-と-tusd-の発行) | VASP 管理者が発行体に発行を依頼する | demo-tools の `POST /v1/treasury/:vasp/issue` |
+| [3. JPYLA と USDLA の発行](#3-jpyla-と-usdla-の発行) | VASP 管理者が発行体に発行を依頼する | demo-tools の `POST /v1/treasury/:vasp/issue` |
 | [4. 自己勘定から顧客への振替](#4-自己勘定から顧客への振替) | VASP 管理者が顧客に入金する | demo-tools の `POST /v1/treasury/:vasp/deposit` |
 | [5. 送金](#5-送金) | 顧客が送金を依頼する | VASP の `POST /v1/me/transfers` と送金ワーカー |
 | [6. 両替と異通貨送金](#6-両替と異通貨送金) | 顧客が見積もりを取り、交換を依頼する | VASP の `POST /v1/me/swaps/quote`、`POST /v1/me/swaps` と送金ワーカー |
@@ -151,7 +151,7 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
 
 **テスト**　[kyc.integration.test.ts](../services/vasp/test/kyc.integration.test.ts#L23) は応答が途切れても同じ依頼 ID・署名・ウォレットで登録を再開できることを確かめる。
 
-## 3. tJPY と tUSD の発行
+## 3. JPYLA と USDLA の発行
 
 - **きっかけ**　VASP 管理画面の「発行と自己勘定」で発行通貨を選び、発行額を入力する。画面は demo-tools の `POST /v1/treasury/:vasp/issue` を呼ぶ。 [`apps/web/src/demo-treasury.tsx:41`](../apps/web/src/demo-treasury.tsx#L41)
 - **エントリポイント**　[`services/demo-tools/src/index.ts:86`](../services/demo-tools/src/index.ts#L86) にあるハンドラ。
@@ -174,9 +174,9 @@ POST /v1/treasury/:vasp/issue          services/demo-tools/src/index.ts
 3. `submit` は署名済み取引とハッシュをデモ用 DB に保存し、[`services/demo-tools/src/mint.ts:191`](../services/demo-tools/src/mint.ts#L191) の `settle` を呼ぶ。`settle` は [`packages/shared/src/sequencer.ts:74`](../packages/shared/src/sequencer.ts#L74) の `submit` で Sequencer の `POST /rpc` に送り（フロー 7）、チェーンの実行結果に応じて記録を `confirmed` か `failed` に更新する。
 4. チェーンでは [`contracts/src/LedgerToken.sol:75`](../contracts/src/LedgerToken.sol#L75) の `mint` が動く。呼び出せるのは発行権限を持つアドレスだけである。残高を増やす前に、[`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update` が発行先の保有資格と凍結の有無を確かめる。
 
-発行体が宛先を直接指定する [POST /v1/issuer/mint](../services/demo-tools/src/index.ts#L67) は [tUSD のみ](../services/demo-tools/src/treasury.ts#L211)を扱う。tJPY は自己勘定へ発行してから顧客に振り替える。
+発行体が宛先を直接指定する [POST /v1/issuer/mint](../services/demo-tools/src/index.ts#L67) は [USDLA のみ](../services/demo-tools/src/treasury.ts#L211)を扱う。JPYLA は自己勘定へ発行してから顧客に振り替える。
 
-発行体画面は demo-tools の `GET /v1/issuer/overview` に `token` で通貨を指定する。自己勘定への発行・顧客への入金・発行状況の取得では、通貨を省略すると tJPY が使われる。ハンドラ（[`services/demo-tools/src/index.ts:60`](../services/demo-tools/src/index.ts#L60)）は [`services/demo-tools/src/treasury.ts:110`](../services/demo-tools/src/treasury.ts#L110) の `issuerOverview` を呼び、同じブロック時点の総供給量と各 VASP の自己勘定残高をチェーンから読んで、DB の発行履歴と合わせて返す。
+発行体画面は demo-tools の `GET /v1/issuer/overview` に `token` で通貨を指定する。自己勘定への発行・顧客への入金・発行状況の取得では、通貨を省略すると JPYLA が使われる。ハンドラ（[`services/demo-tools/src/index.ts:60`](../services/demo-tools/src/index.ts#L60)）は [`services/demo-tools/src/treasury.ts:110`](../services/demo-tools/src/treasury.ts#L110) の `issuerOverview` を呼び、同じブロック時点の総供給量と各 VASP の自己勘定残高をチェーンから読んで、DB の発行履歴と合わせて返す。
 
 ## 4. 自己勘定から顧客への振替
 
@@ -191,7 +191,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
                   └─ EVM: LedgerForwarder.execute → LedgerToken.transfer
 ```
 
-1. demo-tools の [deposit](../services/demo-tools/src/treasury.ts#L200) は VASP ごとに振替処理を直列化し、[send](../services/demo-tools/src/treasury.ts#L61) で `action: "deposit"` と `requestId`、振替先、金額を所属 VASP に送る。通貨が tJPY のときは `token` を省略する。
+1. demo-tools の [deposit](../services/demo-tools/src/treasury.ts#L200) は VASP ごとに振替処理を直列化し、[send](../services/demo-tools/src/treasury.ts#L61) で `action: "deposit"` と `requestId`、振替先、金額を所属 VASP に送る。通貨が JPYLA のときは `token` を省略する。
 2. VASP の [POST /internal/treasury](../services/vasp/src/treasury.ts#L35) はデモ用トークンと依頼内容を確認する。保存済みの依頼があれば再署名せずに結果を照会する。新規の依頼なら、振替先が自社の有効な顧客であることを確かめる。
 3. VASP は指定された通貨の `transfer` に自己勘定の鍵で署名し、署名付き代理送信依頼を DB に保存する。
 4. Gateway が事前実行し、成功した場合のみ外側の取引に署名する。
@@ -299,11 +299,11 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 **テスト**　[`chain/scripts/e2e-raft.ts:209`](../chain/scripts/e2e-raft.ts#L209) の `status` で送金の状態を追い、承認後に残高と監査を確認する。履歴のページ送りと確定済みの登録情報との不一致の検出は [`services/vasp/test/transfers.integration.test.ts:15`](../services/vasp/test/transfers.integration.test.ts#L15) を参照。[連続送金のテスト](../services/vasp/test/continuous-transfers.integration.test.ts#L21) は通貨別の予約と二重署名の防止を、[Raft E2E](../chain/scripts/e2e-raft.ts#L376) は Gateway の拒否後にキャンセルして送金を再開できることを確かめる。
 
-<a id="6-tjpy-と-tusd-の交換"></a>
+<a id="6-jpyla-と-usdla-の交換"></a>
 
 ## 6. 両替と異通貨送金
 
-- **きっかけ**　顧客が[ウォレット](../apps/web/src/wallet.tsx#L362)で両替事業者と通貨を選び、見積もりを取って[交換を依頼する](../apps/web/src/wallet.tsx#L389)。本人宛ての両替と第三者宛ての異通貨送金は同じ API を使う。対象は tJPY、tUSD、Mock USDC（`mockUsdc`）の 3 通貨である。通常の送金 API で指定できるのは tJPY と tUSD だけである。
+- **きっかけ**　顧客が[ウォレット](../apps/web/src/wallet.tsx#L362)で両替事業者と通貨を選び、見積もりを取って[交換を依頼する](../apps/web/src/wallet.tsx#L389)。本人宛ての両替と第三者宛ての異通貨送金は同じ API を使う。対象は JPYLA、USDLA、Mock USDC（`mockUsdc`）の 3 通貨である。通常の送金 API で指定できるのは JPYLA と USDLA だけである。
 - **エントリポイント**　VASP の [POST /v1/me/swaps/quote](../services/vasp/src/http.ts#L228)、[POST /v1/me/swaps](../services/vasp/src/http.ts#L245) と、送金ワーカーから呼ぶ [swapService.sweep](../services/vasp/src/swaps.ts#L205)。
 
 ```text
@@ -329,7 +329,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ### 署名と約定
 
 5. [process](../services/vasp/src/swaps.ts#L104) は支払人と受取人の所属 VASP が異なる場合に [exchangeApprovalExpiry](../services/vasp/src/travel-rules.ts#L256) で受取側の承認を得る。両替指図から再計算したハッシュを、見積時に保存したハッシュと承認電文の参照 ID の両方に照らして確認する。両替事業者の個別承認は求めない。
-6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が支払通貨に応じて署名済み依頼を作る。tJPY・tUSD は支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L141) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
+6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が支払通貨に応じて署名済み依頼を作る。JPYLA・USDLA は支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L141) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
 7. 本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L72) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L77) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L86) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。異なる VASP の顧客間では、受取額が指図と一致することも確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると在庫や承認枠の変更も含めて全体が巻き戻る。
 8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L137) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
 
@@ -439,7 +439,7 @@ run → ordered → seal                            chain/execution/sequencer.ts
 ### 入金を検知する
 
 1. `poll` は 5 秒おきに [`services/vasp/src/alerts.ts:199`](../services/vasp/src/alerts.ts#L199) の `evaluate` を呼ぶ。`evaluate` は、フロー 5 の手順 17 で保存した入金のうち未評価のものを取り出す。
-2. `evaluate` は入金ごとに [`services/vasp/src/aml-rules.ts:31`](../services/vasp/src/aml-rules.ts#L31) の `amlFindings` を呼ぶ。送り手が顧客のとき、金額がしきい値以上なら `LARGE_AMOUNT`、受取人の氏名が監視リストにあれば `WATCHLIST` と判定する。該当した入金はアラートとして保存し、管理画面に表示する。異通貨送金では、フロー 5 で入金の相手として記録した支払人の種別を使う。Mock USDC のしきい値には [tUSD と同じ設定](../services/vasp/src/index.ts#L123)を使う。
+2. `evaluate` は入金ごとに [`services/vasp/src/aml-rules.ts:31`](../services/vasp/src/aml-rules.ts#L31) の `amlFindings` を呼ぶ。送り手が顧客のとき、金額がしきい値以上なら `LARGE_AMOUNT`、受取人の氏名が監視リストにあれば `WATCHLIST` と判定する。該当した入金はアラートとして保存し、管理画面に表示する。異通貨送金では、フロー 5 で入金の相手として記録した支払人の種別を使う。Mock USDC のしきい値には [USDLA と同じ設定](../services/vasp/src/index.ts#L123)を使う。
 
 ### VASP が遮断を申請する
 

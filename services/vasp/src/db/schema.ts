@@ -268,7 +268,7 @@ export const alerts = pgTable(
     address: bytes("address").notNull(),
     rule: text("rule", { enum: ["LARGE_AMOUNT", "WATCHLIST"] }).notNull(),
     detail: jsonb("detail")
-      .$type<{ token: "tUSD" | "tJPY" | "mockUsdc"; amount: string }>()
+      .$type<{ token: "USDLA" | "JPYLA" | "mockUsdc"; amount: string }>()
       .notNull(),
     status: text("status", {
       enum: ["open", "freeze_requested", "frozen", "closed"],

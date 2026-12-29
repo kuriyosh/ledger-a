@@ -195,8 +195,8 @@ test.skipIf(!url)(
       const [candidate] = await alerts.candidates(undefined, 10);
       if (!candidate) throw new Error("Expected confirmed deposit to evaluate");
       await Promise.all([
-        alerts.evaluated(candidate, "tUSD", ["LARGE_AMOUNT"]),
-        alerts.evaluated(candidate, "tUSD", ["LARGE_AMOUNT"]),
+        alerts.evaluated(candidate, "USDLA", ["LARGE_AMOUNT"]),
+        alerts.evaluated(candidate, "USDLA", ["LARGE_AMOUNT"]),
       ]);
       const [alert] = await alerts.list(10);
       expect(await alerts.list(10)).toHaveLength(1);

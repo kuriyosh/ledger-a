@@ -225,7 +225,7 @@ export class VaspStore {
       const { reader } = chain;
       const base = await reader.snapshot(address);
       const balances = await chain.balances(address, base.hash);
-      async function details(symbol: "tJPY" | "tUSD") {
+      async function details(symbol: "JPYLA" | "USDLA") {
         const token = reader.tokens[symbol];
         const state = await reservation(
           tx,
@@ -248,7 +248,7 @@ export class VaspStore {
       return {
         ...balances,
         finalizedBlock: String(base.number),
-        funds: { tJPY: await details("tJPY"), tUSD: await details("tUSD") },
+        funds: { JPYLA: await details("JPYLA"), USDLA: await details("USDLA") },
       };
     });
   }

@@ -14,8 +14,8 @@ test("sends the exact canonical block hash with contract state requests", async 
     kycRegistry: address,
     blocklist: address,
     ledgerForwarder: address,
-    tJPY: address,
-    tUSD: address,
+    JPYLA: address,
+    USDLA: address,
   };
   const methods: string[] = [];
   const rpc: typeof fetch = async (input, init) => {

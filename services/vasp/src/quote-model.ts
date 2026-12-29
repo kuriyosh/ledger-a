@@ -7,7 +7,7 @@ const amount = z
   .string()
   .regex(/^[1-9][0-9]{0,77}$/)
   .pipe(z.string().refine((value) => BigInt(value) <= maxAmount));
-const tokenName = z.enum(["tJPY", "tUSD", "mockUsdc"]);
+const tokenName = z.enum(["JPYLA", "USDLA", "mockUsdc"]);
 export const quoteInput = z
   .strictObject({
     vaspId: z.int().positive().max(0xffffffff).optional(),

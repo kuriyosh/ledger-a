@@ -35,7 +35,11 @@ test.skipIf(!url)(
           status,
           blockHash,
         } as NonNullable<Awaited<ReturnType<typeof chain.receipt>>>);
-      const input = { token: "tUSD", to: issuer.address, amount: 50n } as const;
+      const input = {
+        token: "USDLA",
+        to: issuer.address,
+        amount: 50n,
+      } as const;
       observe(false, "success");
       const out = await service.submit("test", input, async () => ({
         sender: Buffer.alloc(20),

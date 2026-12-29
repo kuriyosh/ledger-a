@@ -173,7 +173,7 @@ export function SwapAdmin({ service }: { service: string }) {
             </select>
           </label>
           <label>
-            1 tUSD あたりの tJPY
+            1 USDLA あたりの JPYLA
             <input
               name="rate"
               inputMode="decimal"
@@ -193,7 +193,7 @@ export function SwapAdmin({ service }: { service: string }) {
           </label>
           <p className="small-note full">
             登録すると24時間、設定レートと承認枠の範囲で自動約定します。1 Mock
-            USDC は 1 tUSD として扱います。停止時は承認枠をゼロにします。
+            USDC は 1 USDLA として扱います。停止時は承認枠をゼロにします。
             {data.settings.enabled && (
               <>
                 有効期限：
@@ -213,8 +213,8 @@ export function SwapAdmin({ service }: { service: string }) {
         <ErrorNotice error={save.error ?? query.error} />
         {data.balances && (
           <p>
-            自己勘定残高：{displayAmount(data.balances.tJPY)} tJPY ·{" "}
-            {displayAmount(data.balances.tUSD)} tUSD ·{" "}
+            自己勘定残高：{displayAmount(data.balances.JPYLA)} JPYLA ·{" "}
+            {displayAmount(data.balances.USDLA)} USDLA ·{" "}
             {displayAmount(data.balances.mockUsdc)} Mock USDC
           </p>
         )}

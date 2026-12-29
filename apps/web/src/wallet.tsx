@@ -23,7 +23,7 @@ import {
   type WalletSummary,
 } from "./wallet-balances";
 
-type Token = "tJPY" | "tUSD";
+type Token = "JPYLA" | "USDLA";
 type Customer = {
   id: string;
   familyName: string;
@@ -60,7 +60,7 @@ const terminal = new Set([
   "tr_rejected",
   "tr_expired",
 ]);
-const symbols: Token[] = ["tJPY", "tUSD"];
+const symbols: Token[] = ["JPYLA", "USDLA"];
 const fields = (form: FormData) =>
   Object.fromEntries(
     [...form.entries()].map(([key, value]) => [key, String(value)]),
@@ -351,8 +351,8 @@ function SwapForm({
   busy: boolean;
 }) {
   const cache = useQueryClient();
-  const [sell, setSell] = useState<ExchangeToken>("tJPY");
-  const [buy, setBuy] = useState<ExchangeToken>("tUSD");
+  const [sell, setSell] = useState<ExchangeToken>("JPYLA");
+  const [buy, setBuy] = useState<ExchangeToken>("USDLA");
   const [transfer, setTransfer] = useState(false);
   const [exactOutput, setExactOutput] = useState(true);
   const [time, setTime] = useState(0);

@@ -39,7 +39,7 @@ export const tokenAmount = z
   .transform(BigInt)
   .pipe(z.bigint().max((1n << 256n) - 1n));
 export const mintInput = z.strictObject({
-  token: z.enum(["tJPY", "tUSD"]),
+  token: z.enum(["JPYLA", "USDLA"]),
   to: tokenRecipient,
   amount: tokenAmount,
 });
@@ -63,7 +63,7 @@ export function mintChain(
     async verify() {
       if ((await client.getChainId()) !== deployment.chainId)
         throw new Error("Demo chain ID differs from the deployment");
-      for (const token of ["tJPY", "tUSD"] as const)
+      for (const token of ["JPYLA", "USDLA"] as const)
         if (
           !(await client.readContract({
             address: deployment.contracts[token],

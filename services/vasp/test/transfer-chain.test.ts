@@ -85,8 +85,8 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
     vasps: { network: 0, a: 1, b: 2 },
     contracts: {
       ledgerForwarder: forwarder,
-      tUSD: token,
-      tJPY: sender,
+      USDLA: token,
+      JPYLA: sender,
       kycRegistry: wrapper,
       blocklist: wrapper,
       exchangeExecutor: wrapper,

@@ -35,7 +35,7 @@ const unavailable = () =>
     "指定した事業者の交換条件を利用できません。",
     409,
   );
-const symbols = ["tJPY", "tUSD", "mockUsdc"] as const;
+const symbols = ["JPYLA", "USDLA", "mockUsdc"] as const;
 
 export function quoteService(
   store: SwapStore,
@@ -84,7 +84,7 @@ export function quoteService(
     const t = await chain.client.readContract({
       ...market,
       functionName: "terms",
-      args: [ownId, contracts.tJPY, contracts.tUSD],
+      args: [ownId, contracts.JPYLA, contracts.USDLA],
     });
     return {
       enabled: t.isActive && Number(t.validUntil) > now(),
@@ -110,8 +110,8 @@ export function quoteService(
         .map((buy) => ({
           tokenIn: contracts[sell],
           tokenOut: contracts[buy],
-          rateNumerator: buy === "tJPY" ? yen : usd,
-          rateDenominator: sell === "tJPY" ? yen : usd,
+          rateNumerator: buy === "JPYLA" ? yen : usd,
+          rateDenominator: sell === "JPYLA" ? yen : usd,
           isActive: input.enabled,
           validUntil,
         })),

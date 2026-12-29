@@ -39,7 +39,7 @@ const transferInput = z.strictObject({
     .string()
     .refine((value) => isAddress(value, { strict: false }))
     .transform((value) => getAddress(value.toLowerCase())),
-  token: z.enum(["tJPY", "tUSD"]),
+  token: z.enum(["JPYLA", "USDLA"]),
   amount: z
     .string()
     .regex(/^\d{1,78}$/)
@@ -149,7 +149,7 @@ export function vaspApp(
   app.get("/v1/me/balances", async (context) => {
     const customer = await session(context.req.header("Authorization"));
     if (!customer.address)
-      return context.json({ tJPY: "0", tUSD: "0", mockUsdc: "0" });
+      return context.json({ JPYLA: "0", USDLA: "0", mockUsdc: "0" });
     if (context.req.query("details") === "1")
       return context.json(
         await store.walletSummary(customer.id, customer.address, chain),

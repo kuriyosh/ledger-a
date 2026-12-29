@@ -69,8 +69,8 @@ const abis: Record<Contract, Abi> = {
   kycRegistry: kycRegistryAbi,
   blocklist: blocklistAbi,
   ledgerForwarder: ledgerForwarderAbi,
-  tJPY: ledgerTokenAbi,
-  tUSD: ledgerTokenAbi,
+  JPYLA: ledgerTokenAbi,
+  USDLA: ledgerTokenAbi,
 };
 
 const labels: Record<Contract, string> = {
@@ -82,8 +82,8 @@ const labels: Record<Contract, string> = {
   kycRegistry: "KycRegistry",
   blocklist: "Blocklist",
   ledgerForwarder: "LedgerForwarder",
-  tJPY: "tJPY",
-  tUSD: "tUSD",
+  JPYLA: "JPYLA",
+  USDLA: "USDLA",
 };
 
 function json(value: unknown): unknown {
@@ -107,8 +107,10 @@ function named(inputs: readonly AbiParameter[], values: readonly unknown[]) {
 
 export function isToken(
   contract: Contract,
-): contract is "tJPY" | "tUSD" | "mockUsdc" {
-  return contract === "tJPY" || contract === "tUSD" || contract === "mockUsdc";
+): contract is "JPYLA" | "USDLA" | "mockUsdc" {
+  return (
+    contract === "JPYLA" || contract === "USDLA" || contract === "mockUsdc"
+  );
 }
 
 function kind(

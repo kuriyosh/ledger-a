@@ -19,7 +19,7 @@ import {
 
 export const vaspParam = z.enum(["a", "b"]);
 type Vasp = z.output<typeof vaspParam>;
-export const treasuryToken = mintInput.shape.token.default("tJPY");
+export const treasuryToken = mintInput.shape.token.default("JPYLA");
 export const issueInput = z.strictObject({
   token: treasuryToken,
   amount: tokenAmount,
@@ -189,11 +189,11 @@ export function treasuryService(
       const address = treasuries[vasp].address;
       const blockNumber = await chain.finalized();
       const [jpy, usd] = await Promise.all([
-        balance("tJPY", address, blockNumber),
-        balance("tUSD", address, blockNumber),
+        balance("JPYLA", address, blockNumber),
+        balance("USDLA", address, blockNumber),
       ]);
-      const balances = { tJPY: jpy.toString(), tUSD: usd.toString() };
-      return { issuer, address, balance: balances.tJPY, balances };
+      const balances = { JPYLA: jpy.toString(), USDLA: usd.toString() };
+      return { issuer, address, balance: balances.JPYLA, balances };
     },
     issue: (key: string, vasp: Vasp, input: z.output<typeof issueInput>) =>
       withIssuer(() => issue(key, vasp, input)),
@@ -203,18 +203,18 @@ export function treasuryService(
           action: "deposit",
           requestId: key,
           // VASP はリクエスト本文で再送を照合するため、既定通貨では token を省く。
-          ...(token !== "tJPY" && { token }),
+          ...(token !== "JPYLA" && { token }),
           to,
           amount: String(amount),
         }),
       ),
     mint: (key: string, input: MintInput) =>
       withIssuer(async () => {
-        if (input.token === "tUSD")
+        if (input.token === "USDLA")
           return transactions.submit(key, input, () => chain.mint(input));
         throw new ServiceError(
           "USE_TREASURY",
-          "tJPY は VASP の自己勘定へ発行してから入金してください。",
+          "JPYLA は VASP の自己勘定へ発行してから入金してください。",
           400,
         );
       }),

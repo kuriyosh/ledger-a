@@ -49,7 +49,7 @@ contract LedgerTokenTest is Test {
         vm.stopPrank();
 
         forwarder = new LedgerForwarder(address(registry), address(this));
-        token = new LedgerToken("Test Yen", "tJPY", address(registry), address(forwarder), address(this));
+        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(this));
         token.addAgent(ISSUER);
         vm.prank(ISSUER);
         token.mint(alice, 1_000);

@@ -125,13 +125,13 @@ export function registryChain(
           args: [address],
         });
       const [jpy, usd, usdc] = await Promise.all([
-        read(deployment.contracts.tJPY),
-        read(deployment.contracts.tUSD),
+        read(deployment.contracts.JPYLA),
+        read(deployment.contracts.USDLA),
         read(deployment.contracts.mockUsdc),
       ]);
       return {
-        tJPY: jpy.toString(),
-        tUSD: usd.toString(),
+        JPYLA: jpy.toString(),
+        USDLA: usd.toString(),
         mockUsdc: usdc.toString(),
       };
     },

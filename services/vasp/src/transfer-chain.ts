@@ -43,7 +43,7 @@ export function transferChain(
   ownId: number,
 ) {
   const contracts = deployment.contracts;
-  const tokens = { tJPY: contracts.tJPY, tUSD: contracts.tUSD };
+  const tokens = { JPYLA: contracts.JPYLA, USDLA: contracts.USDLA };
   function chainHash(address: Address, blockHash?: Hex) {
     return client.readContract({
       address: contracts.ledgerForwarder,
