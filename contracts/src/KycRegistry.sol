@@ -10,8 +10,6 @@ import {
     VaspView
 } from "./interfaces/IKycRegistry.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
-import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
-import {LedgerAccount} from "./LedgerAccount.sol";
 import {Blocklist} from "./Blocklist.sol";
 import {IBlocklist} from "./interfaces/IBlocklist.sol";
 import {RegistryLayout} from "./libraries/RegistryLayout.sol";
@@ -163,48 +161,7 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         emit ConsortiumTransferred(previous, newConsortium);
     }
 
-    function enableLedgerAccounts(address implementation) external onlyConsortium {
-        RegistryLayout.Layout storage layout = RegistryLayout.get();
-        if (
-            // Mixing EOA holders and smart accounts would leave some holders able to bypass sequencing.
-            layout.version != 1 || layout.ledgerAccountImplementation != address(0) || implementation.code.length == 0
-                || LedgerAccount(implementation).forwarder() != trustedForwarder()
-                || address(LedgerAccount(implementation).currencies().registry()) != address(this)
-        ) {
-            revert InvalidLedgerAccount();
-        }
-        layout.ledgerAccountImplementation = implementation;
-    }
-
-    function accountSigner(address account) external view returns (address) {
-        return RegistryLayout.get().accountSigner[account];
-    }
-
-    function registerLedgerAccount(address signer, AccountKind kind, uint64 validUntil)
-        external
-        returns (address account)
-    {
-        RegistryLayout.Layout storage layout = RegistryLayout.get();
-        address implementation = layout.ledgerAccountImplementation;
-        if (signer == address(0) || implementation == address(0)) revert InvalidLedgerAccount();
-        bytes32 salt = keccak256(abi.encode(signer, kind));
-        account = Clones.predictDeterministicAddress(implementation, salt);
-        if (layout.accountSigner[account] == address(0)) {
-            Clones.cloneDeterministic(implementation, salt);
-            layout.accountSigner[account] = signer;
-            emit LedgerAccountCreated(account, signer);
-        }
-        _registerAccount(account, kind, validUntil);
-    }
-
     function registerAccount(address account, AccountKind kind, uint64 validUntil) external {
-        if (RegistryLayout.get().ledgerAccountImplementation != address(0)) {
-            revert InvalidLedgerAccount();
-        }
-        _registerAccount(account, kind, validUntil);
-    }
-
-    function _registerAccount(address account, AccountKind kind, uint64 validUntil) private {
         RegistryLayout.Layout storage layout = RegistryLayout.get();
         uint32 vaspId = _adminVaspId();
         _requireVaspActive(layout, vaspId);
@@ -420,12 +377,6 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         uint64 nextVersion,
         bytes32 reason
     ) private {
-        if (
-            kind != AccountKind.CUSTOMER && kind != AccountKind.VASP_TREASURY
-                && layout.accountSigner[account] != address(0)
-        ) {
-            revert InvalidLedgerAccount();
-        }
         layout.accounts[account] = RegistryLayout.packAccount(
             AccountView({
                 vaspId: vaspId, kind: kind, status: status, validUntil: validUntil, updatedAt: uint64(block.timestamp)

@@ -139,13 +139,6 @@ await withPostgres(async (databaseUrl) => {
       const rpc = indexerRpc(url);
       const observed = await rpc.finality(await rpc.latest());
       assert(observed.finalized && observed.finalized.number < observed.unsafe);
-      const settled = await call<{ status: Hex; blockNumber: Hex }>(
-        "ledgera_waitForSettlement",
-        hash,
-        1000,
-      );
-      assert.equal(settled.status, "0x1");
-      assert(Number(settled.blockNumber) > observed.finalized.number);
       assert.equal(await call("ledgera_waitForFinality", hash, 0), null);
       for (let i = 0; i < 50 && instance.node.pending(); i++) await sleep(100);
       assert.equal(instance.node.pending(), 0);

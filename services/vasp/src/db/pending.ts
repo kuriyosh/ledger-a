@@ -61,7 +61,7 @@ export async function reservation(
     where h.customer_id=${id} and exists(select 1 from pending_transactions where customer_id=h.customer_id)
   `)
   ).rows;
-  // A settled debit already counted in the balance must be reconciled before subtracting reservations.
+  // A finalized debit already counted in the balance must be reconciled before subtracting reservations.
   if (state && state.confirmed_hash !== confirmed) return;
   const [reserved] = (
     await tx.execute<{ amount: string }>(

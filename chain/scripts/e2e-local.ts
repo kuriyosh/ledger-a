@@ -25,7 +25,6 @@ import {
   verifySwaps,
 } from "../../e2e/swaps.ts";
 import {
-  kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "../../packages/abis/src/index.ts";
@@ -33,12 +32,11 @@ import { readDeployment } from "../../packages/config/src/deployment.ts";
 import {
   forwardId,
   hashForwardRequest,
-  ledgerAddress,
 } from "../../packages/shared/src/forward-request.ts";
 import { requestId } from "../../packages/shared/src/intent.ts";
 
 const dir = "chain/runtime/local/op";
-const { chainId, contracts, relay, bootstrapHash, auditStartBlock } =
+const { chainId, contracts, bootstrapHash, auditStartBlock } =
   await readDeployment(join(dir, "deployments.json"));
 const client = createPublicClient({
   transport: http("http://127.0.0.1:18545"),
@@ -51,19 +49,24 @@ assert.equal(
   bootstrapHash,
   "Expected local OP deployment",
 );
-async function settled(hash: Hex) {
+async function finalized(hash: Hex) {
   await waitFor(async () => {
     const receipt = await client
       .getTransactionReceipt({ hash })
       .catch(() => null);
-    if (!receipt || receipt.transactionHash !== hash) return;
+    if (
+      !receipt ||
+      receipt.blockNumber >
+        (await client.getBlock({ blockTag: "finalized" })).number
+    )
+      return;
     assert.equal(
       (await client.getBlock({ blockNumber: receipt.blockNumber })).hash,
       receipt.blockHash,
     );
     assert.equal(receipt.status, "success");
     return true;
-  }, "Transaction not included on L2");
+  }, "Transaction not finalized");
 }
 const overview = (token?: "JPYLA" | "USDLA") =>
   api<{
@@ -164,7 +167,7 @@ await api("demo", "/v1/treasury/a/issue", {
   body: { ...usdIssue, token: "JPYLA" },
   status: 409,
 });
-await settled(usdTx.txHash);
+await finalized(usdTx.txHash);
 assert.equal((await treasuryStatus("a")).balances.USDLA, usdIssue.amount);
 assert.equal((await overview()).totalSupply, "0");
 const amount = "1000000";
@@ -172,7 +175,7 @@ for (const bank of ["a", "b"] as const) {
   const key = requestId();
   const issued = await issueJpyla(bank, amount, key);
   assert.equal((await issueJpyla(bank, amount, key)).txHash, issued.txHash);
-  await settled(issued.txHash);
+  await finalized(issued.txHash);
   assert.equal((await treasuryStatus(bank)).balance, amount);
 }
 const issued = await overview();
@@ -183,7 +186,7 @@ assert.deepEqual(
 );
 await depositJpyla("a", a.address, amount);
 assert.equal((await treasuryStatus("a")).balance, "0");
-await settled((await issueJpyla("b", "500000", requestId())).txHash);
+await finalized((await issueJpyla("b", "500000", requestId())).txHash);
 const { treasuries } = await overview();
 assert.equal(treasuries.a.minted, amount);
 assert.equal(treasuries.a.balance, "0");
@@ -296,8 +299,6 @@ assert((await balance()) < before);
 for (const address of [
   a.address,
   b.address,
-  (await treasuryStatus("a")).address,
-  (await treasuryStatus("b")).address,
   roles.VASP_A_ADMIN_ADDRESS,
   roles.VASP_B_ADMIN_ADDRESS,
   roles.VASP_A_TREASURY_ADDRESS,
@@ -381,30 +382,6 @@ assert.equal(
 console.log(
   "Consecutive cross-currency transfers and signed request IDs passed",
 );
-const signingKey = await client.readContract({
-  address: contracts.kycRegistry,
-  abi: kycRegistryAbi,
-  functionName: "accountSigner",
-  args: [a.address],
-});
-assert.notEqual(signingKey, a.address);
-assert.equal(ledgerAddress(relay, signingKey, 1), a.address);
-for (const bank of ["a", "b"] as const) {
-  const signer = roles[
-    `VASP_${bank.toUpperCase()}_TREASURY_ADDRESS`
-  ] as Address;
-  const treasury = ledgerAddress(relay, signer, 2);
-  assert.equal((await treasuryStatus(bank)).address, treasury);
-  assert.equal(
-    await client.readContract({
-      address: contracts.kycRegistry,
-      abi: kycRegistryAbi,
-      functionName: "accountSigner",
-      args: [treasury],
-    }),
-    signer,
-  );
-}
 const issuer = privateKeyToAccount(roles.ISSUER_PRIVATE_KEY as Hex);
 async function freezeRecipient(freeze: boolean) {
   const raw = await issuer.signTransaction({
@@ -425,7 +402,7 @@ async function freezeRecipient(freeze: boolean) {
     }),
   });
   const hash = await client.sendRawTransaction({ serializedTransaction: raw });
-  await settled(hash);
+  await finalized(hash);
 }
 await freezeRecipient(true);
 const frozen = await api<Movement>(bankA, "/v1/me/transfers", {
@@ -439,7 +416,7 @@ const cancellationHash = await waitFor(async () => {
     address: contracts.ledgerForwarder,
     abi: ledgerForwarderAbi,
     functionName: "chainHashes",
-    blockTag: "latest",
+    blockTag: "finalized",
     args: [a.address],
   });
   if (current !== second.next) return current;
@@ -481,23 +458,8 @@ const rawMint = await issuer.signTransaction({
 const mintHash = await client.sendRawTransaction({
   serializedTransaction: rawMint,
 });
-await settled(mintHash);
-const externalAllowance = (owner: Address) =>
-  client.readContract({
-    address: contracts.mockUsdc,
-    abi: ledgerTokenAbi,
-    functionName: "allowance",
-    args: [owner, contracts.exchangeExecutor],
-  });
-const inventory = (await treasuryStatus("a")).address;
-assert((await externalAllowance(inventory)) > 0n);
-assert.equal(
-  await externalAllowance(roles.VASP_A_TREASURY_ADDRESS as Address),
-  0n,
-);
+await finalized(mintHash);
 await verifyExternal(a);
-assert.equal(await externalAllowance(a.address), 0n);
-assert.equal(await externalAllowance(inventory), 0n);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
   `/v1/receipts/${tx.txHash}`,

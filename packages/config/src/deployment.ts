@@ -26,7 +26,6 @@ export const deploymentSchema = z
       gateway: address,
       tokens: z.array(address).length(2),
       registry: address,
-      ledgerAccountImplementation: address,
       exchangeExecutor: address,
       exchangeRegistry: address,
       mockUsdc: address,

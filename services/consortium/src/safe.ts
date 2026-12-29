@@ -2,7 +2,6 @@ import { consortiumSafeAbi, kycRegistryAbi } from "@ledgera/abis";
 import { type Deployment, defineLedgerChain } from "@ledgera/config";
 import { ServiceError } from "@ledgera/shared/errors";
 import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
-import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   BaseError,
@@ -110,11 +109,7 @@ export function consortiumChain(
       const canonical = await client.getBlock({
         blockNumber: result.blockNumber,
       });
-      if (
-        result.transactionHash === hash &&
-        canonical.hash === result.blockHash
-      )
-        return result;
+      if (canonical.hash === result.blockHash) return result;
     } catch (error) {
       if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
     }
@@ -176,8 +171,8 @@ export function consortiumChain(
       return overview;
     },
     async hasFinalizedApproval(hash: Hex) {
-      const head = await client.getBlock({ blockTag: settlement.blockTag });
-      const at = { blockHash: head.hash, requireCanonical: true } as const;
+      const finalized = await client.getBlock({ blockTag: "finalized" });
+      const at = { blockHash: finalized.hash, requireCanonical: true } as const;
       const deployed = await client.getCode({ address, ...at });
       if (!deployed || deployed === "0x") return false;
       const results = await Promise.all(
@@ -193,18 +188,18 @@ export function consortiumChain(
       return results.some((value) => value !== 0n);
     },
     async finalizedNonce() {
-      const head = await client.getBlock({ blockTag: settlement.blockTag });
+      const finalized = await client.getBlock({ blockTag: "finalized" });
       return client.readContract({
         ...safe,
         functionName: "nonce",
-        blockHash: head.hash,
+        blockHash: finalized.hash,
         requireCanonical: true,
       });
     },
     async executionIsFinal(position: { blockNumber: bigint; blockHash: Hex }) {
-      const head = await client.getBlock({ blockTag: settlement.blockTag });
+      const finalized = await client.getBlock({ blockTag: "finalized" });
       return (
-        position.blockNumber <= head.number &&
+        position.blockNumber <= finalized.number &&
         (await client.getBlock({ blockNumber: position.blockNumber })).hash ===
           position.blockHash
       );
@@ -440,7 +435,7 @@ export function consortiumChain(
         {
           finalized: () =>
             client.getBlock({
-              blockTag: settlement.blockTag,
+              blockTag: "finalized",
               includeTransactions: true,
             }),
           body: (blockHash) =>

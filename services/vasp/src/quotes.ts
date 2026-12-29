@@ -7,14 +7,13 @@ import {
 import type { Deployment } from "@ledgera/config";
 import type { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
-import type { ForwardSigner } from "@ledgera/shared/forward-request";
 import { hashOrder } from "@ledgera/shared/quote";
-import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   bytesToHex,
   encodeFunctionData,
   formatUnits,
+  type LocalAccount,
   maxUint256,
 } from "viem";
 import type { z } from "zod";
@@ -43,7 +42,7 @@ export function quoteService(
   chain: ReturnType<typeof registryChain>,
   deployment: Deployment,
   ownId: number,
-  maker: ForwardSigner | undefined,
+  maker: LocalAccount | undefined,
   intents: IntentStore,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   defaultRate: string,
@@ -118,8 +117,9 @@ export function quoteService(
         })),
     );
     const calls = symbols.map((token) => ({
+      signer: maker,
       to: contracts[token],
-      gas: 150000n,
+      gas: 100000n,
       data: encodeFunctionData({
         abi: ledgerTokenAbi,
         functionName: "approve",
@@ -130,6 +130,7 @@ export function quoteService(
       }),
     }));
     calls.push({
+      signer: maker,
       to: market.address,
       gas: 1200000n,
       data: encodeFunctionData({
@@ -141,8 +142,7 @@ export function quoteService(
     const result = previous
       ? await intents.resolve(previous)
       : await intents.forward(
-          (await chain.reader.signBatch(maker, id, calls, now() + 300))
-            .requests,
+          (await chain.reader.signBatch(id, calls, now() + 300)).requests,
           id,
         );
     if (result.status === "rejected")
@@ -179,9 +179,7 @@ export function quoteService(
         );
       const recipient = input.recipient ?? taker;
       const exactOutput = input.buyAmount !== undefined;
-      const block = await chain.client.getBlock({
-        blockTag: settlement.blockTag,
-      });
+      const block = await chain.client.getBlock({ blockTag: "finalized" });
       const at = {
         ...market,
         blockHash: block.hash,

@@ -1,4 +1,0 @@
-export const factory = {
-  registry: "0x1111111111111111111111111111111111111111",
-  ledgerAccountImplementation: "0x2222222222222222222222222222222222222222",
-} as const;

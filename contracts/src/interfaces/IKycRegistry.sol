@@ -99,11 +99,6 @@ interface IKycRegistry {
     function enableEnforcement() external;
     function transferConsortium(address newConsortium) external;
 
-    event LedgerAccountCreated(address indexed account, address indexed signer);
-    error InvalidLedgerAccount();
-    function enableLedgerAccounts(address implementation) external;
-    function accountSigner(address account) external view returns (address);
-    function registerLedgerAccount(address signer, AccountKind kind, uint64 validUntil) external returns (address);
     function registerAccount(address account, AccountKind kind, uint64 validUntil) external;
     function suspendAccount(address account, bytes32 reason) external;
     function reinstateAccount(address account) external;

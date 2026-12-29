@@ -6,18 +6,17 @@ import {
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
-  type ForwardSigner,
   forwardId,
   hashForwardRequest,
   signForwardBatch,
   signForwardRequest,
 } from "@ledgera/shared/forward-request";
-import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   encodeFunctionData,
   getAbiItem,
   type Hex,
+  type LocalAccount,
   parseEventLogs,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -77,7 +76,7 @@ export function transferChain(
   type Call = { to: Address; gas: bigint; data: Hex };
   type Snapshot = { number: bigint; hash: Hex; prevChainHash: Hex };
   async function snapshot(address: Address): Promise<Snapshot> {
-    const block = await client.getBlock({ blockTag: settlement.blockTag });
+    const block = await client.getBlock({ blockTag: "finalized" });
     return {
       number: block.number,
       hash: block.hash,
@@ -85,7 +84,7 @@ export function transferChain(
     };
   }
   async function sign(
-    signer: ForwardSigner,
+    signer: LocalAccount,
     id: string,
     call: Call,
     deadline = Math.floor(Date.now() / 1000) + 300,
@@ -108,29 +107,49 @@ export function transferChain(
     };
   }
   async function signBatch(
-    signer: ForwardSigner,
     id: string,
-    calls: Call[],
+    calls: Array<Call & { signer: LocalAccount }>,
     deadline: number,
   ) {
-    const { number, prevChainHash } = await snapshot(signer.address);
-    const messages = calls.map((call) => ({
-      ...call,
-      from: signer.address,
-      prevChainHash,
-      value: 0n,
-      deadline,
-      requestId: forwardId(id),
-    }));
-    const signature = await signForwardBatch(signer, domain, messages);
+    const block = await client.getBlock({ blockTag: "finalized" });
+    const signers = new Map(calls.map((c) => [c.signer.address, c.signer]));
+    const heads = new Map(
+      await Promise.all(
+        [...signers.keys()].map(
+          async (from) => [from, await chainHash(from, block.hash)] as const,
+        ),
+      ),
+    );
+    const messages = calls.map(({ signer, ...call }) => {
+      const prevChainHash = heads.get(signer.address);
+      if (!prevChainHash) throw Error("Missing signer head");
+      return {
+        ...call,
+        from: signer.address,
+        prevChainHash,
+        value: 0n,
+        deadline,
+        requestId: forwardId(id),
+      };
+    });
+    const signatures = new Map(
+      await Promise.all(
+        [...signers.values()].map(
+          async (signer) =>
+            [
+              signer.address,
+              await signForwardBatch(signer, domain, messages),
+            ] as const,
+        ),
+      ),
+    );
     return {
-      firstBlock: number,
-      requests: messages.map((m) => ({
-        ...m,
-        value: "0",
-        gas: String(m.gas),
-        signature,
-      })),
+      firstBlock: block.number,
+      requests: messages.map((m) => {
+        const signature = signatures.get(m.from);
+        if (!signature) throw Error("Missing signature");
+        return { ...m, value: "0", gas: String(m.gas), signature };
+      }),
     };
   }
 
@@ -141,7 +160,7 @@ export function transferChain(
     chainId: deployment.chainId,
     startBlock: BigInt(deployment.auditStartBlock),
     block(
-      input: { blockNumber: bigint } | { blockTag: typeof settlement.blockTag },
+      input: { blockNumber: bigint } | { blockTag: "latest" | "finalized" },
     ) {
       return client.getBlock(input);
     },
@@ -165,7 +184,7 @@ export function transferChain(
     },
     /** トークン送金のための署名リクエストを作成する関数 */
     async plan(
-      signer: ForwardSigner,
+      signer: LocalAccount,
       id: string,
       token: Address,
       to: Address,
@@ -202,15 +221,15 @@ export function transferChain(
       return { balance, frozen };
     },
     async finalizedRequest(request: ForwardPayload, firstBlock: bigint) {
-      const head = await client.getBlock({ blockTag: settlement.blockTag });
-      const current = await chainHash(request.from, head.hash);
+      const finalized = await client.getBlock({ blockTag: "finalized" });
+      const current = await chainHash(request.from, finalized.hash);
       if (current === request.prevChainHash)
-        return head.timestamp > BigInt(request.deadline)
+        return finalized.timestamp > BigInt(request.deadline)
           ? { status: "expired" as const }
           : undefined;
       for (
         let fromBlock = firstBlock;
-        fromBlock <= head.number;
+        fromBlock <= finalized.number;
         fromBlock += recoverySpan
       ) {
         const end = fromBlock + recoverySpan - 1n;
@@ -219,7 +238,7 @@ export function transferChain(
           event: forwardEvent,
           args: { signer: request.from, prevChainHash: request.prevChainHash },
           fromBlock,
-          toBlock: end < head.number ? end : head.number,
+          toBlock: end < finalized.number ? end : finalized.number,
           strict: true,
         });
         const consumed = logs.find(

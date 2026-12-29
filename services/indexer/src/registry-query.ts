@@ -189,9 +189,7 @@ export function registryQuery(
             where status = 1 and (
               previous_status in (0, 4) or (
                 previous_status is null and (
-                  not ${block.partial}
-                  or decoded_call->>'function' in ('registerAccount', 'registerLedgerAccount', 'registerOperatorAccount')
-                  or decoded_call->'inner'->0->>'function' = 'registerLedgerAccount'
+                  not ${block.partial} or decoded_call->>'function' in ('registerAccount', 'registerOperatorAccount')
                 )
               )
             )

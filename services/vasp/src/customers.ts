@@ -14,24 +14,14 @@ export function customerService(
 ) {
   async function processRequest(pending: RegistryRequest, timeout = 6000) {
     const decision = await intents.forward(pending.payload, pending.requestId);
-    const registering = pending.action === "register";
+    const uncertain = () =>
+      new ServiceError("REGISTRY_PENDING", "Registry operation pending", 503, {
+        requestId: pending.requestId,
+      });
+    if (decision.status === "unavailable") throw uncertain();
     const txHash = decision.status === "accepted" ? decision.txHash : undefined;
-    const result = txHash
-      ? await intents.finality(txHash, registering ? 0 : timeout)
-      : null;
-    if (!result && decision.status !== "rejected") {
-      if (!registering)
-        throw new ServiceError(
-          "REGISTRY_PENDING",
-          "Registry operation pending",
-          503,
-          { requestId: pending.requestId },
-        );
-      return {
-        customer: await store.customer(pending.customerId),
-        txHash: txHash ?? null,
-      };
-    }
+    const result = txHash ? await intents.finality(txHash, timeout) : null;
+    if (txHash && !result) throw uncertain();
     const success = result?.status === "0x1";
     const errorCode =
       decision.status === "rejected"

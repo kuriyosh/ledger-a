@@ -187,13 +187,13 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
   });
   const displayed = list.data?.customers.slice(page * 12, page * 12 + 12) ?? [];
   const registry = useQueries({
-    queries: displayed.map(({ address, kycStatus }) => ({
+    queries: displayed.map(({ address }) => ({
       queryKey: ["indexer", "registry", address],
       queryFn: () =>
         api<{
           account: { status: number; blocked: boolean; validUntil: string };
         }>("indexer", `/v1/registry/accounts/${address}`),
-      enabled: Boolean(address) && kycStatus === "approved",
+      enabled: Boolean(address),
       refetchInterval: 2_000,
     })),
   });
@@ -224,7 +224,7 @@ function Customers({ bank, demo }: { bank: "a" | "b"; demo: boolean }) {
                     {shortAddress(customer.address)}
                   </code>
                 )}
-                {customer.kycStatus === "approved" && customer.address && (
+                {customer.address && (
                   <>
                     <span>Registry {formatRegistryStatus(account)}</span>
                     <span>登録の有効期限 {formatRegistryExpiry(account)}</span>

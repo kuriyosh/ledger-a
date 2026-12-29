@@ -180,18 +180,12 @@ export function TransactionDetail({
               </dd>
             </div>
             <div>
-              <dt>L2 実行結果</dt>
+              <dt>実行結果と確定段階</dt>
               <dd className="tx-meta">
                 <Status
                   value={transaction.status === "success" ? "成功" : "failed"}
                 />
-              </dd>
-            </div>
-            <div>
-              <dt>OP Stack の確定段階</dt>
-              <dd className="tx-meta">
                 <Status value={transaction.safety} />
-                <small>業務上の決済は L2 での実行成功時に確定します。</small>
               </dd>
             </div>
             <div>

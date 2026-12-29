@@ -20,7 +20,6 @@ function fixture() {
     relay: {
       gateway: gateway.address,
       registry: zeroAddress,
-      ledgerAccountImplementation: zeroAddress,
       exchangeExecutor: zeroAddress,
       exchangeRegistry: zeroAddress,
       mockUsdc: zeroAddress,

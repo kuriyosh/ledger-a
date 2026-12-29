@@ -86,9 +86,8 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
     function _execute(Order calldata o, bytes calldata authorization) private {
         bytes32 digest = hashOrder(o);
         if (
-            (!isTrustedForwarder(msg.sender) && registry.accountSigner(msg.sender) == address(0))
-                || o.payer != _msgSender() || !_customer(o.payer) || executed[digest] || o.deadline < block.timestamp
-                || o.limit == 0
+            !isTrustedForwarder(msg.sender) || o.payer != _msgSender() || !_customer(o.payer) || executed[digest]
+                || o.deadline < block.timestamp || o.limit == 0
         ) revert InvalidOrder();
         if (!_customer(o.recipient)) revert InvalidRecipient();
         (address inventory, uint256 amountIn, uint256 amountOut) =
@@ -123,10 +122,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
     function _collect(Order calldata o, uint256 amount, bytes32 digest, bytes calldata auth) private {
         IERC20 token = IERC20(o.tokenIn);
         uint256 beforeBalance = token.balanceOf(o.inventory);
-        if (
-            registry.accountSigner(o.payer) != address(0)
-                || market.currencies().currencies(o.tokenIn) == CurrencyRegistry.Kind.MANAGED
-        ) {
+        if (market.currencies().currencies(o.tokenIn) == CurrencyRegistry.Kind.MANAGED) {
             if (auth.length != 0) revert InvalidApproval();
             token.safeTransferFrom(o.payer, o.inventory, amount);
         } else {

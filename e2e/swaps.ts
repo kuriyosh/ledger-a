@@ -6,7 +6,6 @@ import {
   type PublicClient,
 } from "viem";
 import {
-  exchangeExecutorAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "../packages/abis/src/index.ts";
@@ -120,22 +119,18 @@ export async function verifySwaps(
     abi: ledgerForwarderAbi,
     data: tx.input,
   });
-  assert(decoded.functionName === "execute");
-  const call = decoded.args[0];
-  assert.equal(call.from, user.address);
-  const inner = decodeFunctionData({
-    abi: exchangeExecutorAbi,
-    data: call.data,
-  });
-  assert(inner.functionName === "exchange");
-  assert.equal(inner.args[0].payer, user.address);
-  assert.equal(inner.args[1], "0x");
+  assert(decoded.functionName === "executeAll");
+  const calls = decoded.args[0];
+  assert.deepEqual(
+    calls.map((c) => c.from),
+    [user.address, user.address, user.address],
+  );
   assert.equal(
     await client.readContract({
-      address: inner.args[0].tokenIn,
+      address: calls[0].to,
       abi: ledgerTokenAbi,
       functionName: "allowance",
-      args: [user.address, call.to],
+      args: [user.address, calls[1].to],
     }),
     0n,
   );
@@ -230,6 +225,6 @@ export async function verifyExternal(a: User) {
     409,
   );
   console.log(
-    "Customer account settlement, inventory allowance, terms deactivation and standalone transfer rejection passed",
+    "ERC-3009, inventory allowance, terms deactivation and standalone transfer rejection passed",
   );
 }
