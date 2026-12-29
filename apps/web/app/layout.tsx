@@ -24,7 +24,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               ? "OP Stack · Local"
               : process.env.LEDGERA_NETWORK === "op"
                 ? "OP Stack · Sepolia"
-                : "Raft"
+                : "OP Stack"
           }
         >
           {children}

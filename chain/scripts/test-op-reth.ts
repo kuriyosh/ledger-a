@@ -21,7 +21,7 @@ import { indexerRpc } from "../../services/indexer/src/rpc.ts";
 import { startNode } from "../execution/node.ts";
 import { withCluster } from "../execution/raft.ts";
 import { checkRelay } from "./check-relay.ts";
-import { deploy, finalizeOp, initialize } from "./raft-bootstrap.ts";
+import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
 
 const docker = (...args: string[]) =>
   execFileSync("docker", args, {
@@ -143,7 +143,7 @@ try {
       {
         ...genesis,
         port: 0,
-        dataDir: dir,
+
         op: {
           url: upstream,
           genesis: genesisHash,

@@ -26,7 +26,9 @@ const signer = privateKeyToAccount(generatePrivateKey());
 const signedAt = Math.floor(Date.now() / 1_000);
 const name = { primaryIdentifier: "Test", secondaryIdentifier: "Person" };
 const deployment: Deployment = {
-  environment: "raft",
+  environment: "op",
+  receiptLog: recipient,
+  bootstrapHash: `0x${"1".repeat(64)}`,
   receiptSigner: recipient,
   chainId: 31337,
   relay: {
@@ -41,7 +43,7 @@ const deployment: Deployment = {
     signers: { "1": sender },
   },
   enforcementBlock: 1,
-  auditStartBlock: 1,
+  auditStartBlock: 2,
   vasps: { network: 0, a: 1, b: 2 },
   contracts: {
     kycRegistry: sender,

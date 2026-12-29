@@ -25,7 +25,7 @@ BEGIN
     EXECUTE format(
       'SELECT EXISTS (SELECT 1 FROM %I.%I AS row WHERE to_jsonb(row)::text LIKE $1 OR to_jsonb(row)::text LIKE $2)',
       relation.schemaname, relation.tablename
-    ) INTO leaked USING '%RaftPrivacyTest%', '%@example.test%';
+    ) INTO leaked USING '%LocalPrivacyTest%', '%@example.test%';
     IF leaked THEN
       RAISE EXCEPTION 'Unexpected customer name in %.%', relation.schemaname, relation.tablename;
     END IF;

@@ -13,7 +13,7 @@ export async function startNode(
   endpoint: string,
   relayers: Address[],
   signer: LocalAccount,
-  options: Options & { dataDir: string; port: number; host?: string },
+  options: Options & { port: number; host?: string },
 ) {
   const node = await openSequencer(endpoint, relayers, signer, {
     ...options,
@@ -21,7 +21,7 @@ export async function startNode(
   });
   let deadline = 0;
   let running = true;
-  let ready = !node.op;
+  let ready = false;
   const electedHere = () =>
     running && !node.stopped() && performance.now() < deadline;
   const leader = () => ready && electedHere();
@@ -50,13 +50,13 @@ export async function startNode(
         const start = performance.now();
         const elected = await node.elect();
         if (elected && !electedHere()) {
-          ready = !node.op;
+          ready = false;
           await node.sync();
         }
         deadline = elected ? start + 3000 : 0;
         renew = start + 1000;
       }
-      if (electedHere() && node.op) {
+      if (electedHere()) {
         if (performance.now() >= poll) {
           try {
             await node.pump();
@@ -69,10 +69,6 @@ export async function startNode(
           }
           poll = performance.now() + (ready ? 300 : 1000);
         }
-      } else if (leader()) {
-        const timestamp = Math.floor(Date.now() / 1000);
-        if (timestamp > Number(node.finalized()?.header.timestamp))
-          await node.seal(timestamp);
       } else await node.sync(true);
       await sleep(50);
     }
@@ -88,7 +84,7 @@ export async function startNode(
 if (import.meta.main) {
   const env = process.env;
   assert(
-    env.GENESIS_FILE && env.DATA_DIR && env.ETCD_URL && env.RECEIPT_KEY_FILE,
+    env.GENESIS_FILE && env.OP_RPC_URL && env.ETCD_URL && env.RECEIPT_KEY_FILE,
     "Missing node configuration",
   );
   const {
@@ -116,32 +112,27 @@ if (import.meta.main) {
     getAddress(receiptSigner),
     "Wrong receipt signer",
   );
-  assert.equal(Boolean(opGenesis), Boolean(env.OP_RPC_URL));
-  const op =
-    opGenesis && env.OP_RPC_URL
-      ? {
-          url: env.OP_RPC_URL,
-          genesis: opGenesis,
-          receiptLog: getAddress(receiptLog),
-          start: 1,
-        }
-      : undefined;
+  assert.match(opGenesis, /^0x[0-9a-f]{64}$/i);
+  const op = {
+    url: env.OP_RPC_URL,
+    genesis: opGenesis,
+    receiptLog: getAddress(receiptLog),
+    start: 1,
+  };
   const instance = await startNode(
     env.ETCD_URL,
-    (op ? relayers.slice(1) : relayers).map((a) => getAddress(a)),
+    relayers.slice(1).map((a) => getAddress(a)),
     signer,
     {
-      dataDir: env.DATA_DIR,
       op,
       chainId,
       gasLimit,
       relay,
-      registry: registry ? getAddress(registry) : undefined,
+      registry: getAddress(registry),
       host: env.HOST,
       port: Number(env.PORT ?? 8545),
     },
   );
-  process.send?.(instance.port);
   process.once("SIGTERM", instance.close);
   process.once("SIGINT", instance.close);
   await instance.done;

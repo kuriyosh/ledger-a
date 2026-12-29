@@ -67,28 +67,6 @@ export function sequencerSource(url: string) {
   };
 }
 
-function headerCommitment(block: { extraData: Hex; transactions: unknown[] }) {
-  const range = z
-    .object({
-      ledgerAReceiptRange: z
-        .object({ from: z.int().positive(), to: z.int().positive() })
-        .nullable(),
-    })
-    .parse(block).ledgerAReceiptRange;
-  if (!range) {
-    if (block.transactions.length)
-      throw new Error("Missing receipt commitment");
-    return [];
-  }
-  return [
-    {
-      fromSeq: BigInt(range.from),
-      toSeq: BigInt(range.to),
-      headHash: hash.parse(block.extraData),
-    },
-  ];
-}
-
 export function auditSource(deployment: Deployment, url: string) {
   const chain = defineLedgerChain(deployment.chainId, url);
   const client = createPublicClient({
@@ -99,10 +77,7 @@ export function auditSource(deployment: Deployment, url: string) {
   const contracts = deployment.contracts;
   return {
     chainId: () => client.getChainId(),
-    tip: async () =>
-      deployment.environment === "op"
-        ? (await client.getBlock({ blockTag: "finalized" })).number
-        : client.getBlockNumber(),
+    tip: async () => (await client.getBlock({ blockTag: "finalized" })).number,
     async blockHash(number: bigint) {
       return (await client.getBlock({ blockNumber: number })).hash;
     },
@@ -114,7 +89,7 @@ export function auditSource(deployment: Deployment, url: string) {
       return {
         ...domain,
         genesisHash: receiptGenesisHash(domain),
-        ...(deployment.environment === "op" && { commitDeadlineMs: 120_000n }),
+        commitDeadlineMs: 120_000n,
         receiptSigner: deployment.receiptSigner,
       };
     },
@@ -159,34 +134,30 @@ export function auditSource(deployment: Deployment, url: string) {
               timestampMs: block.timestamp * 1000n,
               transactions: block.transactions.map((transaction) => ({
                 hash: transaction.hash,
-                ...(deployment.environment === "op" &&
-                  transaction.typeHex === "0x7e" && { protocol: true }),
+                ...(transaction.typeHex === "0x7e" && { protocol: true }),
               })),
-              commitments:
-                deployment.environment === "op" ? [] : headerCommitment(block),
+              commitments: [],
             }),
           ),
         );
       }
-      if (deployment.receiptLog) {
-        const byHash = new Map(blocks.map((block) => [block.hash, block]));
-        const logs = await client.getLogs({
-          address: deployment.receiptLog,
-          event: parseAbiItem(
-            "event Committed(uint64 fromSeq,uint64 toSeq,bytes32 headHash)",
-          ),
-          fromBlock: from,
-          toBlock: to,
-          strict: true,
-        });
-        for (const log of logs) {
-          const block = byHash.get(log.blockHash);
-          const tx = block?.transactions[log.transactionIndex];
-          if (!block || tx?.hash !== log.transactionHash)
-            throw new Error("L2 changed during receipt audit");
-          tx.protocol = true;
-          block.commitments.push(log.args);
-        }
+      const byHash = new Map(blocks.map((block) => [block.hash, block]));
+      const logs = await client.getLogs({
+        address: deployment.receiptLog,
+        event: parseAbiItem(
+          "event Committed(uint64 fromSeq,uint64 toSeq,bytes32 headHash)",
+        ),
+        fromBlock: from,
+        toBlock: to,
+        strict: true,
+      });
+      for (const log of logs) {
+        const block = byHash.get(log.blockHash);
+        const tx = block?.transactions[log.transactionIndex];
+        if (!block || tx?.hash !== log.transactionHash)
+          throw new Error("L2 changed during receipt audit");
+        tx.protocol = true;
+        block.commitments.push(log.args);
       }
       return blocks;
     },

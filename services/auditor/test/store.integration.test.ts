@@ -175,6 +175,7 @@ test.skipIf(!connection)(
           height === 6n ? secondHash : end.hash,
         blocks: async () => [end],
         policy: async () => ({
+          commitDeadlineMs: 120_000n,
           chainId: 31337,
           verifyingContract: receipt.sender,
           receiptSigner: receipt.sender,

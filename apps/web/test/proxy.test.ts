@@ -86,7 +86,7 @@ test.each([
   ["POST", "treasury/b/deposit", 200],
   ["POST", "demo/reorder-next", 404],
   ["POST", "attacker/l1-deposit", 404],
-] as const)("Raft demo: %s %s returns %i", async (method, path, status) => {
+] as const)("OP Stack demo: %s %s returns %i", async (method, path, status) => {
   const env = {
     DEMO_MODE: "true",
     DEMO_ADMIN_TOKEN: "demo-fixture",

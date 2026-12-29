@@ -43,18 +43,18 @@ if [[ "$1" == deploy ]]; then
     -w /app -e "APP_MODE=${APP_MODE:-devnet}" -e "L2_CHAIN_ID=$id" -e "OP_RPC_URL=$url" "$NODE_IMAGE" node chain/scripts/op-bootstrap.ts
   exit
 fi
-export RAFT_DIR=./$runtime/op
-test -s "$RAFT_DIR/deployments.json" || { echo "Missing deployment in $RAFT_DIR" >&2; exit 1; }
+export OP_DIR=./$runtime/op
+test -s "$OP_DIR/deployments.json" || { echo "Missing deployment in $OP_DIR" >&2; exit 1; }
 if [[ ${APP_MODE:-} == local ]]; then
   # Compose gives exported variables precedence over the generated local credentials.
   while IFS='=' read -r name _; do
     [[ $name =~ ^[A-Z][A-Z0-9_]+$ ]] && unset "$name"
-  done < "$RAFT_DIR/roles.env"
+  done < "$OP_DIR/roles.env"
 fi
 OP_DAILY_WEI=$(node --env-file-if-exists=.env -p 'process.env.OP_DAILY_WEI || "100000000000000000"')
 DEMO_MODE=$(node --env-file-if-exists=.env -p 'process.env.DEMO_MODE === "true"')
 export OP_DAILY_WEI DEMO_MODE
-compose=(docker compose -p "$project" --env-file "$RAFT_DIR/roles.env" -f docker-compose.raft.yml -f docker-compose.op.yml --profile apps --profile demo)
+compose=(docker compose -p "$project" --env-file "$OP_DIR/roles.env" -f docker-compose.op.yml --profile apps --profile demo)
 case "$1" in
   up)
     services=(rpc postgres gateway indexer auditor vasp-a vasp-b consortium web)
@@ -77,6 +77,20 @@ await Promise.all(services.map(async service => {
   throw Error(`Service not ready: ${service}`);
 }));
 JS
+    ;;
+  e2e)
+    [[ ${APP_MODE:-} == local ]] || { echo "E2E requires local OP Stack" >&2; exit 1; }
+    "${compose[@]}" exec -T web node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+assert.equal(process.env.LEDGERA_NETWORK, 'op-local');
+assert.equal(process.env.DEMO_MODE, 'true');
+for (const path of ["", "?after=0193f836-a000-7000-8000-000000000001"]) {
+  const res = await fetch(`http://vasp-a:8621/vasp/v1/audit/intents${path}`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(res.status, 401, "Audit route must require a dedicated credential");
+}
+JS
+    node chain/scripts/e2e-local.ts
+    "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U ledgera -d ledgera < e2e/check-privacy.sql
     ;;
   down) "${compose[@]}" down ;;
   config) "${compose[@]}" config -q ;;

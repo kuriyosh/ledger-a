@@ -1,8 +1,5 @@
 **
 !package.json
-!chain/execution/Cargo.toml
-!chain/execution/Cargo.lock
-!chain/execution/src/*.rs
 !chain/execution/*.ts
 chain/execution/*.test.ts
 !pnpm-workspace.yaml

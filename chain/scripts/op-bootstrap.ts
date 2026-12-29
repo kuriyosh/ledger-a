@@ -12,7 +12,7 @@ import {
 } from "viem";
 import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
-import { deploy, finalizeOp, initialize } from "./raft-bootstrap.ts";
+import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
 
 const local = process.env.APP_MODE === "local";
 const runtime = local ? "chain/runtime/local" : "chain/runtime";

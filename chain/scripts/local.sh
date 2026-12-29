@@ -38,7 +38,7 @@ case "${1:-}" in
       docker volume inspect ledgera-local-chain_{geth,beacon,validator,op-reth-data} >/dev/null
     fi
     if [[ -f $runtime/apps-initialized ]] || grep -q '^ledgera-local-app_' <<<"$volumes"; then
-      docker volume inspect ledgera-local-app_{pg,raft1,raft2,raft3,db1,db2,db3} >/dev/null
+      docker volume inspect ledgera-local-app_{pg,raft1,raft2,raft3} >/dev/null
       test -s "$runtime/op/deployments.json" || { echo 'Missing local deployment for existing app volumes' >&2; exit 1; }
     fi
     deployer=$(bash chain/scripts/op-deployer.sh)

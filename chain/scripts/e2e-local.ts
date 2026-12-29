@@ -35,14 +35,39 @@ import {
 } from "../../packages/shared/src/forward-request.ts";
 import { requestId } from "../../packages/shared/src/intent.ts";
 
-for (const url of [process.env.LEDGERA_WEB_URL, process.env.RAFT_RPC_URL]) {
-  assert.match(url ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
-}
+const dir = "chain/runtime/local/op";
+const { chainId, contracts, bootstrapHash, auditStartBlock } =
+  await readDeployment(join(dir, "deployments.json"));
 const client = createPublicClient({
-  transport: http(process.env.RAFT_RPC_URL),
+  transport: http("http://127.0.0.1:18545"),
   cacheTime: 0,
 });
-assert.equal(await client.getChainId(), 202611);
+assert.equal(chainId, 901);
+assert.equal(await client.getChainId(), chainId);
+assert.equal(
+  (await client.getBlock({ blockNumber: BigInt(auditStartBlock - 1) })).hash,
+  bootstrapHash,
+  "Expected local OP deployment",
+);
+async function finalized(hash: Hex) {
+  await waitFor(async () => {
+    const receipt = await client
+      .getTransactionReceipt({ hash })
+      .catch(() => null);
+    if (
+      !receipt ||
+      receipt.blockNumber >
+        (await client.getBlock({ blockTag: "finalized" })).number
+    )
+      return;
+    assert.equal(
+      (await client.getBlock({ blockNumber: receipt.blockNumber })).hash,
+      receipt.blockHash,
+    );
+    assert.equal(receipt.status, "success");
+    return true;
+  }, "Transaction not finalized");
+}
 const overview = (token?: "JPYLA" | "USDLA") =>
   api<{
     totalSupply: string;
@@ -50,7 +75,12 @@ const overview = (token?: "JPYLA" | "USDLA") =>
     issues: { status: string; txHash: Hex }[];
   }>("demo", `/v1/issuer/overview${token ? `?token=${token}` : ""}`);
 const initial = await overview();
-assert.equal(initial.totalSupply, "0");
+assert.equal(initial.totalSupply, "0", "Use a fresh local demo");
+assert.equal(
+  (await overview("USDLA")).totalSupply,
+  "0",
+  "Use a fresh local demo",
+);
 assert.equal(initial.treasuries.a.minted, "0");
 assert.equal(initial.treasuries.b.minted, "0");
 const bankA = "vasp-a",
@@ -59,7 +89,7 @@ async function customer(bank: string) {
   const email = `${randomUUID()}@example.test`;
   const row = await api<{ id: string }>(bank, "/v1/customers", {
     body: {
-      familyName: "RaftPrivacyTest",
+      familyName: "LocalPrivacyTest",
       givenName: "Test",
       country: bank === bankA ? "JP" : "SG",
       addressLine: "Test",
@@ -85,8 +115,6 @@ async function customer(bank: string) {
 }
 const [a, b] = await Promise.all([customer(bankA), customer(bankB)]);
 const recipient = await customer(bankA);
-const dir = process.env.RAFT_DIR;
-assert(dir);
 const roles = parseEnv(await readFile(join(dir, "roles.env"), "utf8"));
 const gateway = roles.GATEWAY_ADDRESS as Address;
 const balance = () => client.getBalance({ address: gateway });
@@ -139,6 +167,7 @@ await api("demo", "/v1/treasury/a/issue", {
   body: { ...usdIssue, token: "JPYLA" },
   status: 409,
 });
+await finalized(usdTx.txHash);
 assert.equal((await treasuryStatus("a")).balances.USDLA, usdIssue.amount);
 assert.equal((await overview()).totalSupply, "0");
 const amount = "1000000";
@@ -146,6 +175,7 @@ for (const bank of ["a", "b"] as const) {
   const key = requestId();
   const issued = await issueJpyla(bank, amount, key);
   assert.equal((await issueJpyla(bank, amount, key)).txHash, issued.txHash);
+  await finalized(issued.txHash);
   assert.equal((await treasuryStatus(bank)).balance, amount);
 }
 const issued = await overview();
@@ -156,7 +186,7 @@ assert.deepEqual(
 );
 await depositJpyla("a", a.address, amount);
 assert.equal((await treasuryStatus("a")).balance, "0");
-await issueJpyla("b", "500000", requestId());
+await finalized((await issueJpyla("b", "500000", requestId())).txHash);
 const { treasuries } = await overview();
 assert.equal(treasuries.a.minted, amount);
 assert.equal(treasuries.a.balance, "0");
@@ -200,7 +230,7 @@ const { id, requestId: transferId } = await api<{
     token: "JPYLA",
     amount: "1000000",
     beneficiaryName: {
-      primaryIdentifier: "RaftPrivacyTest",
+      primaryIdentifier: "LocalPrivacyTest",
       secondaryIdentifier: "Test",
     },
   },
@@ -276,7 +306,7 @@ for (const address of [
 ])
   assert.equal(await client.getBalance({ address: address as Address }), 0n);
 const stream = await fetch(
-  `${process.env.LEDGERA_WEB_URL}/api/${bankA}/v1/me/requests/${transferId}`,
+  `http://127.0.0.1:13000/api/${bankA}/v1/me/requests/${transferId}`,
   {
     headers: {
       Authorization: `Bearer ${a.token}`,
@@ -332,7 +362,7 @@ async function confirmed(row: Movement) {
   return {
     previous: message.prevChainHash,
     next: hashForwardRequest(
-      { chainId: 202611, verifyingContract: transaction.to },
+      { chainId, verifyingContract: transaction.to },
       message,
     ),
   };
@@ -352,11 +382,10 @@ assert.equal(
 console.log(
   "Consecutive cross-currency transfers and signed request IDs passed",
 );
-const { contracts } = await readDeployment(join(dir, "deployments.json"));
 const issuer = privateKeyToAccount(roles.ISSUER_PRIVATE_KEY as Hex);
 async function freezeRecipient(freeze: boolean) {
   const raw = await issuer.signTransaction({
-    chainId: 202611,
+    chainId,
     type: "eip1559",
     to: contracts.USDLA,
     gas: 120000n,
@@ -364,7 +393,7 @@ async function freezeRecipient(freeze: boolean) {
       address: issuer.address,
       blockTag: "pending",
     }),
-    maxFeePerGas: 1n,
+    maxFeePerGas: 5_000_000_000n,
     maxPriorityFeePerGas: 1n,
     data: encodeFunctionData({
       abi: ledgerTokenAbi,
@@ -373,16 +402,7 @@ async function freezeRecipient(freeze: boolean) {
     }),
   });
   const hash = await client.sendRawTransaction({ serializedTransaction: raw });
-  assert.equal(
-    (
-      await client.waitForTransactionReceipt({
-        hash,
-        pollingInterval: 100,
-        timeout: 10000,
-      })
-    ).status,
-    "success",
-  );
+  await finalized(hash);
 }
 await freezeRecipient(true);
 const frozen = await api<Movement>(bankA, "/v1/me/transfers", {
@@ -396,6 +416,7 @@ const cancellationHash = await waitFor(async () => {
     address: contracts.ledgerForwarder,
     abi: ledgerForwarderAbi,
     functionName: "chainHashes",
+    blockTag: "finalized",
     args: [a.address],
   });
   if (current !== second.next) return current;
@@ -419,14 +440,14 @@ console.log(
 await verifyExchangeTransfer(a, b);
 const rawMint = await issuer.signTransaction({
   type: "eip1559",
-  chainId: 202611,
+  chainId,
   to: contracts.mockUsdc,
   nonce: await client.getTransactionCount({
     address: issuer.address,
     blockTag: "pending",
   }),
   gas: 120000n,
-  maxFeePerGas: 1n,
+  maxFeePerGas: 5_000_000_000n,
   maxPriorityFeePerGas: 1n,
   data: encodeFunctionData({
     abi: ledgerTokenAbi,
@@ -437,16 +458,7 @@ const rawMint = await issuer.signTransaction({
 const mintHash = await client.sendRawTransaction({
   serializedTransaction: rawMint,
 });
-assert.equal(
-  (
-    await client.waitForTransactionReceipt({
-      hash: mintHash,
-      pollingInterval: 100,
-      timeout: 10000,
-    })
-  ).status,
-  "success",
-);
+await finalized(mintHash);
 await verifyExternal(a);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
@@ -489,7 +501,7 @@ const trace = await api<{ transfers: { txHash: Hex }[] }>(
   `/v1/trace/${b.address}`,
 );
 assert(trace.transfers.some((row) => row.txHash === tx.txHash));
-assert(!JSON.stringify(trace).includes("RaftPrivacyTest"));
+assert(!JSON.stringify(trace).includes("LocalPrivacyTest"));
 const reason = `Settlement review ${randomUUID()}`;
 const disclosure = await api<{ id: string; status: string }>(
   "auditor",
@@ -516,7 +528,7 @@ const result = await api<{
   disclosure: { name: { primaryIdentifier: string } };
 }>("auditor", path);
 assert.equal(result.status, "approved");
-assert.equal(result.disclosure.name.primaryIdentifier, "RaftPrivacyTest");
+assert.equal(result.disclosure.name.primaryIdentifier, "LocalPrivacyTest");
 console.log(
-  "Raft E2E: customer registration, KYC, issuance, deposit, inter-VASP transfer, Travel Rule, audit and disclosure passed",
+  "Local OP E2E: customer registration, KYC, issuance, deposit, inter-VASP transfer, Travel Rule, audit and disclosure passed",
 );
