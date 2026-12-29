@@ -81,6 +81,8 @@ mise run app-up
 
 ## テスト
 
+`pnpm knip` で未使用の依存パッケージ、ファイル、エクスポートを確認できます。
+
 ```sh
 mise run lint
 mise run test

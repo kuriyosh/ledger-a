@@ -7,7 +7,7 @@ import {
   type LocalAccount,
 } from "viem";
 
-export const forwardRequestTypes = {
+const forwardRequestTypes = {
   ForwardRequest: [
     { name: "from", type: "address" },
     { name: "to", type: "address" },

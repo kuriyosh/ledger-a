@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "includeEntryExports": true,
+  "includeSubpathExports": true,
+  "workspaces": {
+    ".": {
+      "entry": [
+        "chain/execution/node.ts",
+        "chain/scripts/beacon-checkpoint.mjs",
+        "chain/scripts/deploy-l1.ts",
+        "chain/scripts/e2e-local.ts",
+        "chain/scripts/ha-control.mjs",
+        "chain/scripts/op-bootstrap.ts"
+      ],
+      "ignore": ["contracts/lib/**"],
+      "ignoreBinaries": ["anvil", "etcd"]
+    }
+  },
+  "ignoreIssues": {
+    "chain/scripts/beacon-checkpoint.mjs": ["unlisted"]
+  }
+}

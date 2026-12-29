@@ -1,6 +1,6 @@
 import { type Address, type Hex, hashTypedData, type LocalAccount } from "viem";
 
-export const travelRuleTypes = {
+const travelRuleTypes = {
   TravelRuleAttestation: [
     { name: "refId", type: "bytes32" },
     { name: "originator", type: "address" },

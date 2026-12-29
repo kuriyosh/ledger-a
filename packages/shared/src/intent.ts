@@ -77,7 +77,6 @@ export const intentSchema = z.strictObject({
   payloadHash: hash,
   deadline: seq.max(2 ** 48 - 1),
 });
-export type Intent = z.infer<typeof intentSchema>;
 export const signedIntent = z.strictObject({
   intent: intentSchema,
   intentHash: hash,
@@ -113,7 +112,7 @@ export const submission = z.strictObject({
   rawTx: data,
   signature,
 });
-export type SubmissionProof = Omit<z.infer<typeof submission>, "rawTx"> & {
+type SubmissionProof = Omit<z.infer<typeof submission>, "rawTx"> & {
   txHash: Hex;
 };
 export type Event =

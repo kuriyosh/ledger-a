@@ -55,7 +55,7 @@ export type Options = {
   registry: Address;
   relay: RelayConfig;
 };
-export type Outcome = Admission | { error: string };
+type Outcome = Admission | { error: string };
 
 export class InvalidRequest extends Error {}
 

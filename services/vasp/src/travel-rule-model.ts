@@ -77,7 +77,7 @@ export const travelMessage = z.object({
   }),
 });
 
-export const attestationInput = z.object({
+const attestationInput = z.object({
   exchange: z.literal(true).optional(),
   refId: refIdInput,
   originator: checkedAddress,
@@ -139,5 +139,3 @@ export function namesMatch(a: TravelName, b: TravelName) {
     normalize(a.secondaryIdentifier) === normalize(b.secondaryIdentifier)
   );
 }
-
-export type TravelRecipient = { address: Address; name: TravelName };
