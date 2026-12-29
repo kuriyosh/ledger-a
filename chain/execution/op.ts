@@ -200,15 +200,14 @@ export async function openOp(
       return null;
     return receipt;
   }
-  async function wait(hash: Hex, timeout: number) {
+  async function wait(hash: Hex, timeout: number, tag: "latest" | "finalized") {
     const end = Date.now() + timeout;
     for (;;) {
       const receipt = await canonical(hash);
       if (
         receipt &&
-        BigInt(receipt.blockNumber) <=
-          BigInt((await block("finalized")).number) &&
-        (await block(receipt.blockNumber)).hash === receipt.blockHash
+        BigInt(receipt.blockNumber) <= BigInt((await block(tag)).number) &&
+        (await block(receipt.blockNumber))?.hash === receipt.blockHash
       )
         return receipt;
       if (Date.now() >= end) return null;

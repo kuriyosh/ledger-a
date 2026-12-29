@@ -16,6 +16,7 @@
     "./errors": "./src/errors.ts",
     "./server": "./src/server.ts",
     "./sequencer": "./src/sequencer.ts",
+    "./settlement": "./src/settlement.ts",
     "./finalized-nonce": "./src/finalized-nonce.ts"
   },
   "scripts": {

@@ -110,7 +110,7 @@ function TransactionList({ filter }: { filter?: ListFilter }) {
                   <th scope="col">ブロック / 時刻</th>
                   <th scope="col">操作</th>
                   <th scope="col">送信元 → 宛先</th>
-                  <th scope="col">結果 / 確定段階</th>
+                  <th scope="col">結果 / OP Stack の確定段階</th>
                 </tr>
               </thead>
               <tbody>
