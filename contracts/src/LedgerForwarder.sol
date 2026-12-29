@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {CustomerAccount} from "./CustomerAccount.sol";
 import {IKycRegistry, AccountStatus} from "./interfaces/IKycRegistry.sol";
 
 contract LedgerForwarder is EIP712 {
@@ -82,9 +83,10 @@ contract LedgerForwarder is EIP712 {
         return registry.isActive(request.from);
     }
 
-    function _signed(ForwardRequestData calldata request, bytes32 digest) private pure returns (bool) {
+    function _signed(ForwardRequestData calldata request, bytes32 digest) private view returns (bool) {
         (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, request.signature);
-        return err == ECDSA.RecoverError.NoError && signer == request.from;
+        address key = registry.customerSigner(request.from);
+        return err == ECDSA.RecoverError.NoError && signer == (key == address(0) ? request.from : key);
     }
 
     function verify(ForwardRequestData calldata request) external view returns (bool) {
@@ -104,10 +106,16 @@ contract LedgerForwarder is EIP712 {
     }
 
     function _call(ForwardRequestData calldata request) private {
-        if (!_trusted(request.to)) revert UntrustedTarget(request.to);
-        bytes memory input = abi.encodePacked(request.data, request.from); // 呼び出しデータの末尾に署名者のアドレスを付与 (ERC-2771 準拠)
-        uint256 gasLimit = request.gas;
         address target = request.to;
+        if (!_trusted(target)) revert UntrustedTarget(target);
+        bytes memory input;
+        if (registry.customerSigner(request.from) != address(0)) {
+            input = abi.encodeCall(CustomerAccount.spend, (target, request.data));
+            target = request.from;
+        } else {
+            input = abi.encodePacked(request.data, request.from);
+        }
+        uint256 gasLimit = request.gas;
         // A relayer must not be able to silently reduce the signed gas budget under EIP-150.
         assembly ("memory-safe") {
             // 外部コントラクトを呼び出し
@@ -126,7 +134,7 @@ contract LedgerForwarder is EIP712 {
     }
 
     function execute(ForwardRequestData calldata request) external {
-        _requireGateway();      // gateway からのアクセスのみ許可
+        _requireGateway(); // gateway からのアクセスのみ許可
         _advance(request, hashRequest(request)); //
         // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
@@ -152,6 +160,8 @@ contract LedgerForwarder is EIP712 {
             uint256 first;
             while (requests[first].from != r.from) ++first;
             if (first == i) {
+                // A customer spend already includes approval and cleanup; one order must consume one head.
+                if (registry.customerSigner(r.from) != address(0)) revert InvalidRequest();
                 _advance(r, hashBatch(requests, r.from));
                 _emit(r);
             } else if (

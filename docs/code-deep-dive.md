@@ -133,17 +133,17 @@ POST /v1/admin/customers/:id/kyc/approve     services/vasp/src/http.ts
    │  └─ registryChain.build                  services/vasp/src/chain.ts
    └─ processRequest                          services/vasp/src/customers.ts
       ├─ intents.forward ──HTTP──▶ Gateway → Sequencer（フロー 7）
-      │     └─ EVM: LedgerForwarder.execute → KycRegistry.registerAccount
+      │     └─ EVM: LedgerForwarder.execute → KycRegistry.registerCustomer
       ├─ intents.finality                     services/vasp/src/intents.ts
       └─ VaspStore.settleRegistry             services/vasp/src/db/store.ts
 ```
 
 1. ハンドラは顧客 ID、操作名 `register`、`requestId` を [`services/vasp/src/customers.ts:55`](../services/vasp/src/customers.ts#L55) の `mutate` に渡す。`mutate` は登録簿への操作を 1 件ずつ順番に実行する。
 2. `mutate` は [prepareRegistry](../services/vasp/src/db/store.ts#L226) を呼ぶ。同じ `requestId` の登録要求があれば再利用し、完了済みなら記録した結果を参照する。却下済みの顧客は登録できない。別の登録要求が処理中なら、他の顧客の要求でも `REGISTRY_OPERATION_PENDING` を返す。
-3. 顧客にウォレットがなければ、`prepareRegistry` は [`services/vasp/src/wallet-vault.ts:17`](../services/vasp/src/wallet-vault.ts#L17) の `create` で顧客の鍵を生成し、アドレスと暗号化した秘密鍵を保存する。
-4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:54`](../services/vasp/src/chain.ts#L54) の `build` を呼ぶ。`build` は `KycRegistry.registerAccount(顧客アドレス, 種別, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId` と `prevChainHash` を含む署名済み依頼を登録要求として保存する。
+3. 顧客にウォレットがなければ、`prepareRegistry` は [`services/vasp/src/wallet-vault.ts:17`](../services/vasp/src/wallet-vault.ts#L17) の `create` で顧客の署名鍵を生成し、専用口座の予測アドレスと暗号化した秘密鍵を保存する。
+4. 続いて `prepareRegistry` は、`mutate` から渡された署名用の関数を通じて [`services/vasp/src/chain.ts:54`](../services/vasp/src/chain.ts#L54) の `build` を呼ぶ。`build` は `KycRegistry.registerCustomer(署名鍵のアドレス, 有効期限)` を呼び出す取引を組み立て、VASP の管理者鍵で署名する。`prepareRegistry` は `requestId` と `prevChainHash` を含む署名済み依頼を登録要求として保存する。
 5. `mutate` は登録要求を [`services/vasp/src/customers.ts:24`](../services/vasp/src/customers.ts#L24) の `processRequest` に渡す。`processRequest` は [intents.forward](../services/vasp/src/intents.ts#L239) で Gateway に依頼を送る（[フロー 7](#7-sequencer-の受付)）。
-6. 取引がチェーンで実行されると、[`contracts/src/KycRegistry.sol:164`](../contracts/src/KycRegistry.sol#L164) の `registerAccount` が動く。送信者が有効な VASP の管理者で、その VASP に顧客口座の登録権限があることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
+6. 取引がチェーンで実行されると、[KycRegistry.registerCustomer](../contracts/src/KycRegistry.sol) が専用口座を作る。送信者が有効な VASP の管理者で、その VASP に顧客口座の登録権限があることを確かめ、顧客アドレスの所属 VASP・種別・状態（`ACTIVE`）・有効期限を登録簿に書き込む。
 7. `processRequest` は [intents.finality](../services/vasp/src/intents.ts#L327) でチェーンの実行結果を最長 6 秒待ち、[`services/vasp/src/db/store.ts:312`](../services/vasp/src/db/store.ts#L312) の `settleRegistry` に渡す。成功していれば顧客を `approved` に更新し、登録取引のハッシュとブロック位置を保存する。登録が拒否・除外された場合や実行に失敗した場合は `error` にする。
 8. 結果を待ちきれなかった場合、ハンドラは `REGISTRY_PENDING` を返すが、登録要求は DB に残る。ワーカーである [`services/vasp/src/customers.ts:79`](../services/vasp/src/customers.ts#L79) の `poll` が定期的に残っている登録要求から `processRequest` をやり直す。
 
@@ -238,7 +238,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ├─ created（承認が不要）または tr_approved
 │  ├─ TransferStore.prepare → plan → sign → reserve
 │  └─ sequencerRelay.forward → Gateway → Sequencer POST /rpc（フロー 7）
-│        └─ EVM: LedgerForwarder.execute → LedgerToken.transfer
+│        └─ EVM: LedgerForwarder.execute → CustomerAccount.spend → LedgerToken.transfer
 └─ submitted
    └─ resolveInclusion → confirm                services/vasp/src/transfers.ts
 ```
@@ -271,7 +271,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 11. `tr_approved` なら [approvalExpiry](../services/vasp/src/travel-rules.ts#L432) が依頼内容、受取側の署名鍵と承認期限を再確認する。`route` は受付ログの末尾の次の通番を、再開時の検索開始位置として取得する。
 12. [TransferStore.prepare](../services/vasp/src/db/transfers.ts#L278) は、残高を取得する確定ブロックで両口座の資格、所属、承認の要否を再確認する。受取人の所属が変わっていれば署名しない。確定残高から凍結額と同じ通貨の[予約額](../services/vasp/src/db/pending.ts#L52)を引く。支払える場合は [plan](../services/vasp/src/transfer-chain.ts#L185) が `transfer` の呼び出しを作る。依頼の期限は 5 分後と承認期限のうち早い方にする。[sign](../services/vasp/src/transfer-chain.ts#L86) が顧客の鍵で署名し、[reserve](../services/vasp/src/db/pending.ts#L73) が支払額を予約する。署名済み依頼、検索開始位置、次の署名に使うハッシュは同じ DB トランザクションで保存する。
 13. 新規の依頼は [sequencerRelay.forward](../services/vasp/src/sequencer-relay.ts#L93) から Gateway に送る（[フロー 7](#7-sequencer-の受付)）。再開時は [find](../services/vasp/src/sequencer-relay.ts#L124) で同じ呼び出しデータを持つ受付証を探し、なければ確定結果を調べてから再送する。受付証があれば `txHash` と `receiptSeq` を保存して `submitted` にする。応答が不明なら状態を変えずに次の処理を待つ。
-14. チェーンでは [`contracts/src/LedgerForwarder.sol:127`](../contracts/src/LedgerForwarder.sol#L127) の `execute` が、署名者である顧客の資格と直前の取引連鎖ハッシュを確かめ、顧客の名義でトークンを呼ぶ。[LedgerToken._update](../contracts/src/LedgerToken.sol#L131) が保有資格と凍結を確かめて残高を移す。トラベルルールの承認署名は VASP が保管し、Gateway やチェーンには渡さない。
+14. チェーンでは [`contracts/src/LedgerForwarder.sol:127`](../contracts/src/LedgerForwarder.sol#L127) の `execute` が、顧客口座の資格と署名鍵、直前の取引連鎖ハッシュを確かめ、専用口座を通してトークンを呼ぶ。[LedgerToken._update](../contracts/src/LedgerToken.sol#L131) が保有資格と凍結を確かめて残高を移す。トラベルルールの承認署名は VASP が保管し、Gateway やチェーンには渡さない。
 
 ### 結果を確かめる
 
@@ -315,7 +315,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ├─ 必要なら travelRule.exchangeApprovalExpiry
 ├─ SwapStore.prepare → swapChain.funding → plan
 ├─ sequencerRelay.forward → Gateway → Sequencer（フロー 7）
-│  └─ EVM: LedgerForwarder → ExchangeExecutor.exchange / exchangeTransfer
+│  └─ EVM: LedgerForwarder → CustomerAccount.spend → ExchangeExecutor.exchange / exchangeTransfer
 └─ settle → swapChain.receipt → confirm
 ```
 
@@ -329,9 +329,9 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ### 署名と約定
 
 5. [process](../services/vasp/src/swaps.ts#L104) は支払人と受取人の所属 VASP が異なる場合に [exchangeApprovalExpiry](../services/vasp/src/travel-rules.ts#L256) で受取側の承認を得る。両替指図から再計算したハッシュを、見積時に保存したハッシュと承認電文の参照 ID の両方に照らして確認する。両替事業者の個別承認は求めない。
-6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が支払通貨に応じて署名済み依頼を作る。tJPY・tUSD は支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L141) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
+6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が署名済みの両替依頼を 1 件作る。支払通貨にかかわらず [CustomerAccount.spend](../contracts/src/CustomerAccount.sol) が支払上限までの一時承認、交換、残りの承認枠の解除を行う。
 7. 本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L72) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L77) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L86) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。異なる VASP の顧客間では、受取額が指図と一致することも確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると在庫や承認枠の変更も含めて全体が巻き戻る。
-8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L137) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
+8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L90) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
 
 **テスト**　[コントラクトテスト](../contracts/test/ExchangeExecutor.t.sol)で丸め、権限、承認の再利用と失敗時の巻き戻しを、[E2E](../e2e/swaps.ts)でレート変更、他社を指定した異通貨送金と外部通貨の両替を確認する。
 

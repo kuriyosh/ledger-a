@@ -20,6 +20,7 @@ function fixture() {
     relay: {
       gateway: gateway.address,
       registry: zeroAddress,
+      customerImplementation: zeroAddress,
       exchangeExecutor: zeroAddress,
       exchangeRegistry: zeroAddress,
       mockUsdc: zeroAddress,

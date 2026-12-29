@@ -1,15 +1,12 @@
-import {
-  type Address,
-  encodeFunctionData,
-  type Hex,
-  type LocalAccount,
-  zeroAddress,
-  zeroHash,
-} from "viem";
+import { type Address, encodeFunctionData, type Hex, zeroHash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { expect, test } from "vitest";
 import { exchangeExecutorAbi, ledgerTokenAbi } from "../../abis/src/index.ts";
-import { forwardId, signForwardBatch } from "../src/forward-request.ts";
+import {
+  customerAddress,
+  forwardId,
+  signForwardRequest,
+} from "../src/forward-request.ts";
 import {
   calldata,
   payloadHash,
@@ -17,105 +14,108 @@ import {
   validateCalls,
 } from "../src/intent.ts";
 
-const account = () => privateKeyToAccount(generatePrivateKey());
-const maker = account(),
-  taker = account();
-const swap = account().address,
-  forwarder = account().address;
-const [yen, usd] = [account().address, account().address];
-const network = {
-  chainId: 31337,
-  relay: {
-    exchangeExecutor: swap,
-    exchangeRegistry: account().address,
-    mockUsdc: account().address,
-    forwarder,
-    tokens: [yen, usd],
-    gateway: zeroAddress,
-    registry: zeroAddress,
-    signers: {},
-    salt: zeroHash,
-  },
+const key = () => privateKeyToAccount(generatePrivateKey());
+const owner = key();
+const relay = {
+  exchangeExecutor: key().address,
+  exchangeRegistry: key().address,
+  customerImplementation: key().address,
+  mockUsdc: key().address,
+  forwarder: key().address,
+  tokens: [key().address, key().address],
+  gateway: key().address,
+  registry: key().address,
+  signers: {},
+  salt: zeroHash,
 };
+const chainId = 31337;
 const deadline = 2_000_000_000;
 const id = requestId();
-function command(owner: LocalAccount, to: Address, data: Hex) {
-  return {
-    from: owner.address,
+const account = customerAddress(relay, owner.address);
+
+async function check(to: Address, data: Hex, signer = owner, from = account) {
+  const request = {
+    from,
     to,
+    data,
     deadline,
-    gas: 300000n,
+    gas: 850000n,
     value: 0n,
     prevChainHash: zeroHash,
     requestId: forwardId(id),
-    data,
   };
-}
-function approve(amount: bigint) {
-  return encodeFunctionData({
-    abi: ledgerTokenAbi,
-    functionName: "approve",
-    args: [swap, amount],
-  });
-}
-async function check(calls: ReturnType<typeof command>[], tamper = false) {
-  const domain = { chainId: network.chainId, verifyingContract: forwarder };
-  const signed = await Promise.all(
-    calls.map(async (call) => ({
-      ...call,
-      gas: String(call.gas),
-      value: "0",
-      signature: await signForwardBatch(taker, domain, calls),
-    })),
+  const signature = await signForwardRequest(
+    signer,
+    { chainId, verifyingContract: relay.forwarder },
+    request,
   );
-  if (tamper) signed[0].data = approve(1n);
-  const input = calldata(signed);
-  return validateCalls(network, {
-    intent: {
-      sender: taker.address,
-      deadline,
-      vaspId: 1,
-      requestId: id,
-      payloadHash: payloadHash(input),
+  const input = calldata({ ...request, gas: "850000", value: "0", signature });
+  return validateCalls(
+    { chainId, relay },
+    {
+      intent: {
+        sender: from,
+        deadline,
+        vaspId: 1,
+        requestId: id,
+        payloadHash: payloadHash(input),
+      },
+      input,
     },
-    input,
+  );
+}
+
+function exchange(tokenIn: Address, payer = account, auth: Hex = "0x") {
+  return encodeFunctionData({
+    abi: exchangeExecutorAbi,
+    functionName: "exchange",
+    args: [
+      {
+        vaspId: 2,
+        inventory: key().address,
+        payer,
+        recipient: payer,
+        tokenIn,
+        tokenOut: relay.tokens[1],
+        exactOutput: false,
+        amount: 150n,
+        limit: 1n,
+        deadline: BigInt(deadline),
+        salt: zeroHash,
+      },
+      auth,
+    ],
   });
 }
 
-test("binds a temporary approval and reset to the signed exchange", async () => {
-  const order = {
-    vaspId: 2,
-    inventory: maker.address,
-    payer: taker.address,
-    recipient: taker.address,
-    tokenIn: yen,
-    tokenOut: usd,
-    exactOutput: false,
-    amount: 150n,
-    limit: 1n,
-    deadline: BigInt(deadline),
-    salt: zeroHash,
-  };
-  const a = command(taker, yen, approve(150n));
-  const b = command(
-    taker,
-    swap,
-    encodeFunctionData({
-      abi: exchangeExecutorAbi,
-      functionName: "exchange",
-      args: [order, "0x"],
-    }),
-  );
-  const c = command(taker, yen, approve(0n));
-  await expect(check([a, b, c])).resolves.toMatchObject({ role: "exchange" });
-  await expect(check([a, b, c], true)).rejects.toThrow();
-  for (const calls of [
-    [a, c, b],
-    [a, b],
-    [a, b, a],
-    [command(taker, yen, approve(151n)), b, c],
-    [a, b, command(taker, usd, approve(0n))],
-    [a, command(maker, swap, b.data), c],
-  ])
-    await expect(check(calls)).rejects.toThrow();
+test("binds a single exchange to the registered clone and its signing key", async () => {
+  const {
+    exchangeExecutor: target,
+    tokens: [yen],
+    mockUsdc,
+  } = relay;
+  for (const input of [yen, mockUsdc]) {
+    await expect(check(target, exchange(input))).resolves.toMatchObject({
+      role: "exchange",
+    });
+  }
+  await expect(check(target, exchange(yen), key())).rejects.toThrow();
+  await expect(
+    check(target, exchange(yen, owner.address), owner, owner.address),
+  ).rejects.toThrow();
+  await expect(check(target, exchange(yen, key().address))).rejects.toThrow();
+  await expect(
+    check(target, exchange(mockUsdc, account, "0x12")),
+  ).rejects.toThrow();
+  await expect(check(target, exchange(key().address))).rejects.toThrow();
+  await expect(
+    check(
+      yen,
+      encodeFunctionData({
+        abi: ledgerTokenAbi,
+        functionName: "approve",
+        args: [target, 150n],
+      }),
+    ),
+  ).rejects.toThrow();
 });

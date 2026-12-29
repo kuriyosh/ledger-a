@@ -10,6 +10,7 @@ const deployment = {
     gateway: address,
     tokens: [address, address],
     registry: address,
+    customerImplementation: address,
     exchangeExecutor: address,
     exchangeRegistry: address,
     mockUsdc: address,

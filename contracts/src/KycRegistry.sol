@@ -10,6 +10,8 @@ import {
     VaspView
 } from "./interfaces/IKycRegistry.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
+import {CustomerAccount} from "./CustomerAccount.sol";
 import {Blocklist} from "./Blocklist.sol";
 import {IBlocklist} from "./interfaces/IBlocklist.sol";
 import {RegistryLayout} from "./libraries/RegistryLayout.sol";
@@ -161,7 +163,45 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         emit ConsortiumTransferred(previous, newConsortium);
     }
 
+    function enableCustomerAccounts(address implementation) external onlyConsortium {
+        RegistryLayout.Layout storage layout = RegistryLayout.get();
+        if (
+            // Mixing EOA holders and smart accounts would leave some customers able to bypass sequencing.
+            layout.version != 1 || layout.customerImplementation != address(0) || implementation.code.length == 0
+                || CustomerAccount(implementation).forwarder() != trustedForwarder()
+                || address(CustomerAccount(implementation).currencies().registry()) != address(this)
+        ) {
+            revert InvalidCustomerAccount();
+        }
+        layout.customerImplementation = implementation;
+    }
+
+    function customerSigner(address account) external view returns (address) {
+        return RegistryLayout.get().customerSigner[account];
+    }
+
+    function registerCustomer(address signer, uint64 validUntil) external returns (address account) {
+        RegistryLayout.Layout storage layout = RegistryLayout.get();
+        address implementation = layout.customerImplementation;
+        if (signer == address(0) || implementation == address(0)) revert InvalidCustomerAccount();
+        bytes32 salt = bytes32(uint256(uint160(signer)));
+        account = Clones.predictDeterministicAddress(implementation, salt);
+        if (layout.customerSigner[account] == address(0)) {
+            Clones.cloneDeterministic(implementation, salt);
+            layout.customerSigner[account] = signer;
+            emit CustomerAccountCreated(account, signer);
+        }
+        _registerAccount(account, AccountKind.CUSTOMER, validUntil);
+    }
+
     function registerAccount(address account, AccountKind kind, uint64 validUntil) external {
+        if (kind == AccountKind.CUSTOMER && RegistryLayout.get().customerImplementation != address(0)) {
+            revert InvalidCustomerAccount();
+        }
+        _registerAccount(account, kind, validUntil);
+    }
+
+    function _registerAccount(address account, AccountKind kind, uint64 validUntil) private {
         RegistryLayout.Layout storage layout = RegistryLayout.get();
         uint32 vaspId = _adminVaspId();
         _requireVaspActive(layout, vaspId);
@@ -377,6 +417,9 @@ contract KycRegistry is IKycRegistry, ERC2771Context {
         uint64 nextVersion,
         bytes32 reason
     ) private {
+        if (kind != AccountKind.CUSTOMER && layout.customerSigner[account] != address(0)) {
+            revert InvalidCustomerAccount();
+        }
         layout.accounts[account] = RegistryLayout.packAccount(
             AccountView({
                 vaspId: vaspId, kind: kind, status: status, validUntil: validUntil, updatedAt: uint64(block.timestamp)

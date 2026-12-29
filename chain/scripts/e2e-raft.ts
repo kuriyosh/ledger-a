@@ -25,11 +25,13 @@ import {
   verifySwaps,
 } from "../../e2e/swaps.ts";
 import {
+  kycRegistryAbi,
   ledgerForwarderAbi,
   ledgerTokenAbi,
 } from "../../packages/abis/src/index.ts";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
 import {
+  customerAddress,
   forwardId,
   hashForwardRequest,
 } from "../../packages/shared/src/forward-request.ts";
@@ -352,7 +354,17 @@ assert.equal(
 console.log(
   "Consecutive cross-currency transfers and signed request IDs passed",
 );
-const { contracts } = await readDeployment(join(dir, "deployments.json"));
+const { contracts, relay } = await readDeployment(
+  join(dir, "deployments.json"),
+);
+const signingKey = await client.readContract({
+  address: contracts.kycRegistry,
+  abi: kycRegistryAbi,
+  functionName: "customerSigner",
+  args: [a.address],
+});
+assert.notEqual(signingKey, a.address);
+assert.equal(customerAddress(relay, signingKey), a.address);
 const issuer = privateKeyToAccount(roles.ISSUER_PRIVATE_KEY as Hex);
 async function freezeRecipient(freeze: boolean) {
   const raw = await issuer.signTransaction({
@@ -448,6 +460,15 @@ assert.equal(
   "success",
 );
 await verifyExternal(a);
+assert.equal(
+  await client.readContract({
+    address: contracts.mockUsdc,
+    abi: ledgerTokenAbi,
+    functionName: "allowance",
+    args: [a.address, contracts.exchangeExecutor],
+  }),
+  0n,
+);
 const proof = await api<{ txHash: Hex }>(
   "sequencer",
   `/v1/receipts/${tx.txHash}`,

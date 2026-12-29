@@ -5,7 +5,7 @@ import {
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
-  hashForwardBatch,
+  type ForwardSigner,
   hashForwardRequest,
 } from "@ledgera/shared/forward-request";
 import { hashOrder } from "@ledgera/shared/quote";
@@ -13,7 +13,6 @@ import {
   encodeFunctionData,
   getAbiItem,
   type Hex,
-  type LocalAccount,
   parseEventLogs,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -31,7 +30,7 @@ export function swapChain(
   deployment: Deployment,
   transfers: Pick<
     ReturnType<typeof transferChain>,
-    "sign" | "signBatch" | "chainHash" | "finalizedRequest" | "parties"
+    "sign" | "chainHash" | "finalizedRequest" | "parties"
   >,
 ) {
   const address = deployment.contracts.exchangeExecutor;
@@ -69,70 +68,23 @@ export function swapChain(
       return { blockHash: block.hash, balance, frozen, eligible, blocked };
     },
     async plan(
-      signer: LocalAccount,
+      signer: ForwardSigner,
       wire: QuoteWire,
       id: string,
       approvalExpiry?: number,
     ) {
       if (signer.address !== wire.taker) throw Error("Exchange payer mismatch");
       const order = quoteTyped(wire);
-      const external = order.tokenIn === deployment.contracts.mockUsdc;
-      const authorization = external
-        ? await signer.signTypedData({
-            domain: {
-              name: "Mock USDC",
-              version: "2",
-              chainId: domain.chainId,
-              verifyingContract: order.tokenIn,
-            },
-            types: {
-              ReceiveWithAuthorization: [
-                { name: "from", type: "address" },
-                { name: "to", type: "address" },
-                { name: "value", type: "uint256" },
-                { name: "validAfter", type: "uint256" },
-                { name: "validBefore", type: "uint256" },
-                { name: "nonce", type: "bytes32" },
-              ],
-            },
-            primaryType: "ReceiveWithAuthorization",
-            message: {
-              from: signer.address,
-              to: address,
-              value: BigInt(wire.takerAmount),
-              validAfter: 0n,
-              validBefore: order.deadline,
-              nonce: hashOrder(domain, order),
-            },
-          })
-        : "0x";
       const deadline = Math.min(wire.expiry, approvalExpiry ?? wire.expiry);
       const data = encodeFunctionData({
         abi: exchangeExecutorAbi,
         functionName:
           order.payer === order.recipient ? "exchange" : "exchangeTransfer",
-        args: [order, authorization],
+        args: [order, "0x"],
       });
       const call = { to: address, gas: 850000n, data };
-      if (external) {
-        const result = await transfers.sign(signer, id, call, deadline);
-        return { firstBlock: result.firstBlock, requests: [result.request] };
-      }
-      const approve = (amount: bigint) => ({
-        signer,
-        to: order.tokenIn,
-        gas: 100000n,
-        data: encodeFunctionData({
-          abi: ledgerTokenAbi,
-          functionName: "approve",
-          args: [address, amount],
-        }),
-      });
-      return transfers.signBatch(
-        id,
-        [approve(BigInt(wire.takerAmount)), { ...call, signer }, approve(0n)],
-        deadline,
-      );
+      const result = await transfers.sign(signer, id, call, deadline);
+      return { firstBlock: result.firstBlock, requests: [result.request] };
     },
     async receipt(hash: Hex, wire: QuoteWire, commands: ForwardPayload[]) {
       try {
@@ -160,10 +112,8 @@ export function swapChain(
           value: BigInt(c.value),
           gas: BigInt(c.gas),
         }));
-        const expected =
-          calls.length === 1
-            ? hashForwardRequest(signingDomain, calls[0])
-            : hashForwardBatch(signingDomain, calls, wire.taker);
+        if (calls.length !== 1) throw Error("Expected one customer exchange");
+        const expected = hashForwardRequest(signingDomain, calls[0]);
         const updates = parseEventLogs({
           abi: ledgerForwarderAbi,
           eventName: "ChainHashUpdated",

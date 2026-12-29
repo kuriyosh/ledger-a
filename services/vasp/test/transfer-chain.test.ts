@@ -73,6 +73,7 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       gateway: sender,
       tokens: [token, token],
       registry: token,
+      customerImplementation: token,
       exchangeExecutor: token,
       exchangeRegistry: token,
       mockUsdc: token,

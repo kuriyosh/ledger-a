@@ -9,6 +9,7 @@ import { customerService } from "../src/customers.ts";
 import { wallets } from "../src/db/schema.ts";
 import { VaspStore } from "../src/db/store.ts";
 import { createWalletVault } from "../src/wallet-vault.ts";
+import { factory } from "./account-factory.ts";
 
 const connection = process.env.TEST_VASP_DATABASE_URL;
 const person = {
@@ -30,12 +31,12 @@ test.skipIf(!connection)(
     const a = await openDatabase(connection, "vasp_a", migrations),
       b = await openDatabase(connection, "vasp_b", migrations);
     try {
-      const vault = createWalletVault(Buffer.alloc(32, 8));
+      const vault = createWalletVault(Buffer.alloc(32, 8), factory);
       const store = new VaspStore(a.db, "A", vault);
       const other = new VaspStore(
         b.db,
         "B",
-        createWalletVault(Buffer.alloc(32, 9)),
+        createWalletVault(Buffer.alloc(32, 9), factory),
       );
       const first = await store.createCustomer(person);
       const second = await other.createCustomer(person);
@@ -114,12 +115,13 @@ test.skipIf(!connection)(
         privateKeyToAccount(
           vault.recover(first.id, stored.address, wallet.encryptedPrivateKey),
         ).address,
-      ).toBe(stored.address);
+      ).toBe(chain.build.mock.calls[0][1]);
+      expect(chain.build.mock.calls[0][1]).not.toBe(stored.address);
       await expect(
         new VaspStore(
           a.db,
           "A",
-          createWalletVault(Buffer.alloc(32, 9)),
+          createWalletVault(Buffer.alloc(32, 9), factory),
         ).verifyWalletKey(),
       ).rejects.toThrow();
       await restarted.verifyWalletKey();

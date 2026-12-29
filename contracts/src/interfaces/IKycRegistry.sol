@@ -99,6 +99,11 @@ interface IKycRegistry {
     function enableEnforcement() external;
     function transferConsortium(address newConsortium) external;
 
+    event CustomerAccountCreated(address indexed account, address indexed signer);
+    error InvalidCustomerAccount();
+    function enableCustomerAccounts(address implementation) external;
+    function customerSigner(address account) external view returns (address);
+    function registerCustomer(address signer, uint64 validUntil) external returns (address);
     function registerAccount(address account, AccountKind kind, uint64 validUntil) external;
     function suspendAccount(address account, bytes32 reason) external;
     function reinstateAccount(address account) external;

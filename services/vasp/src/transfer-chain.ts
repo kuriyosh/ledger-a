@@ -6,6 +6,7 @@ import {
 } from "@ledgera/abis";
 import type { Deployment } from "@ledgera/config";
 import {
+  type ForwardSigner,
   forwardId,
   hashForwardRequest,
   signForwardBatch,
@@ -84,7 +85,7 @@ export function transferChain(
     };
   }
   async function sign(
-    signer: LocalAccount,
+    signer: ForwardSigner,
     id: string,
     call: Call,
     deadline = Math.floor(Date.now() / 1000) + 300,
@@ -184,7 +185,7 @@ export function transferChain(
     },
     /** トークン送金のための署名リクエストを作成する関数 */
     async plan(
-      signer: LocalAccount,
+      signer: ForwardSigner,
       id: string,
       token: Address,
       to: Address,

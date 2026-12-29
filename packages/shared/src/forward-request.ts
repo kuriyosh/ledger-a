@@ -1,11 +1,33 @@
 import {
   type Address,
   concatHex,
+  getContractAddress,
   type Hex,
   hashTypedData,
   keccak256,
   type LocalAccount,
+  padHex,
 } from "viem";
+
+export type ForwardSigner = Pick<LocalAccount, "address" | "signTypedData">;
+export type AccountFactory = {
+  registry: Address;
+  customerImplementation: Address;
+};
+
+export function customerAddress(factory: AccountFactory, signer: Address) {
+  // Must match the ERC-1167 creation code used by Clones.cloneDeterministic in the registry proxy.
+  return getContractAddress({
+    opcode: "CREATE2",
+    from: factory.registry,
+    salt: padHex(signer, { size: 32 }),
+    bytecode: concatHex([
+      "0x3d602d80600a3d3981f3363d3d373d3d3d363d73",
+      factory.customerImplementation,
+      "0x5af43d82803e903d91602b57fd5bf3",
+    ]),
+  });
+}
 
 export const forwardRequestTypes = {
   ForwardRequest: [
@@ -58,7 +80,7 @@ export function hashForwardRequest(
 }
 
 export function signForwardRequest(
-  signer: LocalAccount,
+  signer: ForwardSigner,
   options: ForwarderDomain,
   message: ForwardRequest,
 ) {

@@ -1,4 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import {
+  type AccountFactory,
+  customerAddress,
+} from "@ledgera/shared/forward-request";
 import type { Address, Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
@@ -10,13 +14,14 @@ function associatedData(id: string, address: Address) {
   return Buffer.from(`${id}\n${address.toLowerCase()}`, "utf8");
 }
 
-export function createWalletVault(key: Buffer) {
+export function createWalletVault(key: Buffer, factory: AccountFactory) {
   if (key.length !== keySize)
     throw new RangeError("Expected a 256-bit wallet encryption key");
   return {
     create(id: string) {
       const privateKey = generatePrivateKey();
-      const { address } = privateKeyToAccount(privateKey);
+      const signer = privateKeyToAccount(privateKey).address;
+      const address = customerAddress(factory, signer);
       const nonce = randomBytes(nonceSize);
       const cipher = createCipheriv("aes-256-gcm", key, nonce);
       cipher.setAAD(associatedData(id, address));
@@ -26,7 +31,7 @@ export function createWalletVault(key: Buffer) {
         cipher.final(),
         cipher.getAuthTag(),
       ]);
-      return { address, encrypted };
+      return { address, signer, encrypted };
     },
     recover(id: string, address: Address, encrypted: Buffer): Hex {
       if (encrypted.length !== nonceSize + keySize + tagSize) {
@@ -43,7 +48,13 @@ export function createWalletVault(key: Buffer) {
         decipher.update(encrypted.subarray(nonceSize, -tagSize)),
         decipher.final(),
       ]);
-      return `0x${value.toString("hex")}`;
+      const privateKey: Hex = `0x${value.toString("hex")}`;
+      if (
+        customerAddress(factory, privateKeyToAccount(privateKey).address) !==
+        address
+      )
+        throw new Error("Wallet does not match the deployed account factory");
+      return privateKey;
     },
   };
 }

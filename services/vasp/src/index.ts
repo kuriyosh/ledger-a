@@ -51,7 +51,7 @@ if (
   throw new Error("VASP keys do not match KycRegistry");
 }
 
-const vault = createWalletVault(env.VASP_KEY_ENCRYPTION_KEY);
+const vault = createWalletVault(env.VASP_KEY_ENCRYPTION_KEY, deployments.relay);
 const store = new VaspStore(database.db, env.CUSTOMER_ID_PREFIX, vault);
 await store.verifyWalletKey();
 const customers = customerService(store, chain, intents, env.KYC_VALIDITY_DAYS);
