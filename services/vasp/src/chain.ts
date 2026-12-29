@@ -87,7 +87,7 @@ export function registryChain(
         action === "register"
           ? encodeFunctionData({
               abi: kycRegistryAbi,
-              functionName: "registerAccount",
+              functionName: "registerLedgerAccount",
               args: [
                 address,
                 1,

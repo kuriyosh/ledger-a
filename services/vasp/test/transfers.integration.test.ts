@@ -8,6 +8,7 @@ import { TransferStore, transferBytes } from "../src/db/transfers.ts";
 import { TravelRuleStore } from "../src/db/travel-rules.ts";
 import { proofOf, transferRef } from "../src/travel-rule-model.ts";
 import { createWalletVault } from "../src/wallet-vault.ts";
+import { factory } from "./account-factory.ts";
 
 const url = process.env.TEST_VASP_TRANSFERS_DATABASE_URL;
 const sender: Address = "0x2222222222222222222222222222222222222222";
@@ -24,7 +25,7 @@ test.skipIf(!url)(
     );
     const database = await openDatabase(url, "vasp_a", migrations);
     try {
-      const vault = createWalletVault(Buffer.alloc(32, 3));
+      const vault = createWalletVault(Buffer.alloc(32, 3), factory);
       const customers = new VaspStore(database.db, "A", vault);
       const store = new TransferStore(database.db, vault);
       const owner = await customers.createCustomer({

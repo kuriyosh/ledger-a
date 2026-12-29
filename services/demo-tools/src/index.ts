@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { readDeployment } from "@ledgera/config";
 import { openDatabase } from "@ledgera/shared/db";
 import { ServiceError } from "@ledgera/shared/errors";
+import { ledgerAddress } from "@ledgera/shared/forward-request";
 import { rawSequencer } from "@ledgera/shared/sequencer";
 import { serviceApp, startService } from "@ledgera/shared/server";
 import { getAddress } from "viem";
@@ -39,12 +40,20 @@ const treasury = treasuryService(
   issuer.address,
   {
     a: {
-      address: getAddress(env.VASP_A_TREASURY_ADDRESS),
+      address: ledgerAddress(
+        deployment.relay,
+        getAddress(env.VASP_A_TREASURY_ADDRESS),
+        2,
+      ),
       url: env.VASP_A_URL,
       key: env.VASP_A_DEMO_KEY,
     },
     b: {
-      address: getAddress(env.VASP_B_TREASURY_ADDRESS),
+      address: ledgerAddress(
+        deployment.relay,
+        getAddress(env.VASP_B_TREASURY_ADDRESS),
+        2,
+      ),
       url: env.VASP_B_URL,
       key: env.VASP_B_DEMO_KEY,
     },

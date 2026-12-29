@@ -34,7 +34,14 @@ export const customers = pgTable("customers", {
   addressLine: text("address_line").notNull(),
   email: text("email").notNull().unique(),
   kycStatus: text("kyc_status", {
-    enum: ["pending", "approved", "rejected", "error"],
+    enum: [
+      "pending",
+      "registering",
+      "provisional",
+      "approved",
+      "rejected",
+      "error",
+    ],
   })
     .notNull()
     .default("pending"),
