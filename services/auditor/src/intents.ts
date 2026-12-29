@@ -81,12 +81,10 @@ export async function auditIntents(
     assert(head);
     await verify(
       network.receiptSigner,
-      network.environment === "op"
-        ? digest(network, "OpIntentCheckpoint", {
-            ...head,
-            admitted: page.admitted,
-          })
-        : digest(network, "IntentCheckpoint", head),
+      digest(network, "OpIntentCheckpoint", {
+        ...head,
+        admitted: page.admitted,
+      }),
       head.signature,
     );
     await observe(0, head.position, head.recordHash, head);
@@ -95,33 +93,23 @@ export async function auditIntents(
       head.blockHash,
       false,
     );
-    let admitted: number;
-    if (network.environment === "op") {
-      assert(
-        page.admitted !== undefined && Number.isSafeInteger(page.admitted),
-      );
-      admitted = page.admitted;
-      const anchor = await rpc<{ hash: Hex }>(
-        "eth_getBlockByNumber",
-        block.number,
-        false,
-      );
-      const finalized = await rpc<{ number: Hex }>(
-        "eth_getBlockByNumber",
-        "finalized",
-        false,
-      );
-      assert(
-        anchor.hash === head.blockHash &&
-          Number(block.number) <= Number(finalized.number),
-      );
-    } else {
-      const { decision } = await rpc<{
-        decision: { admitted: number; checkpoint: Checkpoint };
-      }>("ledgera_getBatch", block.number);
-      assert.deepEqual(decision.checkpoint, head);
-      admitted = decision.admitted;
-    }
+
+    assert(page.admitted !== undefined && Number.isSafeInteger(page.admitted));
+    const admitted = page.admitted;
+    const anchor = await rpc<{ hash: Hex }>(
+      "eth_getBlockByNumber",
+      block.number,
+      false,
+    );
+    const finalized = await rpc<{ number: Hex }>(
+      "eth_getBlockByNumber",
+      "finalized",
+      false,
+    );
+    assert(
+      anchor.hash === head.blockHash &&
+        Number(block.number) <= Number(finalized.number),
+    );
     const newReceipts = new Map<number, Hex>();
     assert(through <= admitted);
     while (through < admitted) {
@@ -160,14 +148,12 @@ export async function auditIntents(
             false,
           );
           assert(anchor && BigInt(anchor.number) <= BigInt(block.number));
-          if (network.environment === "op") {
-            const canonical = await rpc<{ hash: Hex }>(
-              "eth_getBlockByNumber",
-              anchor.number,
-              false,
-            );
-            assert.equal(canonical.hash, event.proof.blockHash);
-          }
+          const canonical = await rpc<{ hash: Hex }>(
+            "eth_getBlockByNumber",
+            anchor.number,
+            false,
+          );
+          assert.equal(canonical.hash, event.proof.blockHash);
           if (event.kind === "expired") {
             const state = book.states.get(event.proof.intentHash);
             assert(
@@ -226,7 +212,6 @@ export async function auditIntents(
         const state = book.get(intent);
         if (state) assert.equal(state.ack.intentHash, intentHash);
         if (
-          network.environment === "op" &&
           state?.result?.kind === "rejected" &&
           !verifiedRejections.has(intentHash)
         ) {

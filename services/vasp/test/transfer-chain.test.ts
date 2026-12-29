@@ -66,7 +66,9 @@ function forward(logIndex: number, valid: boolean) {
 }
 function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
   const deployment: Deployment = {
-    environment: "raft",
+    environment: "op",
+    receiptLog: wrapper,
+    bootstrapHash: `0x${"1".repeat(64)}`,
     receiptSigner: wrapper,
     chainId: 31337,
     relay: {
@@ -81,7 +83,7 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
       signers: { "1": sender },
     },
     enforcementBlock: 1,
-    auditStartBlock: 1,
+    auditStartBlock: 2,
     vasps: { network: 0, a: 1, b: 2 },
     contracts: {
       ledgerForwarder: forwarder,

@@ -4,8 +4,10 @@ import { defineLedgerChain, deploymentSchema } from "../src/index.ts";
 
 const address = "0x1111111111111111111111111111111111111111";
 const deployment = {
-  environment: "raft",
-  chainId: 202611,
+  environment: "op",
+  chainId: 901,
+  receiptLog: address,
+  bootstrapHash: `0x${"1".repeat(64)}`,
   relay: {
     gateway: address,
     tokens: [address, address],
@@ -19,7 +21,7 @@ const deployment = {
   },
   receiptSigner: address,
   enforcementBlock: 3,
-  auditStartBlock: 1,
+  auditStartBlock: 4,
   contracts: {
     kycRegistry: address,
     blocklist: address,
@@ -35,7 +37,7 @@ const deployment = {
   vasps: { network: 0, a: 1, b: 2 },
 };
 
-test("uses the deployed chain ID and starts auditing at the first block", () => {
+test("uses the deployed chain ID and starts auditing after bootstrap", () => {
   const parsed = deploymentSchema.parse(deployment);
   const url = "http://127.0.0.1:18545";
   const chain = defineLedgerChain(parsed.chainId, url);
@@ -44,12 +46,14 @@ test("uses the deployed chain ID and starts auditing at the first block", () => 
 });
 
 test.each([
-  { environment: "other" },
+  { environment: "raft" },
+  { bootstrapHash: undefined },
+  { receiptLog: undefined },
   { chainId: 0 },
   { chainId: 1.5 },
   { receiptSigner: undefined },
   { receiptSigner: zeroAddress },
-  { auditStartBlock: 4 },
+  { auditStartBlock: 3 },
 ])("rejects invalid deployment fields %j", (fields) => {
   expect(deploymentSchema.safeParse({ ...deployment, ...fields }).success).toBe(
     false,

@@ -1,0 +1,94 @@
+services:
+  l1-geth:
+    image: ethereum/client-go:v1.16.7@sha256:fc5cee2ac93202d72af2eacaffbd17a43f6d9316032dc5f3c67663f91d43aa5f
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        geth --datadir=/data init /genesis.json
+        exec geth --datadir=/data --networkid=3151908 --syncmode=full --nodiscover --maxpeers=0 \
+          --http --http.addr=0.0.0.0 --http.vhosts=l1-geth --http.api=eth,net,web3 \
+          --authrpc.addr=0.0.0.0 --authrpc.vhosts=l1-geth --authrpc.jwtsecret=/jwt.txt
+    volumes:
+      - ../runtime/local/l1.json:/genesis.json:ro
+      - ../runtime/local/l1-jwt.txt:/jwt.txt:ro
+      - geth:/data
+    networks: [chain]
+    healthcheck:
+      test: [CMD, geth, attach, --exec, eth.blockNumber, /data/geth.ipc]
+      interval: 2s
+      retries: 30
+  l1-beacon:
+    image: &lodestar chainsafe/lodestar:v1.41.0@sha256:8674556ad0ba6e5f7fc7a04132a61aa1ea57f22992a4a4ac345473d5307e01f5
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        LODESTAR_PRESET=minimal node packages/cli/ledger-checkpoint.mjs verify
+        if test -s /data/head.ssz; then
+          set -- "$$@" --unsafeCheckpointState=/data/head.ssz --forceCheckpointSync
+        fi
+        exec node ./packages/cli/bin/lodestar "$$@"
+      - lodestar
+    command:
+      - dev
+      - --dataDir=/data
+      - --paramsFile=/beacon.json
+      - --genesisTime=${LOCAL_GENESIS_TIME:?Missing local genesis}
+      - --genesisEth1Hash=${LOCAL_GENESIS_HASH:-}
+      - --genesisValidators=64
+      - --execution.engineMock=false
+      - --execution.urls=http://l1-geth:8551
+      - --jwtSecret=/jwt.txt
+      - --rest.address=0.0.0.0
+      - --discv5=false
+      - --sync.isSingleNode=true
+      - --sync.slotImportTolerance=1000000
+    environment:
+      LOCAL_GENESIS_TIME: ${LOCAL_GENESIS_TIME:?Missing local genesis}
+    volumes:
+      - ../scripts/beacon-checkpoint.mjs:/usr/app/packages/cli/ledger-checkpoint.mjs:ro
+      - ../runtime/local/beacon.json:/beacon.json:ro
+      - ../runtime/local/l1-jwt.txt:/jwt.txt:ro
+      - beacon:/data
+    networks: [chain]
+    depends_on:
+      l1-geth:
+        condition: service_healthy
+  l1-validator:
+    image: *lodestar
+    command:
+      - validator
+      - --network=dev
+      - --dataDir=/data
+      - --paramsFile=/beacon.json
+      - --beaconNodes=http://l1-beacon:9596
+      - --interopIndexes=0..63
+    volumes:
+      - ../runtime/local/beacon.json:/beacon.json:ro
+      - validator:/data
+    networks: [chain]
+    depends_on: [l1-beacon]
+  op-reth:
+    volumes:
+      - ../runtime/local/genesis.json:/workspace/genesis.json:ro
+      - ../runtime/local/jwt.txt:/workspace/jwt.txt:ro
+  op-node:
+    environment:
+      OP_NODE_ROLLUP_L1_CHAIN_CONFIG: /workspace/l1.json
+      OP_NODE_L1_HTTP_POLL_INTERVAL: 1s
+      OP_NODE_L1_EPOCH_POLL_INTERVAL: 4s
+    volumes:
+      - ../runtime/local/l1.json:/workspace/l1.json:ro
+      - ../runtime/local/rollup.json:/workspace/rollup.json:ro
+      - ../runtime/local/jwt.txt:/workspace/jwt.txt:ro
+    depends_on:
+      - l1-beacon
+networks:
+  chain:
+    name: ledgera-local-chain
+  app:
+    name: ledgera-local
+volumes:
+  geth:
+  beacon:
+  validator:

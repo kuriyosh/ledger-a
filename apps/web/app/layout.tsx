@@ -19,7 +19,13 @@ export default function Layout({ children }: { children: ReactNode }) {
         </a>
         <Dashboard
           demo={process.env.DEMO_MODE === "true"}
-          network={process.env.LEDGERA_NETWORK === "op" ? "OP Stack" : "Raft"}
+          network={
+            process.env.LEDGERA_NETWORK === "op-local"
+              ? "OP Stack · Local"
+              : process.env.LEDGERA_NETWORK === "op"
+                ? "OP Stack · Sepolia"
+                : "OP Stack"
+          }
         >
           {children}
         </Dashboard>

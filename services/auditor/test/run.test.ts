@@ -130,6 +130,7 @@ test("continues from a committed checkpoint without reloading or re-fetching his
       height === 1n ? hash : nextHash,
     ),
     policy: async () => ({
+      commitDeadlineMs: 120_000n,
       chainId: 31337,
       genesisHash,
       verifyingContract: first.sender,

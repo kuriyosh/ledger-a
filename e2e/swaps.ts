@@ -161,7 +161,7 @@ export async function verifyExchangeTransfer(a: User, b: User) {
     vaspId: 2,
     recipient: b.address,
     beneficiaryName: {
-      primaryIdentifier: "RaftPrivacyTest",
+      primaryIdentifier: "LocalPrivacyTest",
       secondaryIdentifier: "Test",
     },
   });

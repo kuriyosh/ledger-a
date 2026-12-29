@@ -1,6 +1,6 @@
 # コードをたどる
 
-> ここで説明する確定手順と性能目標は独立型 Raft 環境のものです。OP Stack 環境の起動、受付順、確定段階は [OP Stack DevNet](op-stack.md) を参照してください。
+> 受付ログの記録と L2 の確定は別の処理です。環境構成と確定段階は [OP Stack DevNet](op-stack.md) を参照してください。
 
 ## はじめに
 
@@ -17,7 +17,7 @@
 
 `services/vasp/src/http.ts:155` は、そのファイルの 155 行目を指す。関数名には定義行へのリンクを、HTTP ルートにはハンドラの登録行へのリンクを付けた。入力値の検証や型変換のような小さな共通関数は取り上げない。
 
-各サービスは、[`docker-compose.raft.yml:45`](../docker-compose.raft.yml#L45) で指定する RPC に接続する。HAProxy がリーダーの Sequencer にリクエストを送る。
+各サービスは [Compose](../docker-compose.op.yml) で指定する RPC に接続する。HAProxy が受付リーダーに転送し、受付サービスが op-reth に送信する。
 
 ### 用語
 
@@ -25,8 +25,8 @@
 | --- | --- |
 | VASP | 顧客の口座と鍵を預かる事業者。VASP A と VASP B の 2 社がある。 |
 | 代理送信 | Gateway が署名付き依頼を外側の取引に包み、全 VASP 共通の鍵で署名してガス代を払う。 |
-| Sequencer | 受付・順序決定・実行・確定を管理する。3 ノードのうち書き込めるのはリーダー 1 台。 |
-| Raft ログ | etcd の過半数で複製する記録。取引の受付、代理送信依頼の受領・判定、ブロックの確定を記録する。 |
+| Sequencer | OP Stack の L2 ブロックを作る。アプリの受付サービスはその手前で受付順を管理する。 |
+| Raft ログ | 3 メンバーの etcd で取引の受付、代理送信依頼の受領・判定を複製する。L2 の確定は L1 に従う。 |
 | 受付証 | 通番などに Sequencer が署名した記録。実行が成功したかどうかは示さない。 |
 | 実行レシート | ブロックに入った取引の成否・ガス使用量・イベントを示す Ethereum 形式の記録。 |
 | ワーカー | HTTP の応答とは別に動くループ。DB の未完了処理を進める。 |
@@ -39,20 +39,20 @@
 | [services](../services) | VASP、Gateway、コンソーシアム、Indexer、監査、発行体デモ |
 | [contracts/src](../contracts/src) | 登録簿、トークン、代理送信、交換 |
 | [packages](../packages) | ABI、配備設定、受付証と署名データの共通処理 |
-| [chain/execution](../chain/execution) | Sequencer、etcd、RPC、Rust 実行プロセス、公開データの再構築 |
-| [chain/scripts](../chain/scripts) | 初期化、配備、Raft の E2E、性能・障害試験 |
+| [chain/execution](../chain/execution) | 受付サービス、etcd、RPC、OP アダプター |
+| [chain/scripts](../chain/scripts) | L1・L2 の起動、配備、動作検証、ローカル E2E |
 
 ## 読む前に知っておくこと
 
 ### サービスごとの入口
 
-アプリの起動ファイルは HTTP のルートとワーカーを組み立てる。Sequencer は各ノードで Rust の子プロセスも起動する。
+アプリの起動ファイルは HTTP のルートとワーカーを組み立てる。
 
 | サービス | 起動ファイル | HTTP ルートの定義 | ワーカー |
 | --- | --- | --- | --- |
 | VASP | [services/vasp/src/index.ts](../services/vasp/src/index.ts) | [vaspApp](../services/vasp/src/http.ts#L79)、[disclosureRoutes](../services/vasp/src/disclosures.ts#L153)、[監査用ルート](../services/vasp/src/intents.ts#L298)、[treasuryRoutes](../services/vasp/src/treasury.ts#L11) | [代理送信の再試行・登録・送金と交換・AML の 4 本](../services/vasp/src/index.ts#L131) |
 | Gateway | [services/gateway/src/index.ts](../services/gateway/src/index.ts) | [POST /v1/relays](../services/gateway/src/index.ts#L313) | [reconcile](../services/gateway/src/index.ts#L337) が送信を再開し、確定後にガス代を精算する |
-| Sequencer | [`chain/execution/node.ts:11`](../chain/execution/node.ts#L11) の `startNode` | [`chain/execution/rpc.ts:219`](../chain/execution/rpc.ts#L219) の `rpcServer` | リース更新・同期・ブロック生成。 [`chain/execution/node.ts:41`](../chain/execution/node.ts#L41) の `run` |
+| 受付サービス | [`chain/execution/node.ts`](../chain/execution/node.ts) の `startNode` | [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `rpcServer` | リース更新・同期・L2 への送信と取り込み確認。 [`chain/execution/node.ts`](../chain/execution/node.ts) の `run` |
 | コンソーシアム | [`services/consortium/src/index.ts`](../services/consortium/src/index.ts) | [`services/consortium/src/http.ts:37`](../services/consortium/src/http.ts#L37) の `consortiumApp` | Safe 操作の再開。[`services/consortium/src/index.ts:34`](../services/consortium/src/index.ts#L34) で開始 |
 | demo-tools | [`services/demo-tools/src/index.ts`](../services/demo-tools/src/index.ts) | 同じファイルに直接定義 | なし |
 | 監査 | [`services/auditor/src/index.ts`](../services/auditor/src/index.ts) | [`services/auditor/src/http.ts:25`](../services/auditor/src/http.ts#L25) の `auditorApp`、[`services/auditor/src/trace.ts:107`](../services/auditor/src/trace.ts#L107) の `traceRoutes` | [受付順の監査](../services/auditor/src/index.ts#L33) と [代理送信依頼の監査](../services/auditor/src/index.ts#L47) |
@@ -97,13 +97,13 @@
 | [5. 送金](#5-送金) | 顧客が送金を依頼する | VASP の `POST /v1/me/transfers` と送金ワーカー |
 | [6. 両替と異通貨送金](#6-両替と異通貨送金) | 顧客が見積もりを取り、交換を依頼する | VASP の `POST /v1/me/swaps/quote`、`POST /v1/me/swaps` と送金ワーカー |
 | [7. Sequencer の受付](#7-sequencer-の受付) | Gateway が代理送信するか、サービスが直接送信する | `POST /rpc` の `dispatch` |
-| [8. ブロックの実行と確定](#8-ブロックの実行と確定) | リーダーが次のブロックを作る | `run` と `seal` |
+| [8. ブロックの実行と確定](#8-ブロックの実行と確定) | 受付済みの取引がある | `pump` と `wait` |
 | [9. AML アラートと口座遮断](#9-aml-アラートと口座遮断) | 入金を検知し、VASP 管理者が遮断を申請する | VASP の AML ワーカー、`POST /v1/admin/alerts/:id/request-freeze`、コンソーシアムの `POST /v1/proposals/:id/approve` |
 | [10. 受付順の監査](#10-受付順の監査) | 一定間隔、または監査者の再検査 | `poll` と `POST /v1/fifo/run`。代理送信依頼は別の `auditIntents` で監査 |
 | [11. アドレスの追跡と氏名の開示請求](#11-アドレスの追跡と氏名の開示請求) | 監査者がアドレスを調べ、氏名の開示を求める | 監査の `GET /v1/trace/:address`、`POST /v1/disclosures` |
 | [12. Sequencer の切替](#12-sequencer-の切替) | 受付リーダーのリースが切れる | `startNode` の `run` |
 | [13. Indexer の取り込み](#13-indexer-の取り込み) | チェーンに新しいブロックができる | Indexer の同期ワーカー |
-| [14. Ethereum への公開と再構築](#14-ethereum-への公開と再構築) | 投稿者または検証者がツールを実行する | `publication.ts publish` / `verify` |
+| [14. L1 投稿と確定の確認](#14-l1-投稿と確定の確認) | op-batcher が L1 に投稿する | `optimism_syncStatus` |
 
 ## 1. 口座開設
 
@@ -198,7 +198,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 5. チェーンでは [`contracts/src/LedgerForwarder.sol:127`](../contracts/src/LedgerForwarder.sol#L127) の `execute` が [`contracts/src/LedgerForwarder.sol:96`](../contracts/src/LedgerForwarder.sol#L96) の `_advance` を呼ぶ。`_advance` は依頼の署名者（自己勘定）の資格と直前のハッシュを検証する。続いて `_call` が署名者の名義でトークンの `transfer` を呼ぶ。トークン側では [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update` が、送り手と受け手の保有資格を確かめてから残高を移す。
 6. VASP は最長 8 秒間、取引の確定を待つ。成功時は `confirmed` と取引ハッシュ、結果が不明なら `PENDING`（HTTP 503）を返す。
 
-**テスト**　[`chain/scripts/e2e-raft.ts:145`](../chain/scripts/e2e-raft.ts#L145) で両 VASP に発行し、同じキーで再送しても重複発行されないことを確かめる。[`chain/scripts/e2e-raft.ts:157`](../chain/scripts/e2e-raft.ts#L157) で自己勘定から顧客に振り替え、両方の残高を照合する。
+**テスト**　[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で両 VASP に発行し、同じキーで再送しても重複発行されないことを確かめる。[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で自己勘定から顧客に振り替え、両方の残高を照合する。
 
 ## 5. 送金
 
@@ -275,7 +275,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 ### 結果を確かめる
 
-15. `route` は受付後、HTTP 応答を待たせずに [finality](../services/vasp/src/intents.ts#L327) で最長 6 秒待って再び `route` を呼ぶ。受付後の除外は `EXCLUDED` として失敗にする。[resolveInclusion](../services/vasp/src/transfers.ts#L72) は [execution](../services/vasp/src/transfer-chain.ts#L259) で呼び出しデータ、`ChainHashUpdated` と `Transfer` の内容を照合する。実行が成功し、移転先・金額が一致してブロックの確定も確認できれば、[confirm](../services/vasp/src/transfers.ts#L90) が `confirmed` とブロック位置を記録する。取引ハッシュだけで判定できないときは [finalizedRequest](../services/vasp/src/transfer-chain.ts#L222) が署名者と `prevChainHash` から確定イベントを探す。
+15. `route` は受付後、HTTP 応答を待たせずに [finality](../services/vasp/src/intents.ts#L327) で最長 6 秒待って再び `route` を呼ぶ。[resolveInclusion](../services/vasp/src/transfers.ts#L72) は [execution](../services/vasp/src/transfer-chain.ts#L259) で呼び出しデータ、`ChainHashUpdated` と `Transfer` の内容を照合する。実行が成功し、移転先・金額が一致してブロックの確定も確認できれば、[confirm](../services/vasp/src/transfers.ts#L90) が `confirmed` とブロック位置を記録する。取引ハッシュだけで判定できないときは [finalizedRequest](../services/vasp/src/transfer-chain.ts#L222) が署名者と `prevChainHash` から確定イベントを探す。
 16. VASP をまたぐ送金では、送付側の [`services/vasp/src/travel-rules.ts:466`](../services/vasp/src/travel-rules.ts#L466) の `report` が、受取側 VASP に取引ハッシュを通知する。[受取側のハンドラ](../services/vasp/src/http.ts#L377) は [confirm](../services/vasp/src/travel-rules.ts#L363) で入金記録と確定イベントの両方を照合する。通常送金では `Transfer` と直後の `ChainHashUpdated` から参照 ID を再計算する。
 
 ### 受取側で入金を記録する
@@ -297,7 +297,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 管理画面は VASP の `GET /v1/admin/transfers` を呼ぶ。ハンドラ（[`services/vasp/src/http.ts:193`](../services/vasp/src/http.ts#L193)）は [`services/vasp/src/transfers.ts:423`](../services/vasp/src/transfers.ts#L423) の `history` を呼び、`history` は [`services/vasp/src/db/transfers.ts:216`](../services/vasp/src/db/transfers.ts#L216) の `TransferStore.history` で自社の DB から送金と入金の明細を読む。
 
-**テスト**　[`chain/scripts/e2e-raft.ts:209`](../chain/scripts/e2e-raft.ts#L209) の `status` で送金の状態を追い、承認後に残高と監査を確認する。履歴のページ送りと確定済みの登録情報との不一致の検出は [`services/vasp/test/transfers.integration.test.ts:15`](../services/vasp/test/transfers.integration.test.ts#L15) を参照。[連続送金のテスト](../services/vasp/test/continuous-transfers.integration.test.ts#L21) は通貨別の予約と二重署名の防止を、[Raft E2E](../chain/scripts/e2e-raft.ts#L376) は Gateway の拒否後にキャンセルして送金を再開できることを確かめる。
+**テスト**　[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) の `status` で送金の状態を追い、承認後に残高と監査を確認する。履歴のページ送りと確定済みの登録情報との不一致の検出は [`services/vasp/test/transfers.integration.test.ts:15`](../services/vasp/test/transfers.integration.test.ts#L15) を参照。[連続送金のテスト](../services/vasp/test/continuous-transfers.integration.test.ts#L21) は通貨別の予約と二重署名の防止を、[Local OP E2E](../chain/scripts/e2e-local.ts) は Gateway の拒否後にキャンセルして送金を再開できることを確かめる。
 
 <a id="6-jpyla-と-usdla-の交換"></a>
 
@@ -338,7 +338,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 ## 7. Sequencer の受付
 
 - **きっかけ**　発行体や Safe の操作を担うサービスが直接送信するか、VASP の依頼を受けた Gateway が代理送信する。
-- **エントリポイント**　[`chain/execution/rpc.ts:219`](../chain/execution/rpc.ts#L219) の `rpcServer`。単独の要求は [`chain/execution/rpc.ts:220`](../chain/execution/rpc.ts#L220) の `dispatch` に入る。
+- **エントリポイント**　[`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `rpcServer`。単独の要求は [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `dispatch` に入る。
 
 ```text
 [代理送信] intents.forward → append → resolve → deliver    services/vasp/src/intents.ts
@@ -351,7 +351,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 [直接送信] ledgera_sendRawTransaction → dispatch → node.batch → admit
 
 [共通] admit                                             chain/execution/sequencer.ts
-├─ validate → account → Read → State::query → eligible
+├─ validate → admissionError → op-reth
 ├─ signReceipt → hashReceiptEntry                        packages/shared/src/receipt.ts
 ├─ Journal.append → etcd kv/txn                          chain/execution/raft.ts
 └─ 受付を索引に登録 → RPC で応答
@@ -362,16 +362,16 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 1. VASP の [append](../services/vasp/src/intents.ts#L94) は署名済みの呼び出しデータのハッシュ、依頼 ID、署名者、期限、VASP ID をまとめて VASP の鍵で署名し、`intents` に保存する。[deliver](../services/vasp/src/intents.ts#L129) が依頼を Gateway に送る。
 2. Gateway の [processRelay](../services/gateway/src/index.ts#L203) は VASP の署名を確認し、[validateCalls](../packages/shared/src/intent.ts#L262) で依頼の署名者・宛先・操作・ガス上限を検査する。初回は `ledgera_ackIntent` で受領を記録する。この `ack` は取引の受付証ではなく、まだ通番はない。
 3. 確定ブロックの時刻が依頼の期限を過ぎていれば、`ledgera_expireIntent` で期限切れを記録する。それ以外は署名者の所属 VASP を確認し、[reserve](../services/gateway/src/index.ts#L187) で VASP ごとの日次件数枠と費用枠を確保する。枠を確保できない場合は未処理のまま HTTP 202 を返す。
-4. [withPayer](../services/gateway/src/index.ts#L176) は共通口座からの送信を直列化する。送信結果が不明な取引の処理を [recover](../services/gateway/src/index.ts#L181) で再開してから、新しい依頼を `eth_call(pending)` で事前実行する。[pendingRead](../chain/execution/sequencer.ts#L218) は未処理の取引を受付順にまとめ、Rust の [Command::Pending](../chain/execution/src/main.rs#L378) が確定状態のコピーに適用してから照会に答える。
+4. [withPayer](../services/gateway/src/index.ts) は共通口座からの送信を直列化する。先行取引が L2 に未取り込みなら `eth_call(pending)` は保留となる。拒否の証拠には確定ブロックのハッシュを使う。
 5. 事前実行で Revert し、その間に確定ブロックが変わっていなければ、Gateway は拒否理由に署名して `ledgera_rejectIntent` で拒否を記録する。事前実行が成功すれば共通口座の `pending` nonce を使って外側の取引に署名し、DB に保存してから [submit](../services/gateway/src/index.ts#L157) で `ledgera_submitIntent` を呼ぶ。
 
 ### Sequencer が通番を割り当てる
 
-1. `dispatch` は書き込み権を確かめる。直接送信の `node.batch` と代理送信の [changeIntent](../chain/execution/sequencer.ts#L431) は、どちらも [ordered](../chain/execution/sequencer.ts#L714) でブロック生成や同期と直列化する。代理送信では [IntentBook.check](../packages/shared/src/intent-book.ts#L40) が依頼と外側の取引を照合する。さらに `pending` 状態で署名者の `prevChainHash`、所属・種別・状態を確認してから `admit` に進む。
-2. [`chain/execution/sequencer.ts:318`](../chain/execution/sequencer.ts#L318) の `admit` は入力ごとに [`chain/execution/sequencer.ts:233`](../chain/execution/sequencer.ts#L233) の `validate` を呼ぶ。署名から外側の送信者を復元し、チェーン ID、重複、許可リスト、ガス、nonce を検査する。先に受け付けた未処理分のガス代上限と送金額も予約する。直接送信では、Gateway の共通口座からの取引と Forwarder 宛ての取引を `INTENT_REQUIRED` で拒否する。
-3. [`chain/execution/sequencer.ts:187`](../chain/execution/sequencer.ts#L187) の `account` から Rust の [`chain/execution/src/main.rs:170`](../chain/execution/src/main.rs#L170) の `State::query` に問い合わせる。確定状態で外側の送信者が KYC や残高の条件を満たさなければ、通番を割り当てない。
+1. `dispatch` は書き込み権を確かめる。直接送信の `node.batch` と代理送信の [changeIntent](../chain/execution/sequencer.ts) は、どちらも [ordered](../chain/execution/sequencer.ts) でL2 への送信や同期と直列化する。代理送信では [IntentBook.check](../packages/shared/src/intent-book.ts#L40) が依頼と外側の取引を照合する。さらに L2 の最新状態で署名者の `prevChainHash`、所属・種別・状態を確認してから `admit` に進む。
+2. [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `admit` は入力ごとに [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `validate` を呼ぶ。署名から外側の送信者を復元し、チェーン ID、重複、許可リスト、ガス、nonce を検査する。先に受け付けた未処理分のガス代上限と送金額も予約する。直接送信では、Gateway の共通口座からの取引と Forwarder 宛ての取引を `INTENT_REQUIRED` で拒否する。
+3. [admissionError](../chain/execution/op.ts) が L2 での送信者の資格、nonce、L1 手数料を含む必要資金などを確認する。
 4. `admit` は直前のハッシュと次の通番を使い、[`packages/shared/src/receipt.ts:57`](../packages/shared/src/receipt.ts#L57) の `signReceipt` で署名する。[`packages/shared/src/receipt.ts:49`](../packages/shared/src/receipt.ts#L49) の `hashReceiptEntry` が次の受付の `prevHash` を決める。最初の値は [`packages/shared/src/receipt.ts:40`](../packages/shared/src/receipt.ts#L40) の `receiptGenesisHash` から得る。
-5. [Journal.append](../chain/execution/raft.ts#L93) が書き込み権とログ位置を検査し、受付記録を etcd に書く。代理送信では `accepted` の監査記録と取引の受付を同じレコードに入れる。追記後に `admit` が索引を更新する。`eth_sendRawTransaction` は取引ハッシュだけを、`ledgera_sendRawTransaction` は取引ハッシュに加えて [proof](../chain/execution/rpc.ts#L60) が作る受付証を返す。`ledgera_submitIntent` は通番と取引ハッシュを含む依頼の状態を返す。
+5. [Journal.append](../chain/execution/raft.ts#L93) が書き込み権とログ位置を検査し、受付記録を etcd に書く。代理送信では `accepted` の監査記録と取引の受付を同じレコードに入れる。追記後に `admit` が索引を更新する。`eth_sendRawTransaction` は取引ハッシュだけを、`ledgera_sendRawTransaction` は取引ハッシュに加えて [proof](../chain/execution/rpc.ts) が作る受付証を返す。`ledgera_submitIntent` は通番と取引ハッシュを含む依頼の状態を返す。
 
 ### 代理送信の結果を照合する
 
@@ -379,35 +379,15 @@ Gateway の事前実行で拒否した `rejected` と、Sequencer が提出さ�
 
 VASP の `deliver` は応答が不明なら `ledgera_getIntent` で結果を照会する。受付済みなら `ledgera_getReceipt` で受付証を取得し、署名・取引ハッシュ・通番・呼び出しデータを検証して `intent_results` に保存する。結果が得られない場合は [poll](../services/vasp/src/intents.ts#L280) が保存済みの依頼を再送する。Gateway の [reconcile](../services/gateway/src/index.ts#L337) は確定後に実際のガス代を記録する。
 
-**テスト**　[一時クラスタのテスト](../chain/scripts/test-raft.ts#L112) は同じ受領記録と取引を再送しても受付が重複しないことを確かめる。取引の実行結果は次のフローで決まる。
+**テスト**　[代理送信のテスト](../chain/scripts/check-relay.ts) は署名と依頼内容を検査する。
 
 ## 8. ブロックの実行と確定
 
-- **きっかけ**　書き込み権を持つノードで、現在の秒が直前の確定ブロックの時刻を超える。
-- **エントリポイント**　[`chain/execution/node.ts:41`](../chain/execution/node.ts#L41) の `run` と、[`chain/execution/sequencer.ts:556`](../chain/execution/sequencer.ts#L556) の `seal`。Rust 側は [`chain/execution/src/main.rs:340`](../chain/execution/src/main.rs#L340) の `main` が入力を読む。
+1. [受付ノード](../chain/execution/node.ts) のリーダーは [OP アダプター](../chain/execution/op.ts) の `pump` を呼んで未処理の取引を op-reth に送る。正規チェーン上での取り込みを確認してから次の取引を受け付ける。
+2. op-node と op-reth が生成したブロックはまず Unsafe となる。op-batcher が L1 に投稿したデータから導出された後、L1 の確定に伴って Finalized になる。
+3. [受付 RPC](../chain/execution/rpc.ts) は `ledgera_waitForFinality` を `op.wait` に渡す。正規チェーン上のレシートと確定高を照合し、時間内に確定しなければ `null` を返す。
 
-```text
-run → ordered → seal                            chain/execution/sequencer.ts
-├─ 先頭から処理範囲を決定
-├─ Propose → 仮状態で State::execute            chain/execution/src/main.rs
-│  ├─ eligible → EVM 実行または除外
-│  └─ 取引・レシート・状態ルートとヘッダーを計算
-├─ Journal.append（確定記録）                  chain/execution/raft.ts
-├─ Commit → Archive::save → 確定状態を更新       chain/execution/src/storage.rs
-└─ 取引位置、除外理由、処理済み通番を反映
-```
-
-![受付と確定を別々に記録し、確定後にだけ実行結果を公開する](figures/block-finality.drawio.svg)
-
-1. `seal` は [batchAt](../chain/execution/sequencer.ts#L196) で未処理の先頭から最大 200 件を取り出す。次の 1 件で宣言ガスの合計が上限を超えるなら、そこで区切る。処理範囲の末尾ハッシュと生取引を `Propose` で渡す。
-2. `main` は確定状態を複製し、[`chain/execution/src/main.rs:275`](../chain/execution/src/main.rs#L275) の `State::execute` を呼ぶ。各取引の直前に [`chain/execution/src/main.rs:123`](../chain/execution/src/main.rs#L123) の `eligible` が [`contracts/src/libraries/RegistryLayout.sol:12`](../contracts/src/libraries/RegistryLayout.sol#L12) の `Layout` から登録情報とブロックリストのアドレスを読み、[Blocklist](../contracts/src/Blocklist.sol) のスロット 0 にあるマッピングで遮断の有無を確認する。同じブロック内で先に適用した遮断も見える。
-3. 無効な取引は `excluded` に理由を記録して除く。EVM で Revert した取引は失敗レシートを作る。`State::execute` は取引とレシートのルートに加え、[`chain/execution/src/main.rs:86`](../chain/execution/src/main.rs#L86) の `state_root` で実行後の状態ルートを計算する。
-4. `seal` は親ハッシュ、`extraData`、除外を除いた取引列の一致を確認し、`Journal.append` でブロックハッシュ、結果のダイジェスト、時刻、処理済み通番を確定記録にする。ここまで仮状態を確定結果としては返さない。
-5. `Commit` で仮状態のハッシュを再確認する。[`chain/execution/src/storage.rs:41`](../chain/execution/src/storage.rs#L41) の `Archive::save` が MDBX に保存し、`main` が状態を切り替える。最後に `seal` が実行位置と除外理由を登録し、予約額を解放して処理済み通番を進める。
-
-[確定記録](../chain/execution/sequencer.ts#L582) の `through` は処理済みの末尾通番、`admitted` はその時点で受け付けた末尾通番を表す。たとえば 250 件を受け付けて最初の 200 件を処理すると、`through = 200`、`admitted = 250` になる。代理送信の監査用には、依頼ログの末尾とブロックハッシュを結び付けた署名付きの `checkpoint` も残す。次のブロックに持ち越した 50 件も受付済みとして監査できる。
-
-**テスト**　[`chain/scripts/test-raft.ts:277`](../chain/scripts/test-raft.ts#L277) はガス上限による繰り越し、無効取引の除外と nonce の再利用、100 ブロックをまたぐ再起動と履歴照会を確認する。
+**テスト**　[OP の結合テスト](../chain/scripts/test-op.ts) は再編成時の再送と確定待ちを検証する。
 
 ## 9. AML アラートと口座遮断
 
@@ -461,9 +441,9 @@ run → ordered → seal                            chain/execution/sequencer.ts
 
 | 箇所 | 検査する関数 | 検査の対象 |
 | --- | --- | --- |
-| 代理送信の受付 | [changeIntent](../chain/execution/sequencer.ts#L431) が `pending` 状態を確認する。通常の送金で `KycRegistry.getMembership` が署名者を無効または遮断中と判定すれば `SENDER_NOT_ALLOWED` で提出を拒否する | 署名者の所属・種別・状態。自己勘定からの振替では宛先も検査する |
-| Sequencer の受付 | [`chain/execution/sequencer.ts:233`](../chain/execution/sequencer.ts#L233) の `validate`。`SENDER_NOT_ALLOWED` を返す | 外側の取引の送信者 |
-| ブロック実行 | [`chain/execution/src/main.rs:123`](../chain/execution/src/main.rs#L123) の `eligible`。無効なら除外する | 外側の取引の送信者 |
+| 代理送信の受付 | [changeIntent](../chain/execution/sequencer.ts) が L2 の最新状態を確認する。通常の送金で `KycRegistry.getMembership` が署名者を無効または遮断中と判定すれば `SENDER_NOT_ALLOWED` で提出を拒否する | 署名者の所属・種別・状態。自己勘定からの振替では宛先も検査する |
+| Sequencer の受付 | [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `validate`。`SENDER_NOT_ALLOWED` を返す | 外側の取引の送信者 |
+| L2 への送信 | フォーク版 op-reth が登録状態を検査する。拒否された場合は後続の受付を止める | 外側の取引の送信者 |
 | 代理送信の実行 | [`contracts/src/LedgerForwarder.sol:96`](../contracts/src/LedgerForwarder.sol#L96) の `_advance`。`SignerNotAllowed` で失敗する | 依頼に署名した顧客 |
 | 資産の移転 | [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update`。[`contracts/src/KycRegistry.sol:236`](../contracts/src/KycRegistry.sol#L236) の `isHolder` を読み、`AccountNotEligible` で失敗する | 送り手と受け手 |
 
@@ -494,10 +474,10 @@ run → ordered → seal                            chain/execution/sequencer.ts
    └─ AuditStore.persist                          services/auditor/src/db/store.ts
 ```
 
-![監査ツールが Sequencer の受付証とチェーンのコミット、ブロック内の取引位置を照合する](figures/audit-evidence.drawio.svg)
+[監査対象とコミット期限](op-stack.md#受付順と監査の範囲)
 
 1. [`services/auditor/src/run.ts:332`](../services/auditor/src/run.ts#L332) の `run` は、[`services/auditor/src/run.ts:211`](../services/auditor/src/run.ts#L211) の `inspect` を起動する。定期検査は前回の続きから、再検査は最初から調べる。
-2. `inspect` は [`services/auditor/src/sources.ts:136`](../services/auditor/src/sources.ts#L136) の `blocks` でブロック内の取引順を読む。Raft では [`services/auditor/src/sources.ts:69`](../services/auditor/src/sources.ts#L69) の `headerCommitment` が `ledgerAReceiptRange` と `extraData` から通番範囲と末尾ハッシュを取り出す。受付証は [`services/auditor/src/run.ts:43`](../services/auditor/src/run.ts#L43) の `scanReceipts` が Sequencer の `GET /v1/log/head` と `GET /v1/log` から集める。
+2. [blocks](../services/auditor/src/sources.ts) が確定ブロック内の取引位置と `ReceiptLog` の `Committed` イベントを取得する。`scanReceipts` は受付サービスの `GET /v1/log/head` と `GET /v1/log` から受付証を集める。
 3. `inspect` は両方を [`services/auditor/src/checks.ts:315`](../services/auditor/src/checks.ts#L315) の `audit` に渡す。`audit` は次の検査をして、違反を一覧にする。
 
    | 検査 | 関数 | 見つける違反 |
@@ -506,22 +486,22 @@ run → ordered → seal                            chain/execution/sequencer.ts
    | 取り込み順 | [`services/auditor/src/checks.ts:109`](../services/auditor/src/checks.ts#L109) の `orderViolation` | 通番が後の取引が、先の取引より前の位置に取り込まれている |
    | 取り込み状況 | [`services/auditor/src/checks.ts:222`](../services/auditor/src/checks.ts#L222) の `checkInclusion` | 期限までに取り込まれず、送信者の資格喪失や残高不足といった理由も確認できない |
    | 受付証の有無 | `audit` の本体 | チェーンのブロックにあるのに受付証がない取引 |
-   | チェーンのコミット | `audit` の本体 | ブロックの処理範囲やヘッダーの末尾ハッシュが受付証の連鎖と合わない |
+   | チェーンのコミット | `audit` の本体 | `ReceiptLog` の通番範囲やハッシュが受付ログと一致しない、記録が期限に間に合わない |
 
 4. `inspect` は結果を [`services/auditor/src/db/store.ts:111`](../services/auditor/src/db/store.ts#L111) の `AuditStore.persist` に渡す。監査 DB には受付証と取り込み位置、違反の証拠、どこまで監査したかが残る。
 5. 監査画面は `GET /v1/fifo/violations` を呼ぶ。ハンドラ（[`services/auditor/src/http.ts:44`](../services/auditor/src/http.ts#L44)）は [`services/auditor/src/db/store.ts:336`](../services/auditor/src/db/store.ts#L336) の `listViolations` で記録済みの違反を返す。
 
-**テスト**　[`services/auditor/test/checks.test.ts:100`](../services/auditor/test/checks.test.ts#L100) では署名・通番・ハッシュ・順序の不整合を検出する。Raft の正常な記録は [`chain/scripts/test-raft.ts:197`](../chain/scripts/test-raft.ts#L197) で照合する。
+**テスト**　[監査の検査テスト](../services/auditor/test/checks.test.ts) で署名・通番・ハッシュ・順序の不整合を検出する。
 
 ### 代理送信依頼と受付証を照合する
 
 [監査サービスの起動時](../services/auditor/src/index.ts#L47)に [auditIntents](../services/auditor/src/intents.ts#L24) が別のループを開始する。受付証だけでは、Gateway が依頼を受け取った後に取引を提出したかどうかは分からない。
 
-1. [networkLog](../services/auditor/src/intents.ts#L67) が `ledgera_getIntentLog` で依頼ログと署名付きチェックポイントを取得する。署名を検証し、対象ブロックの `ledgera_getBatch` が返す確定記録と照合する。
+1. [networkLog](../services/auditor/src/intents.ts) が `ledgera_getIntentLog` で依頼ログと署名付きチェックポイントを取得する。署名と受付件数を検査し、対象ブロックが正規チェーン上で確定していることを確認する。
 2. `admitted` までの受付証から Gateway の生取引を集める。[IntentBook.replay](../packages/shared/src/intent-book.ts#L103) で依頼ログを再生し、`accepted` と受付証が通番で一対一に対応することを確かめる。
 3. [local](../services/auditor/src/intents.ts#L157) が各 VASP の [GET /vasp/v1/audit/intents](../services/vasp/src/intents.ts#L305) から署名付き依頼を読み、再生した記録と突き合わせる。未解決の依頼は未受領（`NOT_ACKNOWLEDGED`）、未提出（`NOT_SUBMITTED`）、提出拒否（`DENIED`）に分け、監査側で検知してからの期限超過を `overdue` で示す。
 
-[GET /v1/intents/summary](../services/auditor/src/intents.ts#L38) で直近の結果を確認できる。[Raft E2E](../chain/scripts/e2e-raft.ts#L461) は両 VASP の検査結果が `verified` になるまで待つ。
+[GET /v1/intents/summary](../services/auditor/src/intents.ts#L38) で直近の結果を確認できる。[Local OP E2E](../chain/scripts/e2e-local.ts) は両 VASP の検査結果が `verified` になるまで待つ。
 
 ## 11. アドレスの追跡と氏名の開示請求
 
@@ -555,33 +535,13 @@ run → ordered → seal                            chain/execution/sequencer.ts
 4. VASP 管理者が管理画面で承認すると、承認のハンドラが [`services/vasp/src/disclosures.ts:113`](../services/vasp/src/disclosures.ts#L113) の `decide` を呼ぶ。`decide` はアドレスから顧客を検索し、その時点の氏名と顧客 ID を請求レコードに保存する。
 5. 監査画面が結果を照会すると、照会のハンドラは VASP の `GET /vasp/v1/disclosure-requests/:id` を呼び直す。VASP 側のハンドラ（[`services/vasp/src/disclosures.ts:173`](../services/vasp/src/disclosures.ts#L173)）は [`services/vasp/src/disclosures.ts:93`](../services/vasp/src/disclosures.ts#L93) の `get` で請求を読む。承認済みなら、監査サービスは受け取った氏名を画面に返す。監査 DB に書き戻すのは請求の状態だけで、氏名は保存しない。
 
-**テスト**　[`chain/scripts/e2e-raft.ts:475`](../chain/scripts/e2e-raft.ts#L475) でアドレスから送金を検索し、氏名が開示されていないことを確認する。[`chain/scripts/e2e-raft.ts:482`](../chain/scripts/e2e-raft.ts#L482) で開示を請求し、VASP B の承認後に氏名を照合する。
+**テスト**　[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) でアドレスから送金を検索し、氏名が開示されていないことを確認する。[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で開示を請求し、VASP B の承認後に氏名を照合する。
 
 ## 12. Sequencer の切替
 
-- **きっかけ**　リーダーが停止するか、etcd の書き込み権を更新できなくなる。
-- **エントリポイント**　全ノードで動く [`chain/execution/node.ts:11`](../chain/execution/node.ts#L11) の `startNode` と、内部の [`chain/execution/node.ts:41`](../chain/execution/node.ts#L41) の `run`。
+[受付ノード](../chain/execution/node.ts) は [Journal.elect](../chain/execution/raft.ts) で書き込み権を取得する。[sync](../chain/execution/sequencer.ts) で受付ログを再生し、[IntentBook.replay](../packages/shared/src/intent-book.ts) で署名付き依頼の状態を復元する。L2 の状態と照合してから `/leader` が成功し、[HAProxy](../chain/compose/raft-haproxy.cfg) が接続先を切り替える。
 
-```text
-startNode → openSequencer → Journal.bind → sync
-└─ run → Journal.elect                           chain/execution/raft.ts
-   ├─ 待機中: sync(true) → Journal.replay
-   ├─ 昇格時: sync() → Journal.replay            chain/execution/sequencer.ts
-   │  ├─ 代理送信の監査記録 → IntentBook.replay
-   │  ├─ 受付記録 → admit（署名を照合）
-   │  └─ 確定記録 → seal（決定と実行結果を照合）
-   └─ リーダー: /leader が 200 → 未処理分を seal
-```
-
-![書き込み権を持つノードだけが受付とブロック生成を担当する](figures/ha-topology.drawio.svg)
-
-1. 起動時に [`chain/execution/sequencer.ts:136`](../chain/execution/sequencer.ts#L136) の `openSequencer` が Rust から保存済みの高さとハッシュを取得する。[`chain/execution/raft.ts:77`](../chain/execution/raft.ts#L77) の `bind` がチェーンと受付の初期ハッシュ、登録簿と代理送信の設定をクラスタと照合する。
-2. [`chain/execution/raft.ts:53`](../chain/execution/raft.ts#L53) の `elect` は `/writer` が空か自分のときだけ 4 秒のリースで更新を試みる。`run` は約 1 秒ごとに更新を試み、ローカルでは更新開始から 3 秒を過ぎると書き込みを止める。実際の追記でも所有者を確認する。
-3. [`chain/execution/sequencer.ts:649`](../chain/execution/sequencer.ts#L649) の `sync` は [`chain/execution/raft.ts:117`](../chain/execution/raft.ts#L117) の `replay` でまだ処理していないログを順に読む。待機中はローカル読み取りを許すが、昇格時は線形化可能な読み取りで追いついてから受付を始める。
-4. 代理送信の監査記録があれば、`sync` は [IntentBook.replay](../packages/shared/src/intent-book.ts#L103) で依頼の状態を復元する。`accepted` には同じ通番の受付が 1 件、ほかのイベントには受付が 0 件であることを確認する。受付記録はフロー 7 の `admit` が署名を照合する。確定記録はフロー 8 の `seal` が保存済みのブロックか再実行結果と照合する。保存済み状態の復元には [`chain/execution/src/storage.rs:91`](../chain/execution/src/storage.rs#L91) の `Archive::load` を使う。記録が食い違えば停止する。
-5. [`chain/compose/raft-haproxy.cfg:13`](../chain/compose/raft-haproxy.cfg#L13) のヘルスチェックを通ると、HAProxy が新リーダーに切り替わる。受付記録だけがあり確定記録に含まれない取引は、元の通番のまま次の候補になる。過半数を失うと新しいログには合意できない。
-
-**テスト**　[`chain/scripts/bench-rpc.ts:71`](../chain/scripts/bench-rpc.ts#L71) は 3 台の切替と再起動、[`chain/scripts/bench-raft.ts:136`](../chain/scripts/bench-raft.ts#L136) は過半数喪失時に確定高が進まないことを確認する。
+これはアプリの受付リーダーの切替であり、L2 ブロック生成を引き継ぐ仕組みではない。Sepolia の HA 構成では [op-conductor](op-stack.md#sequencer-の冗長化) が L2 Sequencer を選ぶ。
 
 ## 13. Indexer の取り込み
 
@@ -597,46 +557,27 @@ startNode → openSequencer → Journal.bind → sync
    └─ verify → verifyBalances                   services/indexer/src/db/derived.ts
 ```
 
-### 確定ブロックを取り込む
+### ブロックを取り込む
 
-1. [`services/indexer/src/sync.ts:55`](../services/indexer/src/sync.ts#L55) の `run` は一定間隔で [`services/indexer/src/sync.ts:16`](../services/indexer/src/sync.ts#L16) の `sync` を呼ぶ。`sync` は DB にある最後のブロックを Sequencer のヘッダーと照合する。接続先の確定高が低い場合やハッシュが異なる場合は、その回の取り込みを中断する。保存済みのブロックに未作成の索引があれば、[backfill](../services/indexer/src/db/store.ts#L71) で補ってから先に進む。
+1. [sync](../services/indexer/src/sync.ts) は最新の L2 履歴と保存済みのハッシュを比較する。再編成があれば未確定部分を分岐点から取り込み直し、確定済みの履歴を巻き戻す変更は拒否する。
 2. [`services/indexer/src/rpc.ts:122`](../services/indexer/src/rpc.ts#L122) の `block` がブロックと実行レシートを取得する。取引の位置やハッシュ、ログの順番を照合し、`sync` が親ハッシュを確認する。1 回の同期で取り込むのは最大 32 ブロックである。
-3. [`services/indexer/src/db/store.ts:132`](../services/indexer/src/db/store.ts#L132) の `append` は、ブロック、取引、イベントと確定高を同じ DB トランザクションで保存する。[indexDerived](../services/indexer/src/db/derived.ts#L185) は `Transfer` から残高履歴を、`Exchanged` から [GET /v1/swaps](../services/indexer/src/http.ts#L155) 用の索引を作る。保存後に [verifyBalances](../services/indexer/src/db/derived.ts#L344) で登録簿のバージョンや残高をチェーンと照合する。`finalizedBlock` は取り込み済みの確定高を示す。Ethereum への公開状況は参照しない。
+3. [`services/indexer/src/db/store.ts:132`](../services/indexer/src/db/store.ts#L132) の `append` は、ブロック、取引、イベントと確定高を同じ DB トランザクションで保存する。[indexDerived](../services/indexer/src/db/derived.ts#L185) は `Transfer` から残高履歴を、`Exchanged` から [GET /v1/swaps](../services/indexer/src/http.ts#L155) 用の索引を作る。保存後に [verifyBalances](../services/indexer/src/db/derived.ts#L344) で登録簿のバージョンや残高をチェーンと照合する。`finalizedBlock` は取り込み済みの確定高を示す。
 4. 受付範囲の照会には [`services/indexer/src/rpc.ts:166`](../services/indexer/src/rpc.ts#L166) の `headerCommitments` が `ledgera_getReceiptCommitments` を使う。確定高と受付通番は別の単位である。
 
-**テスト**　[`services/indexer/test/sync.test.ts:51`](../services/indexer/test/sync.test.ts#L51) は接続先と保存済みの履歴が食い違っても確定済みの記録を書き換えないことを、[`chain/scripts/test-raft.ts:197`](../chain/scripts/test-raft.ts#L197) はブロックと受付ハッシュが一致することを確かめる。
+**テスト**　[同期テスト](../services/indexer/test/sync.test.ts) はチェーン再編成時の取り込みを検査する。
 
-## 14. Ethereum への公開と再構築
+## 14. L1 投稿と確定の確認
 
-- **きっかけ**　運営者が確定データを公開するか、第三者が公開済みのデータを検証する。どちらも通常のブロック生成とは別に実行する。
-- **エントリポイント**　[`chain/execution/publication.ts:249`](../chain/execution/publication.ts#L249) の CLI。`publish` と `verify` の設定は[公開手順](architecture.md#ethereum-への公開と再構築)を参照。
-
-```text
-publish → publishOnce                             chain/execution/publication.ts
-├─ scanL1 → decodeBatches
-├─ getBatch → ledgera_getBatch → publication       chain/execution/sequencer.ts
-└─ encodeBatch → 送信 → L1 の実行レシートを照合
-
-verify → scanL1 → decodeBatches
-└─ reconstruct → openSequencer → sync → IntentBook.replay / admit / seal
-   └─ 公開ヘッダーと再実行したヘッダーを照合
-```
-
-1. [`chain/execution/publication.ts:180`](../chain/execution/publication.ts#L180) の `publishOnce` は L1 のチェーン ID と投稿者を確認する。[`chain/execution/publication.ts:145`](../chain/execution/publication.ts#L145) の `scanL1` が専用アドレスから自身への成功した取引を集め、[`chain/execution/publication.ts:51`](../chain/execution/publication.ts#L51) の `decodeBatches` が高さ・分割順と圧縮データのハッシュを検証する。
-2. [`chain/execution/publication.ts:198`](../chain/execution/publication.ts#L198) の `getBatch` が RPC を通じて [`chain/execution/sequencer.ts:749`](../chain/execution/sequencer.ts#L749) の `publication` を呼ぶ。公開済み末尾があれば確定ハッシュを照合し、続く高さのヘッダー、確定記録、前回から増えた受付記録と代理送信の監査記録を取得する。受付記録の区切りは `through` ではなく `admitted` である。
-3. [`chain/execution/publication.ts:32`](../chain/execution/publication.ts#L32) の `encodeBatch` が圧縮・分割する。投稿途中なら既存部分との一致を確かめて残りだけ送る。L1 の再編成で投稿が消えた場合も次回の走査で続きが決まる。
-4. `verify` では分割途中のデータがないことを確認し、[`chain/execution/publication.ts:93`](../chain/execution/publication.ts#L93) の `reconstruct` が `accepted` の通番を使って監査記録と受付記録を組み合わせる。各ブロックの最後に確定記録を置き、etcd の代わりにこの列を `openSequencer` に渡す。フロー 12 の再生処理を通し、全ヘッダーを比較して末尾の高さ、ハッシュ、状態ルートを返す。
-
-**テスト**　[`chain/scripts/test-raft.ts:225`](../chain/scripts/test-raft.ts#L225) の一時環境で Anvil への投稿、巻き戻し、再投稿、受付時刻の改ざん拒否を検査する。
+[op-batcher](../chain/compose/docker-compose.chain.yml) が L2 のバッチを L1 に投稿する。[ローカル検証](../chain/scripts/test-local.ts) では `optimism_syncStatus` で新しい L2 ブロックが Finalized に達したことを確認し、RPC の確定高と Indexer の `finalizedBlock` を照合する。L1 のバッチだけでは受付前の拒否や未送信の依頼ログを復元できない。
 
 ## 取引がどの段階にあるかを調べる
 
 | 確かめたいこと | 対応する関数 | 読み方 |
 | --- | --- | --- |
 | VASP が依頼を保存したか | [GET /v1/me/requests/:id](../services/vasp/src/http.ts#L260) | `requestId` で送金・交換の状態を確認する。交換は `submitted` だけでは受付済みかどうか分からない。`receiptSeq` が空なら次の行の RPC で照会する。 |
-| 代理送信依頼がどこまで進んだか | [ledgera_getIntent](../chain/execution/rpc.ts#L255) | `intentHash` または `vaspId` と `requestId` の組で照会する。`ack` は受領、`result.kind` は `accepted`・`rejected`・`expired` のいずれか。`denied` は提出を拒否した記録で、再提出後も残り得る。 |
-| Sequencer が受け付けたか | [`chain/execution/rpc.ts:60`](../chain/execution/rpc.ts#L60) の `proof` | `GET /v1/receipts/{hash}` の通番と署名を見る。`queued` は未処理、`forwarded` はブロックに収録済み。収録だけでは実行の成功は分からない。 |
-| 受付後に除外されたか | [`chain/execution/sequencer.ts:556`](../chain/execution/sequencer.ts#L556) の `seal` | 受付証の `forwardStatus` が `rejected` なら `forwardError` を見る。実行レシートはない。 |
-| 取引が確定して成功したか | [`chain/execution/rpc.ts:107`](../chain/execution/rpc.ts#L107) の `receipt` | `eth_getTransactionReceipt` の `status` は成功が `0x1`、失敗が `0x0`。`null` なら受付・除外の記録も調べる。 |
+| 代理送信依頼がどこまで進んだか | [ledgera_getIntent](../chain/execution/rpc.ts) | `intentHash` または `vaspId` と `requestId` の組で照会する。`ack` は受領、`result.kind` は `accepted`・`rejected`・`expired` のいずれか。`denied` は提出を拒否した記録で、再提出後も残り得る。 |
+| Sequencer が受け付けたか | [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `proof` | `GET /v1/receipts/{hash}` の通番と署名を見る。`queued` は未処理、`forwarded` はブロックに収録済み。収録だけでは実行の成功は分からない。 |
+| 受付後に送信が止まったか | [OP アダプター](../chain/execution/op.ts) | `GET /v1/status` の `blocked` で通番と停止理由を確認する。 |
+| 取引が確定して成功したか | [wait](../chain/execution/op.ts) | `ledgera_waitForFinality` の結果の `status` は成功が `0x1`、失敗が `0x0`。`null` は時間切れを示す。 |
 | VASP が着金を確認したか | [`services/vasp/src/transfers.ts:268`](../services/vasp/src/transfers.ts#L268) の `track` | 受取側の入金履歴で取引ハッシュと金額を確認する。 |
 | 検索・監査が追いついたか | [`services/indexer/src/db/store.ts:132`](../services/indexer/src/db/store.ts#L132) の `append` と [`services/auditor/src/db/store.ts:111`](../services/auditor/src/db/store.ts#L111) の `persist` | Indexer の `GET /v1/status` と監査の `GET /v1/fifo/summary` の高さをレシートのブロック番号と比較する。 |

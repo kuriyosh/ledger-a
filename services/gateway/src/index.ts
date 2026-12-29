@@ -157,11 +157,7 @@ async function processRelay(body: RelayBody) {
     }));
   if (state.result) return finish(state);
   const block = await client.getBlock({ blockTag: "finalized" });
-  if (
-    network.environment === "op" &&
-    block.number < BigInt(network.auditStartBlock - 1)
-  )
-    return { state };
+  if (block.number < BigInt(network.auditStartBlock - 1)) return { state };
   if (block.timestamp > BigInt(intent.deadline))
     return finish(
       await rpc<IntentState>("ledgera_expireIntent", { intentHash }),
@@ -186,8 +182,7 @@ async function processRelay(body: RelayBody) {
       return;
     }
     const anchor = await client.getBlock({ blockTag: "finalized" });
-    const op = network.environment === "op";
-    const maxFeePerGas = op ? feeCap(await client.getGasPrice()) : 1n;
+    const maxFeePerGas = feeCap(await client.getGasPrice());
     const nonce = await client.getTransactionCount({
       address: payer,
       blockTag: "pending",
@@ -203,7 +198,7 @@ async function processRelay(body: RelayBody) {
       maxFeePerGas,
       maxPriorityFeePerGas: 1n,
     } as const;
-    const l1Fee = op ? await dataFee(rpc, transaction) : 0n;
+    const l1Fee = await dataFee(rpc, transaction);
     if (
       !(await reserve(
         db,
@@ -216,24 +211,13 @@ async function processRelay(body: RelayBody) {
       return;
     let decision: Awaited<ReturnType<typeof preflight>>;
     try {
-      decision = await preflight(
-        rpc,
-        network,
-        input,
-        gas,
-        op ? anchor.hash : undefined,
-      );
+      decision = await preflight(rpc, network, input, gas, anchor.hash);
     } catch (error) {
       if (error instanceof RpcFailure && error.code === -32002) return;
       throw error;
     }
     if (decision === "defer") return;
     if (decision !== "ready") {
-      if (
-        !op &&
-        (await client.getBlock({ blockTag: "finalized" })).hash !== anchor.hash
-      )
-        return;
       const proof = {
         intentHash,
         blockHash: anchor.hash,

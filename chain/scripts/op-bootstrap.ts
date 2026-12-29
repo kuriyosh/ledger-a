@@ -12,20 +12,23 @@ import {
 } from "viem";
 import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { readDeployment } from "../../packages/config/src/deployment.ts";
-import { deploy, finalizeOp, initialize } from "./raft-bootstrap.ts";
+import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
 
-const dir = "chain/runtime/op";
+const local = process.env.APP_MODE === "local";
+const runtime = local ? "chain/runtime/local" : "chain/runtime";
+const dir = `${runtime}/op`;
 const url = process.env.OP_RPC_URL;
 assert(url);
 const client = createPublicClient({ transport: http(url), cacheTime: 0 });
 const chainId = await client.getChainId();
 assert.equal(chainId, Number(process.env.L2_CHAIN_ID));
 const genesisHash = (await client.getBlock({ blockNumber: 0n })).hash;
-const rollup = JSON.parse(await readFile("chain/runtime/rollup.json", "utf8"));
+const rollup = JSON.parse(await readFile(`${runtime}/rollup.json`, "utf8"));
 assert.equal(rollup.l2_chain_id, chainId);
 assert.equal(rollup.genesis.l2.hash, genesisHash);
-const adminKey = parseEnv(await readFile(".env.generated", "utf8"))
-  .ADMIN_PRIVATE_KEY as Hex;
+const adminKey = parseEnv(
+  await readFile(local ? `${runtime}/keys.env` : ".env.generated", "utf8"),
+).ADMIN_PRIVATE_KEY as Hex;
 const admin = privateKeyToAccount(adminKey);
 if (!existsSync(dir)) {
   assert.equal(
