@@ -17,7 +17,7 @@
 
 `services/vasp/src/http.ts:155` は、そのファイルの 155 行目を指す。関数名には定義行へのリンクを、HTTP ルートにはハンドラの登録行へのリンクを付けた。入力値の検証や型変換のような小さな共通関数は取り上げない。
 
-各サービスは [Compose](../docker-compose.op.yml) で指定する RPC に接続する。HAProxy が受付リーダーに転送し、受付サービスが op-reth に送信する。
+各サービスは [Compose](../docker-compose.op.yml) で指定する RPC に接続する。受付サービスが取引を PostgreSQL に記録し、op-reth に送信する。
 
 ### 用語
 
@@ -26,7 +26,7 @@
 | VASP | 顧客の口座と鍵を預かる事業者。VASP A と VASP B の 2 社がある。 |
 | 代理送信 | Gateway が署名付き依頼を外側の取引に包み、全 VASP 共通の鍵で署名してガス代を払う。 |
 | Sequencer | OP Stack の L2 ブロックを作る。アプリの受付サービスはその手前で受付順を管理する。 |
-| Raft ログ | 3 メンバーの etcd で取引の受付、代理送信依頼の受領・判定を複製する。L2 の確定は L1 に従う。 |
+| 受付ログ | PostgreSQL の `admission.journal` に取引の受付、代理送信依頼の受領・判定を記録する。L2 の確定は L1 に従う。 |
 | 受付証 | 通番などに Sequencer が署名した記録。実行が成功したかどうかは示さない。 |
 | 実行レシート | ブロックに入った取引の成否・ガス使用量・イベントを示す Ethereum 形式の記録。 |
 | ワーカー | HTTP の応答とは別に動くループ。DB の未完了処理を進める。 |
@@ -39,7 +39,7 @@
 | [services](../services) | VASP、Gateway、コンソーシアム、Indexer、監査、発行体デモ |
 | [contracts/src](../contracts/src) | 登録簿、トークン、代理送信、交換 |
 | [packages](../packages) | ABI、配備設定、受付証と署名データの共通処理 |
-| [chain/execution](../chain/execution) | 受付サービス、etcd、RPC、OP アダプター |
+| [chain/execution](../chain/execution) | 受付サービス、監査ログ、RPC、OP アダプター |
 | [chain/scripts](../chain/scripts) | L1・L2 の起動、配備、動作検証、ローカル E2E |
 
 ## 読む前に知っておくこと
@@ -52,7 +52,7 @@
 | --- | --- | --- | --- |
 | VASP | [services/vasp/src/index.ts](../services/vasp/src/index.ts) | [vaspApp](../services/vasp/src/http.ts#L79)、[disclosureRoutes](../services/vasp/src/disclosures.ts#L153)、[監査用ルート](../services/vasp/src/intents.ts#L298)、[treasuryRoutes](../services/vasp/src/treasury.ts#L11) | [代理送信の再試行・登録・送金と交換・AML の 4 本](../services/vasp/src/index.ts#L131) |
 | Gateway | [services/gateway/src/index.ts](../services/gateway/src/index.ts) | [POST /v1/relays](../services/gateway/src/index.ts#L313) | [reconcile](../services/gateway/src/index.ts#L337) が送信を再開し、確定後にガス代を精算する |
-| 受付サービス | [`chain/execution/node.ts`](../chain/execution/node.ts) の `startNode` | [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `rpcServer` | リース更新・同期・L2 への送信と取り込み確認。 [`chain/execution/node.ts`](../chain/execution/node.ts) の `run` |
+| 受付サービス | [`chain/execution/node.ts`](../chain/execution/node.ts) の `startNode` | [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `rpcServer` | L2 への送信と取り込み確認。 [`chain/execution/node.ts`](../chain/execution/node.ts) の `run` |
 | コンソーシアム | [`services/consortium/src/index.ts`](../services/consortium/src/index.ts) | [`services/consortium/src/http.ts:37`](../services/consortium/src/http.ts#L37) の `consortiumApp` | Safe 操作の再開。[`services/consortium/src/index.ts:34`](../services/consortium/src/index.ts#L34) で開始 |
 | demo-tools | [`services/demo-tools/src/index.ts`](../services/demo-tools/src/index.ts) | 同じファイルに直接定義 | なし |
 | 監査 | [`services/auditor/src/index.ts`](../services/auditor/src/index.ts) | [`services/auditor/src/http.ts:25`](../services/auditor/src/http.ts#L25) の `auditorApp`、[`services/auditor/src/trace.ts:107`](../services/auditor/src/trace.ts#L107) の `traceRoutes` | [受付順の監査](../services/auditor/src/index.ts#L33) と [代理送信依頼の監査](../services/auditor/src/index.ts#L47) |
@@ -101,7 +101,7 @@
 | [9. AML アラートと口座遮断](#9-aml-アラートと口座遮断) | 入金を検知し、VASP 管理者が遮断を申請する | VASP の AML ワーカー、`POST /v1/admin/alerts/:id/request-freeze`、コンソーシアムの `POST /v1/proposals/:id/approve` |
 | [10. 受付順の監査](#10-受付順の監査) | 一定間隔、または監査者の再検査 | `poll` と `POST /v1/fifo/run`。代理送信依頼は別の `auditIntents` で監査 |
 | [11. アドレスの追跡と氏名の開示請求](#11-アドレスの追跡と氏名の開示請求) | 監査者がアドレスを調べ、氏名の開示を求める | 監査の `GET /v1/trace/:address`、`POST /v1/disclosures` |
-| [12. Sequencer の切替](#12-sequencer-の切替) | 受付リーダーのリースが切れる | `startNode` の `run` |
+| [12. 受付サービスの再起動](#12-受付サービスの再起動) | 受付サービスが起動する | `openSequencer` の `replay` |
 | [13. Indexer の取り込み](#13-indexer-の取り込み) | チェーンに新しいブロックができる | Indexer の同期ワーカー |
 | [14. L1 投稿と確定の確認](#14-l1-投稿と確定の確認) | op-batcher が L1 に投稿する | `optimism_syncStatus` |
 
@@ -353,7 +353,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 [共通] admit                                             chain/execution/sequencer.ts
 ├─ validate → admissionError → op-reth
 ├─ signReceipt → hashReceiptEntry                        packages/shared/src/receipt.ts
-├─ Journal.append → etcd kv/txn                          chain/execution/raft.ts
+├─ Journal.append → PostgreSQL                           chain/execution/journal.ts
 └─ 受付を索引に登録 → RPC で応答
 ```
 
@@ -371,7 +371,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 2. [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `admit` は入力ごとに [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `validate` を呼ぶ。署名から外側の送信者を復元し、チェーン ID、重複、許可リスト、ガス、nonce を検査する。先に受け付けた未処理分のガス代上限と送金額も予約する。直接送信では、Gateway の共通口座からの取引と Forwarder 宛ての取引を `INTENT_REQUIRED` で拒否する。
 3. [admissionError](../chain/execution/op.ts) が L2 での送信者の資格、nonce、L1 手数料を含む必要資金などを確認する。
 4. `admit` は直前のハッシュと次の通番を使い、[`packages/shared/src/receipt.ts:57`](../packages/shared/src/receipt.ts#L57) の `signReceipt` で署名する。[`packages/shared/src/receipt.ts:49`](../packages/shared/src/receipt.ts#L49) の `hashReceiptEntry` が次の受付の `prevHash` を決める。最初の値は [`packages/shared/src/receipt.ts:40`](../packages/shared/src/receipt.ts#L40) の `receiptGenesisHash` から得る。
-5. [Journal.append](../chain/execution/raft.ts#L93) が書き込み権とログ位置を検査し、受付記録を etcd に書く。代理送信では `accepted` の監査記録と取引の受付を同じレコードに入れる。追記後に `admit` が索引を更新する。`eth_sendRawTransaction` は取引ハッシュだけを、`ledgera_sendRawTransaction` は取引ハッシュに加えて [proof](../chain/execution/rpc.ts) が作る受付証を返す。`ledgera_submitIntent` は通番と取引ハッシュを含む依頼の状態を返す。
+5. [Journal.append](../chain/execution/journal.ts) が `admission.journal` に受付記録を追記する。代理送信では `accepted` の監査記録と取引の受付を同じレコードに入れる。追記後に `admit` が索引を更新する。`eth_sendRawTransaction` は取引ハッシュだけを、`ledgera_sendRawTransaction` は取引ハッシュに加えて [proof](../chain/execution/rpc.ts) が作る受付証を返す。`ledgera_submitIntent` は通番と取引ハッシュを含む依頼の状態を返す。
 
 ### 代理送信の結果を照合する
 
@@ -383,7 +383,7 @@ VASP の `deliver` は応答が不明なら `ledgera_getIntent` で結果を照�
 
 ## 8. ブロックの実行と確定
 
-1. [受付ノード](../chain/execution/node.ts) のリーダーは [OP アダプター](../chain/execution/op.ts) の `pump` を呼んで未処理の取引を op-reth に送る。正規チェーン上での取り込みを確認してから次の取引を受け付ける。
+1. [受付ノード](../chain/execution/node.ts) は [OP アダプター](../chain/execution/op.ts) の `pump` を呼んで未処理の取引を op-reth に送る。正規チェーン上での取り込みを確認してから次の取引を受け付ける。
 2. op-node と op-reth が生成したブロックはまず Unsafe となる。op-batcher が L1 に投稿したデータから導出された後、L1 の確定に伴って Finalized になる。
 3. [受付 RPC](../chain/execution/rpc.ts) は `ledgera_waitForFinality` を `op.wait` に渡す。正規チェーン上のレシートと確定高を照合し、時間内に確定しなければ `null` を返す。
 
@@ -537,11 +537,13 @@ VASP の `deliver` は応答が不明なら `ledgera_getIntent` で結果を照�
 
 **テスト**　[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) でアドレスから送金を検索し、氏名が開示されていないことを確認する。[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で開示を請求し、VASP B の承認後に氏名を照合する。
 
-## 12. Sequencer の切替
+## 12. 受付サービスの再起動
 
-[受付ノード](../chain/execution/node.ts) は [Journal.elect](../chain/execution/raft.ts) で書き込み権を取得する。[sync](../chain/execution/sequencer.ts) で受付ログを再生し、[IntentBook.replay](../packages/shared/src/intent-book.ts) で署名付き依頼の状態を復元する。L2 の状態と照合してから `/leader` が成功し、[HAProxy](../chain/compose/raft-haproxy.cfg) が接続先を切り替える。
+[受付サービス](../chain/execution/node.ts) は起動時に [Journal.bind](../chain/execution/journal.ts) で PostgreSQL のアドバイザリロックを取得し、配備情報を照合する。別のプロセスがロックを保持していれば起動しない。
 
-これはアプリの受付リーダーの切替であり、L2 ブロック生成を引き継ぐ仕組みではない。Sepolia の HA 構成では [op-conductor](op-stack.md#sequencer-の冗長化) が L2 Sequencer を選ぶ。
+[replay](../chain/execution/sequencer.ts) はログを記録順に読み、受付証を検証して [IntentBook.replay](../packages/shared/src/intent-book.ts) で依頼の状態を復元する。L2 の取り込み状況を確認すると `/leader` が成功し、新しい依頼を受け付ける。DB 接続が切れた場合は受付を停止し、再起動時にログを読み直す。
+
+Sepolia の HA 構成で [op-conductor](op-stack.md#sequencer-の冗長化) が選ぶのは L2 ブロックを生成する Sequencer であり、受付サービスは 1 台で動作する。
 
 ## 13. Indexer の取り込み
 

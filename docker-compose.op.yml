@@ -1,31 +1,5 @@
 name: ledgera-op-app
 
-x-peer: &peer
-  image: gcr.io/etcd-development/etcd:v3.6.15
-  entrypoint: [/usr/local/bin/etcd]
-  restart: unless-stopped
-  networks: [consensus]
-
-x-etcd: &etcd
-  ETCD_INITIAL_CLUSTER: etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
-  ETCD_INITIAL_CLUSTER_TOKEN: ledgera-raft
-  ETCD_DATA_DIR: /data
-  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
-  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
-  ETCD_AUTO_COMPACTION_MODE: periodic
-  ETCD_AUTO_COMPACTION_RETENTION: 1h
-
-x-node: &node
-  build:
-    context: .
-    dockerfile: chain/execution/Dockerfile
-  restart: unless-stopped
-  init: true
-  networks: [consensus, rpc, chain]
-  depends_on: [etcd1, etcd2, etcd3]
-  secrets: [receipt]
-  configs: [genesis]
-
 x-build-args: &args
   NODE_IMAGE: ${NODE_IMAGE:?Run via mise}
   PNPM_VERSION: ${PNPM_VERSION:?Run via mise}
@@ -40,7 +14,7 @@ x-service: &service
     - ${OP_DIR:?Use mise run app-up}/deployments.json:/deployments.json:ro
 
 x-common: &common
-  DATABASE_URL: postgres://ledgera:${POSTGRES_PASSWORD:?Use mise run app-up}@postgres:5432/ledgera
+  DATABASE_URL: &database postgres://ledgera:${POSTGRES_PASSWORD:?Use mise run app-up}@postgres:5432/ledgera
   DEPLOYMENTS_FILE: /deployments.json
   SEQUENCER_URL: http://rpc:8545
 
@@ -52,63 +26,32 @@ x-vasp: &vasp
     args: { <<: *args, SERVICE: vasp }
 
 services:
-  etcd1:
-    <<: *peer
-    volumes: [raft1:/data]
-    environment:
-      <<: *etcd
-      ETCD_NAME: etcd1
-      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
-  etcd2:
-    <<: *peer
-    volumes: [raft2:/data]
-    environment:
-      <<: *etcd
-      ETCD_NAME: etcd2
-      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
-  etcd3:
-    <<: *peer
-    volumes: [raft3:/data]
-    environment:
-      <<: *etcd
-      ETCD_NAME: etcd3
-      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
-      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
-  node1:
-    <<: *node
-    environment:
-      OP_RPC_URL: ${OP_RPC_URL:?Use mise run app-up}
-      ETCD_URL: "http://etcd1:2379"
-  node2:
-    <<: *node
-    environment:
-      OP_RPC_URL: ${OP_RPC_URL:?Use mise run app-up}
-      ETCD_URL: "http://etcd2:2379"
-  node3:
-    <<: *node
-    environment:
-      OP_RPC_URL: ${OP_RPC_URL:?Use mise run app-up}
-      ETCD_URL: "http://etcd3:2379"
   rpc:
-    image: haproxy:3.2-alpine
-    depends_on: [node1, node2, node3]
-    networks: [rpc, default]
+    build:
+      context: .
+      dockerfile: chain/execution/Dockerfile
     restart: unless-stopped
+    init: true
+    networks: [default, chain]
+    depends_on:
+      postgres: { condition: service_healthy }
+    secrets: [receipt]
+    configs: [genesis]
+    environment:
+      OP_RPC_URL: ${OP_RPC_URL:?Use mise run app-up}
+      DATABASE_URL: *database
     ports: [127.0.0.1:18545:8545]
-    volumes:
-      [./chain/compose/raft-haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
   postgres:
-    profiles: [apps]
     image: ${POSTGRES_IMAGE:?Run via mise}
     environment:
       POSTGRES_USER: ledgera
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ledgera
-    volumes: [pg:/var/lib/postgresql/data]
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./chain/execution/journal.sql:/docker-entrypoint-initdb.d/journal.sql:ro
     healthcheck:
-      test: [CMD, pg_isready, -U, ledgera]
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, ledgera]
       interval: 2s
       timeout: 2s
       retries: 15
@@ -241,24 +184,7 @@ networks:
   chain:
     external: true
     name: ${LEDGERA_CHAIN_NETWORK:?Use mise run app-up}
-  consensus:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${RAFT_CONSENSUS_SUBNET:-10.239.41.0/24}
-  rpc:
-    internal: true
-    ipam:
-      config:
-        - subnet: ${RAFT_RPC_SUBNET:-10.239.42.0/24}
-  default:
-    ipam:
-      config:
-        - subnet: ${RAFT_APP_SUBNET:-10.239.43.0/24}
 volumes:
-  raft1:
-  raft2:
-  raft3:
   pg:
 secrets:
   receipt:
