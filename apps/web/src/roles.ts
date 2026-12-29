@@ -1,4 +1,4 @@
-export const roles = [
+const roles = [
   {
     path: "/user/a",
     label: "ユーザー A",

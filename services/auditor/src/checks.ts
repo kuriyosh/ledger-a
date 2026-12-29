@@ -109,7 +109,7 @@ export function auditJson<T>(value: T): unknown {
   );
 }
 
-export function orderViolation(
+function orderViolation(
   earlier: { receipt: AuditReceipt; position: Position },
   later: { receipt: AuditReceipt; position: Position },
 ): Violation | undefined {
@@ -222,7 +222,7 @@ function firstBlockAt(
   return start;
 }
 
-export async function checkInclusion(
+async function checkInclusion(
   receipt: AuditReceipt,
   position: Position | undefined,
   blocks: readonly AuditBlock[],

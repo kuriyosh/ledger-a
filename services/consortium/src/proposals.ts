@@ -20,8 +20,8 @@ const bytes32 = z
   .string()
   .regex(/^0x[a-fA-F0-9]{64}$/)
   .transform((value) => value.toLowerCase() as Hex);
-export const vaspId = z.int().min(1).max(0x7fff_ffff);
-export const memberId = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+const vaspId = z.int().min(1).max(0x7fff_ffff);
+const memberId = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export const memberInput = z.object({ memberId });
 const common = {
   reason: z.string().trim().min(1).max(500),

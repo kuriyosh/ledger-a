@@ -8,7 +8,7 @@ import {
   type LocalAccount,
 } from "viem";
 
-export const receiptTypes = {
+const receiptTypes = {
   Receipt: [
     { name: "seq", type: "uint64" },
     { name: "txHash", type: "bytes32" },

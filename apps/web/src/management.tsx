@@ -136,7 +136,7 @@ function useAction(service: string) {
   });
 }
 
-export function safetyAt(block: string, chain?: RegistryStatus) {
+function safetyAt(block: string, chain?: RegistryStatus) {
   if (chain?.finalizedBlock && BigInt(block) <= BigInt(chain.finalizedBlock))
     return "finalized";
   if (chain?.safeBlock && BigInt(block) <= BigInt(chain.safeBlock))
