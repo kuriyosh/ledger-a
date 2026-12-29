@@ -71,6 +71,33 @@ run = "node --env-file-if-exists=.env chain/scripts/derive-accounts.ts"
 [tasks.chain-image]
 run = "bash chain/scripts/build-op-reth.sh"
 
+[tasks.local-up]
+description = "Start OP Stack with a private Geth and Lodestar L1"
+depends = ["generate-abis"]
+run = "bash chain/scripts/local.sh up"
+
+[tasks.local-down]
+description = "Stop the local OP Stack and apps without deleting state"
+run = "bash chain/scripts/local.sh down"
+
+[tasks.local-status]
+run = "bash chain/scripts/local.sh status"
+
+[tasks.test-local]
+description = "Verify new L2 blocks finalize through the local L1 and reach the Indexer"
+run = "node chain/scripts/test-local.ts"
+
+[tasks.testnet-up]
+description = "Run an already provisioned Sepolia OP Stack (uses Sepolia ETH)"
+run = [
+  "test -s chain/runtime/op/deployments.json || { echo 'Complete Sepolia setup in README.md first' >&2; exit 1; }",
+  "mise run chain-up",
+  "APP_MODE=devnet mise run app-up",
+]
+
+[tasks.testnet-down]
+run = ["APP_MODE=devnet mise run app-down", "mise run chain-down"]
+
 [tasks.chain-deploy]
 run = "bash chain/scripts/deploy-l1.sh"
 

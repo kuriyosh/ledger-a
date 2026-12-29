@@ -10,6 +10,7 @@ import {
   requirePlainAccount,
   sepoliaClient,
 } from "./l1.ts";
+import { chainIntent } from "./op-intent.ts";
 
 const workdir = "chain/.deployer";
 const intentFile = `${workdir}/intent.toml`;
@@ -53,24 +54,16 @@ async function main(deployer: string) {
   const wallet = adminWallet();
   const admin = wallet.account;
 
-  const roles = {
-    l1ProxyAdminOwner: admin.address,
-    l2ProxyAdminOwner: admin.address,
-    systemConfigOwner: admin.address,
+  const expected = chainIntent(admin.address, {
     unsafeBlockSigner: address(required("SEQUENCER_ADDRESS")),
     batcher: address(required("BATCHER_ADDRESS")),
     proposer: address(required("PROPOSER_ADDRESS")),
     challenger: address(required("CHALLENGER_ADDRESS")),
-  };
-  const overrides = {
-    l2BlockTime: 2,
-    gasPriceOracleBaseFeeScalar: 0,
-    gasPriceOracleBlobBaseFeeScalar: 0,
-  };
+  });
   const publicClient = await sepoliaClient();
   await Promise.all([
     requirePlainAccount(publicClient, admin.address, "Admin"),
-    requirePlainAccount(publicClient, roles.batcher, "Batcher"),
+    requirePlainAccount(publicClient, expected.roles.batcher, "Batcher"),
   ]);
 
   const hasIntent = existsSync(intentFile);
@@ -107,14 +100,6 @@ async function main(deployer: string) {
       "The existing op-deployer intent uses a different chain ID",
     );
   }
-  const expected = {
-    baseFeeVaultRecipient: admin.address,
-    l1FeeVaultRecipient: admin.address,
-    sequencerFeeVaultRecipient: admin.address,
-    operatorFeeVaultRecipient: admin.address,
-    roles,
-    deployOverrides: overrides,
-  };
   if (
     intent.fundDevAccounts === false &&
     chain.baseFeeVaultRecipient === zeroAddress

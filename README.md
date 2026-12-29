@@ -1,8 +1,13 @@
 # ledgerA
 
-ledgerA は、金融事業者が共通の台帳でステーブルコインを発行・送金するための開発環境です。Ethereum Sepolia を L1 とする **OP Stack DevNet** で、本人確認、VASP 間の送金承認、両替、受付順の監査を試せます。Raft への受付記録と L2 の決済確定は別です。
+ledgerA は、金融事業者が共通の台帳でステーブルコインを発行・送金するための開発環境です。ローカルとテストネットのどちらでも、OP Stack で本人確認、VASP 間の送金承認、両替、受付順の監査を試せます。Raft への受付記録と L2 の決済確定は別です。
 
-L1 を使わずに動作を比較する場合は [独立型 Raft 開発ネットワーク](#raft-開発ネットワーク)を使います。2 つの環境はポートを共有するため、同時には起動しません。
+| 用途 | L1 | 起動 | 停止 |
+| --- | --- | --- | --- |
+| [ローカル開発](#ローカル開発) | ローカルの Geth と Lodestar | `mise run local-up` | `mise run local-down` |
+| [テストネット](#テストネット) | Ethereum Sepolia | 初回配備後に `mise run testnet-up` | `mise run testnet-down` |
+
+各環境はポートを共有します。切り替える前に使用中の環境を停止してください。OP Stack の起動時には、別環境のコンテナが動いていないか、L1・L2 の設定と Batcher の鍵が配備情報に一致するかを確認します。L1 を使わない比較試験には [独立型 Raft 開発ネットワーク](#raft-開発ネットワーク)を使えます。
 
 ## ドキュメント
 
@@ -29,9 +34,26 @@ mise run setup
 
 ## OP Stack DevNet
 
-### 初回起動
+### ローカル開発
 
-新しい作業ディレクトリと空のチェーン用 Docker ボリュームを使用します。既存の `chain/.deployer`、`chain/runtime`、`deployments`、鍵、DB は流用しません。既存環境を削除せず、必要なら別の Docker コンテキストを用意してください。台帳の残高・履歴を移行する手順ではありません。
+セットアップ後、初回は `mise run chain-image` でカスタム op-reth をビルドします。Sepolia の RPC、ETH、ニーモニックは不要です。
+
+```sh
+DEMO_MODE=true mise run local-up
+mise run local-status
+```
+
+`local-up` は専用の L1 と L2 を起動し、コントラクトの配備が Finalized になってからアプリを起動します。初回は数分以上かかります。[Web](http://127.0.0.1:13000/) に `OP Stack · Local` と表示されます。発行体画面が不要なら `DEMO_MODE=true` を省きます。`.env` に設定している場合は `DEMO_MODE=false` で上書きできます。
+
+- `mise run test-local` は起動中の環境で、新しい L2 ブロックが L1 経由で確定し、Indexer に反映されるまで最大 5 分待ちます。
+- 停止には `mise run local-down` を使います。投稿済みの最終バッチが L1 で確定するのを待ってから、バリデータを止めて Beacon の状態を保存します。停止には数分かかることがあります。再開は同じ `local-up` コマンドです。確定待ちがタイムアウトしたら、L1 の進行を確認して `local-down` を再実行してください。Docker の強制終了などで Beacon の保存状態が Geth と一致しない場合、誤った状態での再開を防ぐために起動を中断します。
+- 鍵と配備情報は `chain/runtime/local/`、チェーンと業務 DB は専用の Docker ボリュームに保存します。片方だけを削除したり、別環境のファイルをコピーしたりしないでください。
+
+### テストネット
+
+#### 初回起動
+
+新たにテストネットを配備する場合は、別の Sepolia 配備で使った `chain/.deployer`、`chain/runtime`、`deployments`、鍵、DB、Docker ボリュームを流用しないでください。ローカル開発用の `chain/runtime/local/` と専用ボリュームはそのまま残せます。既存環境を削除せず、必要なら別の Docker コンテキストを用意してください。台帳の残高・履歴を移行する手順ではありません。
 
 1. [.env.example](.env.example) を参考に、`.env` に Sepolia の `L1_RPC_URL` と `L1_BEACON_URL`、開発専用の新しい `LEDGERA_MNEMONIC`、`L2_CHAIN_ID` を設定します。
 2. `mise run keys` で鍵を生成し、表示された admin アドレスに Sepolia ETH を用意します。鍵や生成ファイルは共有しないでください。
@@ -49,7 +71,7 @@ mise run app-up
 
 [Web](http://127.0.0.1:13000/) のネットワーク欄で Unsafe、Safe、Finalized を区別して確認できます。`l2-bootstrap` は配備の最終ブロックが Finalized になるまで待ち、正規チェーン上のハッシュを確認してから `chain/runtime/op/deployments.json` を作成します。1 時間以内に確定しない場合や配備中に再編成が起きた場合は、Batcher と `mise run status` を確認し、同じ鍵・作業ディレクトリで `l2-bootstrap` を再実行してください。L2 読み取り RPC は `127.0.0.1:8545`、受付用 RPC は `127.0.0.1:18545` です。
 
-停止は `mise run app-down`、`mise run chain-down` の順です。再開時は `chain-up`、`app-up` のみを実行します。3 台構成の起動手順は [OP Stack DevNet](docs/op-stack.md) を参照してください。
+単一 Sequencer の停止は `mise run testnet-down`、再開は `mise run testnet-up` です。再開時も Batcher が Sepolia ETH を消費します。3 台構成の起動手順は [OP Stack DevNet](docs/op-stack.md) を参照してください。
 
 ### Sepolia に送信しないテスト
 

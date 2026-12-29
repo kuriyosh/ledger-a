@@ -12,7 +12,7 @@ export function Dashboard({
   demo,
   network,
 }: {
-  network: "OP Stack" | "Raft";
+  network: "OP Stack · Local" | "OP Stack · Sepolia" | "Raft";
   children: ReactNode;
   demo: boolean;
 }) {

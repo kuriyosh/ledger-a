@@ -7,7 +7,7 @@ x-adapter: &adapter
 services:
   web:
     environment:
-      LEDGERA_NETWORK: op
+      LEDGERA_NETWORK: ${LEDGERA_OP_ENV:-op}
   gateway:
     environment:
       DAILY_WEI: ${OP_DAILY_WEI:-100000000000000000}
@@ -17,4 +17,4 @@ services:
 networks:
   chain:
     external: true
-    name: ledgera-chain
+    name: ${LEDGERA_CHAIN_NETWORK:-ledgera-chain}
