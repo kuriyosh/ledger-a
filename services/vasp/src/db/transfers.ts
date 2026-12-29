@@ -250,9 +250,10 @@ export class TransferStore {
       .where(eq(wallets.customerId, customerId));
     if (!wallet) throw new Error("Customer wallet is missing");
     const address = getAddress(bytesToHex(wallet.address));
-    return privateKeyToAccount(
+    const key = privateKeyToAccount(
       this.vault.recover(customerId, address, wallet.encryptedPrivateKey),
     );
+    return { address, signTypedData: key.signTypedData };
   }
 
   async pending(after: string | undefined, limit: number) {

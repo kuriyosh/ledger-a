@@ -28,10 +28,10 @@
 | 操作 | 内側の署名者 | 許可する呼び出し |
 | --- | --- | --- |
 | [顧客送金](../services/vasp/src/transfer-chain.ts) | 顧客鍵を預かる VASP | JPYLA・USDLA の `transfer`。他社の顧客宛てでは VASP が受取側の承認を検証してから署名する。 |
-| [交換条件の登録](../services/vasp/src/quotes.ts) | 両替事業者の自己勘定 | 各通貨の在庫承認枠と `ExchangeRegistry.setTerms` を一括で署名する。 |
-| [両替・異通貨送金](../services/vasp/src/swap-chain.ts) | 顧客 | 管理通貨の支払いは一時承認、執行、承認枠の解除を一括で署名する。Mock USDC の支払いは執行指図に ERC-3009 の署名を添える。 |
+| [交換条件の登録](../services/vasp/src/quotes.ts) | 両替事業者の自己勘定 | 各通貨の在庫承認枠と `ExchangeRegistry.setTerms` を一括で署名し、自己勘定の `LedgerAccount` が実行する。 |
+| [両替・異通貨送金](../services/vasp/src/swap-chain.ts) | 顧客 | 支払通貨にかかわらず、専用口座から執行する `exchange` または `exchangeTransfer` の指図に署名する。 |
 | 自己勘定からの振替 | 自己勘定の鍵を預かる VASP | 自社の有効な顧客への `transfer` |
-| 顧客・自己勘定の管理 | 所属 VASP の管理者 | `registerAccount`、`suspendAccount`、`reinstateAccount`、`revokeAccount`、`renewAccount` |
+| 顧客・自己勘定の管理 | 所属 VASP の管理者 | `registerLedgerAccount`、`suspendAccount`、`reinstateAccount`、`revokeAccount`、`renewAccount` |
 | 失敗した送金の署名の無効化 | 元の顧客の鍵を預かる VASP | 資産を移転しないキャンセル。停止中も署名できる。 |
 | VASP の接続先変更 | 当該 VASP の管理者 | `setVaspEndpoint` |
 
@@ -53,7 +53,7 @@ VASP の代理送信依頼の署名鍵は顧客鍵、管理者鍵、トラベル
 
 事前実行は Gateway が担当する。VASP は本人確認と必要な業務承認を終えてから署名済み依頼を送る。Gateway はブロックタグに `pending` を指定し、共通口座から、提出予定と同じ宛先・calldata・値・ガス上限で `eth_call` を行う。一括署名した操作は分けずに `executeAll` のまま試す。事前実行で台帳の状態や nonce は変わらない。
 
-OP Stack では、`pending` で Revert した場合に同じ呼び出しを確定ブロックのハッシュを指定して再実行する。Revert データが一致した場合に限って拒否に署名する。確定状態では成功する場合や理由が異なる場合は保留し、同じ依頼を再試行する。
+OP Stack では、`pending` で Revert した場合に同じ呼び出しをSequencer の最新 L2 ブロックのハッシュを指定して再実行する。Revert データが一致した場合に限って拒否に署名する。そのブロックでは成功する場合や理由が異なる場合は保留し、同じ依頼を再試行する。
 
 | 判定 | 利用者への応答 |
 | --- | --- |
@@ -63,13 +63,13 @@ OP Stack では、`pending` で Revert した場合に同じ呼び出しを確�
 
 Gateway は既知のコントラクトエラーを利用者向けのコードに変換する。たとえば `InsufficientUnfrozenBalance` は `INSUFFICIENT_AVAILABLE_BALANCE`、`AccountFrozen` は `ACCOUNT_FROZEN` とする。原因を特定できない Revert は `EXECUTION_REVERTED` とし、生のエラーデータや内部の RPC メッセージを画面に出さない。
 
-事前実行に成功しても、先行取引で状態が変われば本番実行は失敗し得る。VASP は受付直後から `ledgera_waitForFinality` で結果を待ち、照合した結果を DB に保存してから通知する。待ち時間切れなら照会を続ける。確定した Revert は `reverted` として扱う。実行レシートから原因が分からない場合は推測しない。
+事前実行に成功しても、先行取引で状態が変われば本番実行は失敗し得る。VASP は受付直後から `ledgera_waitForSettlement` で結果を待ち、照合した結果を DB に保存してから通知する。待ち時間切れなら照会を続ける。確定した Revert は `reverted` として扱う。実行レシートから原因が分からない場合は推測しない。
 
 クライアントは `GET /v1/me/requests/:requestId` で最新状態を取得する。`Accept: text/event-stream` を指定すると、接続時の状態とその後の変更を SSE で受信できる。再接続には同じ `requestId` を使う。VASP は照会と購読のどちらでも依頼者を認証し、他の利用者の結果を返さない。
 
 ## Gateway の費用管理と送信処理
 
-Gateway は依頼元と実際の署名者の所属を照合し、配備済みの宛先と上表の呼び出しだけを許可する。内外の `value` は 0 とし、引数を復号して再エンコードした結果が元のバイト列と一致することを確認する。単独の `approve`、任意の一括実行、生取引の持ち込みは認めない。
+Gateway は顧客・自己勘定の署名鍵と口座種別から専用口座のアドレスを再計算し、送信元口座の所属と依頼元を照合する。配備済みの宛先と上表の呼び出しだけを許可する。内外の `value` は 0 とし、引数を復号して再エンコードした結果が元のバイト列と一致することを確認する。単独の `approve`、任意の一括実行、生取引の持ち込みは認めない。
 
 Gateway は会社ごとに日次の件数上限 `DAILY_COUNT` とガス代上限 `DAILY_WEI` を設ける。外側のガス上限と単価を決め、未精算分を含めて `gasLimit × maxFeePerGas` に、OP Stack では GasPriceOracle の L1 手数料見積もりを加えて予約する。再署名するときは、同じ依頼の古い予約を除いた合計に新しい見積もりを加え、上限内であれば予約額を更新する。支払い口座から `eth_call` で事前実行し、送信しない場合は予約を解放する。予算超過や資金不足を理由に VASP へ請求したり、VASP 鍵で直接送信したりしない。
 

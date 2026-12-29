@@ -44,17 +44,19 @@ Gateway は署名付きの受領証を VASP に返す。送金・両替に加え
 ```mermaid
 flowchart TB
   G[Gateway] --> F[LedgerForwarder]
-  F -->|送金・事前承認| T[LedgerToken]
-  F -->|両替・異通貨送金| X[ExchangeExecutor]
+  F -->|顧客口座・自己勘定| A[LedgerAccount]
+  A -->|送金・振替・承認| T[LedgerToken]
+  A -->|一時承認・在庫承認| U[Mock USDC]
+  A -->|両替・異通貨送金| X[ExchangeExecutor]
   F -->|口座管理| K[KycRegistry]
   K -->|遮断の照会| B[Blocklist]
   S[ConsortiumSafe] -->|遮断・解除| B
   S -->|事業者の管理| K
-  F -->|レート登録| E[ExchangeRegistry]
+  A -->|レート登録| E[ExchangeRegistry]
   X --> E
   X --> C[CurrencyRegistry]
   X --> T
-  X --> U[Mock USDC]
+  X --> U
   X --> K
   T --> K
 ```
@@ -66,6 +68,7 @@ flowchart TB
 | `CurrencyRegistry` | 通貨アドレスごとに管理通貨か外部通貨か、取り扱いを許可するかを管理する。 |
 | `ExchangeRegistry` | 両替事業者と方向別の通貨ペアごとにレート、有効期限、在庫アドレス、受付状態を管理する。 |
 | `LedgerForwarder` | 共通 Gateway からの依頼に限り、署名者、操作内容、期限、直前の取引連鎖ハッシュを検証する。成功した業務操作とキャンセルを記録する。 |
+| [`LedgerAccount`](../contracts/src/LedgerAccount.sol) | 顧客口座と VASP 自己勘定の資産をそれぞれ保有する。Forwarder 経由で口座種別に応じた操作だけを実行する。 |
 | `LedgerToken` | 管理通貨（JPYLA・USDLA）の発行、焼却、移転、保有資格の検査、口座・残高の凍結、強制移転、一時停止と権限管理を担う。 |
 | `ExchangeExecutor` | 本人宛ての両替と第三者宛ての異通貨送金で、両通貨の移転を 1 件の取引で執行する。 |
 | `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。 |
@@ -102,14 +105,25 @@ VASP は停止依頼を受けた時点で対象口座の新規依頼と通常の
 
 1. 受付サービスは署名・権限・nonce を検査し、PostgreSQL に生取引、通番、署名付き受付証を保存してから応答する。
 2. OP アダプターが生取引を op-reth に送り、L2 への取り込みを確認する。実行結果が Revert でもレシートは残る。
-3. op-batcher が L1 に投稿したデータから L2 を導出できると Safe になる。L1 の確定に伴って Finalized になる。
-4. VASP は正規チェーン上の確定レシートと移転内容を検査して送金結果を記録する。
+3. VASP は Sequencer を信頼し、正規の L2 ブロック上のレシートと移転内容を照合して送金結果を確定する。
+4. op-batcher が L1 に投稿したデータから L2 を導出できると Safe になる。L1 の確定に伴って Finalized になる。
+
+### 顧客と自己勘定の署名鍵と資産口座
+
+顧客と VASP 自己勘定の EOA は署名専用で、入金先ではない。`KycRegistry.registerLedgerAccount` は登録簿プロキシから CREATE2 で ERC-1167 クローンを作る。VASP は署名鍵と口座種別から [専用口座のアドレス](../packages/shared/src/forward-request.ts)を計算する。salt は `keccak256(abi.encode(signer, kind))` で、同じ鍵でも顧客口座と自己勘定は別のアドレスになる。同じ鍵・種別で再登録すると口座と取引連鎖を引き継ぐ。
+
+顧客と自己勘定の KYC、遮断、残高、取引履歴、`ForwardRequest.from`、`ChainHashUpdated.signer` はすべて**専用口座のアドレス**を使う。Gateway と Sequencer は署名から復元した鍵と配備情報で口座を再計算し、Forwarder は `accountSigner(from)` と照合する。どちらの口座も、任意の呼び出し、単独の承認、署名鍵からの直接出金は受け付けない。入金や発行体による強制移転は受取口座の取引連鎖を進めない。
+
+| 口座種別 | `execute` | `executeAll` |
+| --- | --- | --- |
+| 顧客 | 管理通貨の送金、両替、異通貨送金、キャンセル | 不可 |
+| VASP 自己勘定 | 自社の有効な顧客への管理通貨の振替、キャンセル | 在庫承認と交換条件の一括設定 |
 
 ### 署名者の実行順とネットワークの受付順
 
 | 記録 | 単位 | 保証すること |
 | --- | --- | --- |
-| 取引連鎖ハッシュ | Forwarder の署名者アドレスごとに全通貨共通で 1 本 | 署名した直前の操作が成立していなければ後続操作を実行できない。 |
+| 取引連鎖ハッシュ | Forwarder の `from` ごとに全通貨共通で 1 本 | 署名した直前の操作が成立していなければ後続操作を実行できない。 |
 | 署名付き受付証の `seq` とハッシュ連鎖 | Sequencer 全体で 1 本 | 受付後の処理順と欠落を監査できる。 |
 | 外側の EVM nonce | Gateway の支払い口座など、外側の送信元ごと | EVM 取引の重複実行を防ぐ。顧客の指図順は表さない。 |
 
@@ -117,7 +131,7 @@ VASP は停止依頼を受けた時点で対象口座の新規依頼と通常の
 
 ### 取り込みと確定の違い
 
-先行取引の L2 取り込みが済むまで、受付サービスは後続取引を受け付けない。Gateway は処理中の取引があれば事前実行を保留する。次の受付に Finalized は必要ないが、顧客の入金や利用可能残高の計算には確定状態を使う。
+先行取引の L2 取り込みが済むまで、受付サービスは後続取引を受け付けない。Gateway は処理中の取引があれば事前実行を保留する。次の受付にも、顧客の入金や利用可能残高の計算にも Finalized は必要ない。残高は `latest` で取得した同一のブロックハッシュを指定して読む。
 
 ## 連続送金とキャンセル
 
@@ -218,19 +232,11 @@ sequenceDiagram
 
 ![異通貨送金の例。ExchangeExecutor が顧客から両替事業者への 16,000 JPYLA と、両替事業者から指定受取人への 100 USDLA を同じ取引で移転する](figures/atomic-swap.drawio.svg)
 
-管理通貨を支払う顧客は、支払額または支払上限の一時承認、両替の執行、未使用枠の解除をまとめて署名する。`LedgerForwarder.executeAll` がこの 3 操作を順に実行する。両替ごとに事業者の個別承認を待たず、登録条件と在庫の範囲内で両方の移転を 1 件の取引として実行する。残高不足、承認枠不足、期限切れなどで片方が失敗した場合は、もう片方の移転も成立しない。
+支払通貨にかかわらず、顧客は両替指図を含む `ForwardRequest` 1 件に署名する。`LedgerForwarder.execute` が口座の資格と直前のハッシュを検証し、`LedgerAccount.spend` を呼ぶ。口座は登録済みの通貨ペアを確認し、`ExchangeExecutor` にだけ支払額または支払上限を一時承認する。交換後は未使用枠をゼロに戻す。どこかで失敗すれば、両通貨の移転、承認枠、取引連鎖の更新がすべて取り消される。
 
-| 資産の出し手 | 承認方法 | 取引連鎖ハッシュの扱い |
-| --- | --- | --- |
-| 顧客・管理通貨 | 預かり鍵で Forwarder の業務操作に署名する。 | 顧客のハッシュを 1 回進める。 |
-| 顧客・外部通貨 | 業務操作への署名に加え、外部通貨の移転を ERC-3009 で都度承認する。 | 業務操作は顧客の連鎖に含める。外部通貨の承認には同規格の nonce を使う。 |
-| 両替事業者・両通貨 | 在庫からの払い出しに事前承認枠を使う。 | 枠の設定操作は連鎖に含める。払い出しのたびには進めない。 |
+両替事業者は自己勘定の鍵で各通貨の承認と `ExchangeRegistry.setTerms` を一括で署名する。`LedgerForwarder.executeAll` は同じ自己勘定の `LedgerAccount.configureInventory` を順に呼ぶ。承認先は `ExchangeExecutor` に限定し、最後の交換条件の登録に失敗すれば承認も取り消す。在庫の払い出しごとに自己勘定のハッシュは進めない。
 
-`MockUSDC` の支払いには `receiveWithAuthorization` を使う。受取先は `ExchangeExecutor` とし、両替指図のハッシュを nonce に使う。署名を見た第三者が承認だけを取り出して引き落とすことはできない。
-
-ERC-3009 の署名は移転数量を固定する。Exact Output で支払額が上限内に収まっても、署名済みの数量と違えばその承認は使えない。新しい数量には支払者の再署名が必要になる。
-
-外部通貨の移転承認だけでは、両替後の受取人や数量の条件までは確認できない。両替指図と外部通貨の承認を一意に対応付け、同じ取引で検証・消費する。Forwarder のキャンセルと外部通貨の署名の有効性は別々に扱う。
+外部通貨の契約から見た承認者は資産を保有する口座そのものなので、顧客・自己勘定ともに ERC-2771、ERC-2612、ERC-3009 は不要である。登録済みの通貨だけを扱い、決済額と実際の入金額が異なる取引は拒否する。外部通貨の通常送金は扱わない。
 
 ## データの保管先と閲覧権限
 
@@ -265,7 +271,7 @@ Auditor は [ReceiptLog](../contracts/src/ReceiptLog.sol) の `Committed` イベ
 | 用途 | メソッドと読み方 |
 | --- | --- |
 | 署名済み取引の送信 | `eth_sendRawTransaction` は取引ハッシュ、`ledgera_sendRawTransaction` は取引ハッシュと受付証を返す。EIP-1559 型のみ。 |
-| 受付・確定待ち | `ledgera_getReceipt(txHash)` は受付証。`ledgera_waitForFinality(txHash, timeoutMs)` は確定した実行レシート、時間切れなら `null`。既定 10 秒、上限 30 秒。 |
+| 受付・確定待ち | `ledgera_getReceipt(txHash)` は受付証。`ledgera_waitForSettlement(txHash, timeoutMs)` は L2 取り込み後、`ledgera_waitForFinality(txHash, timeoutMs)` は Finalized 到達後に正規の実行レシートを返す。時間切れなら `null`。既定 10 秒、上限 30 秒。 |
 | ブロック・取引 | `eth_getBlockByNumber`、`eth_getBlockByHash`、`eth_getTransactionByHash`、`eth_getTransactionReceipt`、`eth_getBlockReceipts`、`eth_getLogs`。 |
 | 状態・試行 | `eth_getBalance`、`eth_getCode`、`eth_getStorageAt`、`eth_getTransactionCount`、`eth_call`、`eth_estimateGas`。過去の状態も照会できる。WebSocket と実行トレースは未対応。 |
 | 監査 | `ledgera_getReceiptCommitments(hexHeight, limit)` は指定高までの受付通番の範囲と末尾ハッシュを返す。 |

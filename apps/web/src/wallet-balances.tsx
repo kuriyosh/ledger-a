@@ -10,7 +10,7 @@ export type ExchangeToken = (typeof exchangeTokens)[number];
 export type WalletToken = (typeof walletTokens)[number];
 
 export type WalletSummary = Record<ExchangeToken, string> & {
-  finalizedBlock: string;
+  settlementBlock: string;
   funds: Record<
     WalletToken,
     { reserved: string; frozen: string; available: string } | null
@@ -33,8 +33,8 @@ export function WalletBalances({
     <Section title="確定済み残高">
       {balances && (
         <p className="small-note">
-          確定ブロック {balances.finalizedBlock}{" "}
-          時点。確定待ちの入金は含みません。
+          L2 ブロック {balances.settlementBlock} 時点。L2
+          で実行済みの入金を含みます。
         </p>
       )}
       <div className="balance-grid">

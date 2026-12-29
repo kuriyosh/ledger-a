@@ -24,6 +24,7 @@ import {
   serviceApp,
   startService,
 } from "@ledgera/shared/server";
+import { settlement } from "@ledgera/shared/settlement";
 import { sql } from "drizzle-orm";
 import { createPublicClient, type Hex, http, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -156,7 +157,7 @@ async function processRelay(body: RelayBody) {
       ),
     }));
   if (state.result) return finish(state);
-  const block = await client.getBlock({ blockTag: "finalized" });
+  const block = await client.getBlock({ blockTag: settlement.blockTag });
   if (block.number < BigInt(network.auditStartBlock - 1)) return { state };
   if (block.timestamp > BigInt(intent.deadline))
     return finish(
@@ -168,6 +169,7 @@ async function processRelay(body: RelayBody) {
     functionName: "getAccount",
     args: [intent.sender],
     blockHash: block.hash,
+    requireCanonical: true,
   });
   if (owner.vaspId !== intent.vaspId)
     throw new ServiceError("INVALID_SENDER", "Wrong VASP", 403);
@@ -181,7 +183,7 @@ async function processRelay(body: RelayBody) {
       response = await finish(current.state);
       return;
     }
-    const anchor = await client.getBlock({ blockTag: "finalized" });
+    const anchor = await client.getBlock({ blockTag: settlement.blockTag });
     const maxFeePerGas = feeCap(await client.getGasPrice());
     const nonce = await client.getTransactionCount({
       address: payer,
@@ -301,7 +303,7 @@ async function reconcile() {
           gasUsed: Hex;
           effectiveGasPrice: Hex;
           l1Fee?: Hex;
-        } | null>("ledgera_waitForFinality", receipt.txHash, 0);
+        } | null>(settlement.waitMethod, receipt.txHash, 0);
         if (!result) continue;
         const cost = result.excluded
           ? 0n

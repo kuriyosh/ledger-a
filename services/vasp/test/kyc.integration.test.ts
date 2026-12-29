@@ -9,6 +9,7 @@ import { customerService } from "../src/customers.ts";
 import { wallets } from "../src/db/schema.ts";
 import { VaspStore } from "../src/db/store.ts";
 import { createWalletVault } from "../src/wallet-vault.ts";
+import { factory } from "./account-factory.ts";
 
 const connection = process.env.TEST_VASP_DATABASE_URL;
 const person = {
@@ -30,12 +31,12 @@ test.skipIf(!connection)(
     const a = await openDatabase(connection, "vasp_a", migrations),
       b = await openDatabase(connection, "vasp_b", migrations);
     try {
-      const vault = createWalletVault(Buffer.alloc(32, 8));
+      const vault = createWalletVault(Buffer.alloc(32, 8), factory);
       const store = new VaspStore(a.db, "A", vault);
       const other = new VaspStore(
         b.db,
         "B",
-        createWalletVault(Buffer.alloc(32, 9)),
+        createWalletVault(Buffer.alloc(32, 9), factory),
       );
       const first = await store.createCustomer(person);
       const second = await other.createCustomer(person);
@@ -85,10 +86,13 @@ test.skipIf(!connection)(
           "register",
           id,
         ),
-      ).rejects.toMatchObject({ code: "REGISTRY_PENDING" });
+      ).resolves.toMatchObject({
+        customer: { kycStatus: "registering" },
+        txHash: null,
+      });
       const stored = await store.customer(first.id);
       expect(stored.address).toBeTruthy();
-      expect(stored.kycStatus).toBe("pending");
+      expect(stored.kycStatus).toBe("registering");
       const restarted = new VaspStore(a.db, "A", vault);
       const service = customerService(restarted, chain, intents, 365);
       const updated = await service.mutate(first.id, "register", id);
@@ -114,12 +118,13 @@ test.skipIf(!connection)(
         privateKeyToAccount(
           vault.recover(first.id, stored.address, wallet.encryptedPrivateKey),
         ).address,
-      ).toBe(stored.address);
+      ).toBe(chain.build.mock.calls[0][1]);
+      expect(chain.build.mock.calls[0][1]).not.toBe(stored.address);
       await expect(
         new VaspStore(
           a.db,
           "A",
-          createWalletVault(Buffer.alloc(32, 9)),
+          createWalletVault(Buffer.alloc(32, 9), factory),
         ).verifyWalletKey(),
       ).rejects.toThrow();
       await restarted.verifyWalletKey();
@@ -142,9 +147,21 @@ test.skipIf(!connection)(
         email: "waiting@example.invalid",
       });
       intents.finality.mockResolvedValue(null);
+      const registration = requestId();
+      const retry = () => service.mutate(waiting.id, "register", registration);
+      expect((await retry()).customer.kycStatus).toBe("registering");
+      expect(intents.finality).toHaveBeenLastCalledWith(zeroHash, 0);
+      expect(await store.addresses()).not.toContainEqual(
+        expect.objectContaining({ id: waiting.id }),
+      );
+      await expect(store.rejectCustomer(waiting.id)).rejects.toMatchObject({
+        code: "INVALID_KYC_STATE",
+      });
       await expect(
         service.mutate(waiting.id, "register", requestId()),
-      ).rejects.toMatchObject({ code: "REGISTRY_PENDING" });
+      ).rejects.toMatchObject({ code: "REGISTRY_OPERATION_PENDING" });
+      const pending = await store.nextRegistryRequest();
+      if (!pending) throw Error("Missing registration");
       const freeze = requestId();
       await expect(
         service.mutate(first.id, "suspend", freeze),
@@ -171,6 +188,30 @@ test.skipIf(!connection)(
       await expect(
         service.mutate(first.id, "reinstate", requestId()),
       ).rejects.toMatchObject({ code: "REGISTRY_OPERATION_PENDING" });
+
+      intents.finality.mockResolvedValue({
+        status: "0x1",
+        blockNumber: "0xf",
+        blockHash: zeroHash,
+      });
+      const controller = new AbortController();
+      const polling = service.poll(controller.signal);
+      try {
+        await vi.waitFor(
+          async () => {
+            expect((await store.customer(waiting.id)).kycStatus).toBe(
+              "approved",
+            );
+          },
+          { timeout: 3000 },
+        );
+      } finally {
+        controller.abort();
+        await polling;
+      }
+      await store.settleRegistry(pending);
+      expect((await store.customer(waiting.id)).kycStatus).toBe("approved");
+      expect(await store.nextRegistryRequest()).toBeUndefined();
     } finally {
       await a.close();
       await b.close();

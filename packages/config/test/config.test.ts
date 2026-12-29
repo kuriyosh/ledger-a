@@ -12,6 +12,7 @@ const deployment = {
     gateway: address,
     tokens: [address, address],
     registry: address,
+    ledgerAccountImplementation: address,
     exchangeExecutor: address,
     exchangeRegistry: address,
     mockUsdc: address,

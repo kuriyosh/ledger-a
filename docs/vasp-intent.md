@@ -14,11 +14,13 @@ VASP は UUIDv7 の `requestId` を依頼者、操作種別、依頼内容にひ
 ForwardRequest(address from,address to,uint256 value,uint256 gas,bytes32 prevChainHash,bytes16 requestId,uint48 deadline,bytes data)
 ```
 
-`requestId` は UUID のハイフンを除いた 16 バイト。署名対象のダイジェストが次の取引連鎖ハッシュになる。初期値はゼロで、署名者ごとに全通貨で 1 本を共有する。通常の操作は `to` と `data` で指定する。キャンセルだけは `to` がゼロアドレス、`gas` が 0、`data` が空で、外部コントラクトを呼ばない。どちらも `value` は 0 である。
+`requestId` は UUID のハイフンを除いた 16 バイト。署名対象のダイジェストが次の取引連鎖ハッシュになる。初期値はゼロで、`from` ごとに全通貨で 1 本を共有する。通常の操作は `to` と `data` で指定する。キャンセルだけは `to` がゼロアドレス、`gas` が 0、`data` が空で、外部コントラクトを呼ばない。どちらも `value` は 0 である。
 
-管理通貨を支払う両替では、顧客が `approve`、`exchange` または `exchangeTransfer`、残りの承認枠をゼロにする `approve` をまとめて署名する。両替事業者の自己勘定は、条件の登録時に各通貨の在庫承認枠と `setTerms` を一括で署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。各署名者は `ForwardBatch(address from,bytes32 requestsHash)` に署名する。同じ署名者が複数回登場してもハッシュは 1 回だけ進む。承認だけを取り出して実行することはできない。
+顧客と自己勘定の `from` は署名鍵の EOA ではなく [専用口座](architecture.md#顧客と自己勘定の署名鍵と資産口座) を指す。顧客の両替では `exchange` または `exchangeTransfer` だけを署名し、口座が一時承認と解除を行う。顧客は `executeAll` を使えない。
 
-Mock USDC を支払う顧客は、[両替指図のハッシュ](../packages/shared/src/quote.ts)を nonce に使い、`ReceiveWithAuthorization` にも署名する。受取先は `ExchangeExecutor` に限定する。両替指図のハッシュにはチェーン ID、執行コントラクト、事業者、在庫口座、支払者、最終受取人、通貨ペア、数量条件、期限、乱数を含める。異なる VASP の顧客宛てでは、受取側が同じハッシュを参照 ID とする `ExchangeAttestation` に署名する。送付側はこの承認をオフチェーンで検証し、両替の呼び出しには含めない。
+両替事業者の自己勘定は、条件の登録時に各通貨の在庫承認枠と `setTerms` を一括で署名する。各操作のダイジェストを配列順に連結して Keccak-256 を計算し、これを `requestsHash` とする。自己勘定の鍵で `ForwardBatch(address from,bytes32 requestsHash)` に署名する。すべての操作で同じ `from` と署名を使い、取引連鎖は 1 回だけ進む。承認だけを取り出して実行することはできない。
+
+[両替指図のハッシュ](../packages/shared/src/quote.ts)にはチェーン ID、執行コントラクト、事業者、在庫口座、支払者、最終受取人、通貨ペア、数量条件、期限、乱数を含める。異なる VASP の顧客宛てでは、受取側が同じハッシュを参照 ID とする `ExchangeAttestation` に署名する。送付側はこの承認をオフチェーンで検証し、両替の呼び出しには含めない。
 
 ## Gateway への提出
 
@@ -33,7 +35,7 @@ VASP はこの依頼とダイジェスト `intentHash`、署名、`input` を自
 | 記録 | 照合する内容 |
 | --- | --- |
 | `ledgera_ackIntent` | VASP の署名と Gateway の受領署名。同じ依頼への再応答は元の記録を返す。 |
-| `ledgera_rejectIntent` | Gateway の署名付き拒否理由、事前実行の起点となる確定ブロック、ガス上限。 |
+| `ledgera_rejectIntent` | Gateway の署名付き拒否理由、事前実行の起点となる最新 L2 ブロック、ガス上限。 |
 | `ledgera_submitIntent` | Gateway が署名した生取引、取引ハッシュと依頼の対応、送信元の所属、Forwarder の直前ハッシュ。 |
 | `ledgera_getIntent` | `intentHash` または `(vaspId, requestId)` で受領と処理結果を照会する。 |
 | `ledgera_getReceipt` | 受付通番、受付時刻、直前の受付ハッシュ、送信者、署名、生取引を確認する。 |
@@ -50,6 +52,6 @@ VASP は受付証の署名と取引ハッシュを検証し、生取引から復
 
 `GET /vasp/v1/audit/intents` は監査専用の Bearer キーを要求し、署名済みの依頼を UUID 順に最大 1,000 件返す。続きは最後の依頼 ID を `?after=<requestId>` に指定する。この並び順はページ取得用であり、実行順の証明には使わない。
 
-OP Stack では、拒否された依頼の署名期限を確定ブロックの時刻が過ぎた後、監査専用の `GET /vasp/v1/audit/intents/:id/rejection` から元の calldata を取得できる。期限前は保留とし、署名済みの呼び出しは返さない。Auditor は依頼のハッシュとガス上限を確認し、拒否証明のブロックで同じ呼び出しを再実行して理由を照合する。
+OP Stack では、拒否された依頼の署名期限を Finalized ブロックの時刻が過ぎた後、監査専用の `GET /vasp/v1/audit/intents/:id/rejection` から元の calldata を取得できる。それまでは署名済みの呼び出しを返さない。Auditor は拒否・期限切れの根拠となるブロックが Finalized に達するまで検証を保留し、その後に正規チェーンとの一致を再確認する。Auditor は依頼のハッシュとガス上限を確認し、拒否証明のブロックで同じ呼び出しを再実行して理由を照合する。
 
 [Auditor](../services/auditor/src/intents.ts) は VASP の署名と Sequencer の `ledgera_getIntentLog`、署名付き受付証を照合する。受領後も未提出の依頼や、受付証に対応する提出記録の欠落を調べる。VASP 内でしか記録していない依頼の削除や、異なる署名者の受付前の順番は検証できない。
