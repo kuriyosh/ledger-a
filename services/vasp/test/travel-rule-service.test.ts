@@ -35,7 +35,6 @@ const deployment: Deployment = {
     gateway: sender,
     tokens: [token, token],
     registry: token,
-    ledgerAccountImplementation: token,
     exchangeExecutor: token,
     exchangeRegistry: token,
     mockUsdc: token,
@@ -316,9 +315,9 @@ test("rechecks both customer accounts at funding and limits each signed call to 
   const chain = swapChain(client, deployment, reader);
   await expect(chain.funding(wire)).resolves.toMatchObject({ eligible: true });
   const plan = await chain.plan(payer, wire, requestId, message.expiry);
-  expect(plan.requests.map((request) => request.deadline)).toEqual([
-    message.expiry,
-  ]);
+  expect(plan.requests.map((request) => request.deadline)).toEqual(
+    Array(3).fill(message.expiry),
+  );
   const external = await chain.plan(
     payer,
     { ...wire, takerToken: deployment.contracts.mockUsdc },

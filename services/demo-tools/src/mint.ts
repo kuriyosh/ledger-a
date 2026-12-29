@@ -6,7 +6,6 @@ import { ServiceError } from "@ledgera/shared/errors";
 import { finalizedReplacement } from "@ledgera/shared/finalized-nonce";
 import type { rawSequencer } from "@ledgera/shared/sequencer";
 import { logService } from "@ledgera/shared/server";
-import { settlement } from "@ledgera/shared/settlement";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   type Address,
@@ -60,7 +59,7 @@ export function mintChain(
   return {
     client,
     finalized: async () =>
-      (await client.getBlock({ blockTag: settlement.blockTag })).number,
+      (await client.getBlock({ blockTag: "finalized" })).number,
     async verify() {
       if ((await client.getChainId()) !== deployment.chainId)
         throw new Error("Demo chain ID differs from the deployment");
@@ -117,7 +116,6 @@ export function mintChain(
     async receipt(hash: Hex) {
       try {
         const result = await client.getTransactionReceipt({ hash });
-        if (result.transactionHash !== hash) return;
         const finalized = result.blockNumber <= (await this.finalized());
         if (
           (await client.getBlock({ blockNumber: result.blockNumber })).hash ===
@@ -145,7 +143,7 @@ export function mintChain(
         {
           finalized: () =>
             client.getBlock({
-              blockTag: settlement.blockTag,
+              blockTag: "finalized",
               includeTransactions: true,
             }),
           body: (blockHash) =>

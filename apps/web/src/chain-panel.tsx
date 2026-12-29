@@ -268,10 +268,6 @@ function Network({ status }: { status?: ChainStatus }) {
   });
   return (
     <>
-      <p className="small-note">
-        決済は L2 での実行成功時に確定します。Finalized は L1
-        での確定を示します。
-      </p>
       <dl className="network-list">
         <div>
           <dt>取り込み済み</dt>

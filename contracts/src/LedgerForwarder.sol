@@ -4,8 +4,7 @@ pragma solidity 0.8.28;
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
-import {LedgerAccount} from "./LedgerAccount.sol";
-import {IKycRegistry, AccountKind, AccountStatus} from "./interfaces/IKycRegistry.sol";
+import {IKycRegistry, AccountStatus} from "./interfaces/IKycRegistry.sol";
 
 contract LedgerForwarder is EIP712 {
     struct ForwardRequestData {
@@ -83,10 +82,9 @@ contract LedgerForwarder is EIP712 {
         return registry.isActive(request.from);
     }
 
-    function _signed(ForwardRequestData calldata request, bytes32 digest) private view returns (bool) {
+    function _signed(ForwardRequestData calldata request, bytes32 digest) private pure returns (bool) {
         (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, request.signature);
-        address key = registry.accountSigner(request.from);
-        return err == ECDSA.RecoverError.NoError && signer == (key == address(0) ? request.from : key);
+        return err == ECDSA.RecoverError.NoError && signer == request.from;
     }
 
     function verify(ForwardRequestData calldata request) external view returns (bool) {
@@ -98,29 +96,21 @@ contract LedgerForwarder is EIP712 {
     function _advance(ForwardRequestData calldata request, bytes32 digest) private {
         if (request.value != 0 || request.requestId == 0) revert InvalidRequest();
         if (request.deadline < block.timestamp) revert ExpiredRequest(request.deadline);
-        if (!_eligible(request)) revert SignerNotAllowed(request.from);
+        if (!_eligible(request)) revert SignerNotAllowed(request.from); // kyc ステータスチェック
         bytes32 expected = chainHashes[request.from];
-        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash);
-        if (!_signed(request, digest)) revert InvalidSignature();
+        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash); // チェーンハッシュの更新
+        if (!_signed(request, digest)) revert InvalidSignature(); // 署名の正当性
         chainHashes[request.from] = digest;
     }
 
     function _call(ForwardRequestData calldata request) private {
+        if (!_trusted(request.to)) revert UntrustedTarget(request.to);
+        bytes memory input = abi.encodePacked(request.data, request.from); // 呼び出しデータの末尾に署名者のアドレスを付与 (ERC-2771 準拠)
+        uint256 gasLimit = request.gas;
         address target = request.to;
-        if (!_trusted(target)) revert UntrustedTarget(target);
-        bytes memory input;
-        if (registry.accountSigner(request.from) != address(0)) {
-            input = abi.encodeCall(LedgerAccount.spend, (target, request.data));
-            target = request.from;
-        } else {
-            input = abi.encodePacked(request.data, request.from);
-        }
-        _invoke(target, input, request.gas);
-    }
-
-    function _invoke(address target, bytes memory input, uint256 gasLimit) private {
         // A relayer must not be able to silently reduce the signed gas budget under EIP-150.
         assembly ("memory-safe") {
+            // 外部コントラクトを呼び出し
             let ok := call(gasLimit, target, 0, add(input, 32), mload(input), 0, 0)
             if iszero(ok) {
                 let p := mload(0x40)
@@ -136,8 +126,8 @@ contract LedgerForwarder is EIP712 {
     }
 
     function execute(ForwardRequestData calldata request) external {
-        _requireGateway();
-        _advance(request, hashRequest(request));
+        _requireGateway();      // gateway からのアクセスのみ許可
+        _advance(request, hashRequest(request)); //
         // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
         _emit(request);
@@ -152,19 +142,16 @@ contract LedgerForwarder is EIP712 {
     function executeAll(ForwardRequestData[] calldata requests) external {
         _requireGateway();
         if (requests.length < 2 || requests.length > 4) revert InvalidRequest();
-        address account = requests[0].from;
-        bool inventory = registry.accountSigner(account) != address(0);
-        if (inventory && registry.kindOf(account) != AccountKind.VASP_TREASURY) revert InvalidRequest();
+        // The temporary allowance and its reset must not be executable outside the signed batch.
         for (uint256 i; i < requests.length; ++i) {
             ForwardRequestData calldata r = requests[i];
             if (
                 r.value != 0 || r.to == address(0) || r.requestId != requests[0].requestId
-                    || r.deadline != requests[0].deadline || (inventory && r.from != account)
+                    || r.deadline != requests[0].deadline
             ) revert InvalidRequest();
             uint256 first;
             while (requests[first].from != r.from) ++first;
             if (first == i) {
-                if (!inventory && registry.accountSigner(r.from) != address(0)) revert InvalidRequest();
                 _advance(r, hashBatch(requests, r.from));
                 _emit(r);
             } else if (
@@ -174,16 +161,6 @@ contract LedgerForwarder is EIP712 {
                 revert InvalidRequest();
             }
         }
-        for (uint256 i; i < requests.length; ++i) {
-            ForwardRequestData calldata r = requests[i];
-            if (inventory) {
-                // External tokens need not trust the forwarder. Only the registered holder can approve them.
-                bytes memory input =
-                    abi.encodeCall(LedgerAccount.configureInventory, (r.to, r.data, i + 1 == requests.length));
-                _invoke(account, input, r.gas);
-            } else {
-                _call(r);
-            }
-        }
+        for (uint256 i; i < requests.length; ++i) _call(requests[i]);
     }
 }

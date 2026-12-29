@@ -665,9 +665,6 @@ function Account({
         </button>
       </div>
       <ErrorNotice error={me.error} />
-      {me.data?.kycStatus === "provisional" && (
-        <p className="notice">登録が確定すると、送金や両替を利用できます。</p>
-      )}
       {ready && me.data?.address && (
         <>
           <WalletBalances

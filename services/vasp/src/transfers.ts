@@ -1,7 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import type { openDatabase } from "@ledgera/shared/db";
 import { logService } from "@ledgera/shared/server";
-import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   bytesToHex,
@@ -43,7 +42,7 @@ export function transferService(
     const known = await store.trackedBlock(position.blockNumber);
     if (!known) {
       if (
-        (await chain.block({ blockTag: settlement.blockTag })).number <
+        (await chain.block({ blockTag: "finalized" })).number <
         position.blockNumber
       )
         return false;
@@ -150,7 +149,7 @@ export function transferService(
       logService(
         "vasp",
         "error",
-        "Canonical Forwarder event was not found in its receipt",
+        "Finalized Forwarder event was not found in its receipt",
         null,
         {
           id: row.id,
@@ -285,7 +284,7 @@ export function transferService(
   }
 
   async function track() {
-    const latest = await chain.block({ blockTag: settlement.blockTag });
+    const latest = await chain.block({ blockTag: "finalized" });
     const checkpoint = await store.trackedTip();
     if (
       checkpoint &&
@@ -293,7 +292,7 @@ export function transferService(
         (checkpoint.number === latest.number &&
           checkpoint.hash !== latest.hash))
     )
-      throw new Error("Sequencer tip conflicts with settled transfers");
+      throw new Error("Sequencer tip conflicts with finalized transfers");
     const base = checkpoint?.number ?? chain.startBlock - 1n;
     const maximum = base + 32n;
     const end = latest.number < maximum ? latest.number : maximum;
@@ -305,10 +304,7 @@ export function transferService(
           : await chain.block({ blockNumber: number });
       if (parent && block.parentHash !== parent)
         throw new Error("L2 changed while scanning transfers");
-      const events = await chain.events(block.hash);
-      if ((await chain.block({ blockNumber: number })).hash !== block.hash)
-        throw new Error("L2 changed while reading transfer events");
-      await store.saveBlock(block, events);
+      await store.saveBlock(block, await chain.events(block.hash));
       parent = block.hash;
     }
     await store.prune(end);
@@ -365,7 +361,14 @@ export function transferService(
   }
 
   async function sweep(signal: AbortSignal) {
-    await track();
+    try {
+      await track();
+    } catch (error) {
+      if (!signal.aborted)
+        logService("vasp", "error", "Transfer scan did not advance", null, {
+          errorName: error instanceof Error ? error.name : "Error",
+        });
+    }
 
     const pending = await store.pending(cursor, batchSize);
     cursor = pending.length === batchSize ? pending.at(-1)?.id : undefined;

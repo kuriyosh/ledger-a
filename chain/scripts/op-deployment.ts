@@ -100,10 +100,6 @@ export async function initialize(
       exchangeRegistry: getContractAddress({ from: admin, nonce: 8n }),
       exchangeExecutor: getContractAddress({ from: admin, nonce: 9n }),
       mockUsdc: getContractAddress({ from: admin, nonce: 10n }),
-      ledgerAccountImplementation: getContractAddress({
-        from: admin,
-        nonce: 12n,
-      }),
       forwarder: getContractAddress({ from: admin, nonce: 4n }),
       salt: `0x${randomBytes(32).toString("hex")}` as Hex,
     },
@@ -236,7 +232,7 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
   const currencyRegistry = create(currency, registry);
   const exchangeRegistry = create(market, currencyRegistry, ledgerForwarder);
   const exchangeExecutor = create(executor, exchangeRegistry, ledgerForwarder);
-  const mockUsdc = create(external, address("ISSUER"));
+  const mockUsdc = create(external, address("ISSUER"), ledgerForwarder);
   assert.deepEqual(
     { exchangeRegistry, exchangeExecutor, mockUsdc },
     {
@@ -246,12 +242,6 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     },
   );
   assert.equal(create(await artifact("ReceiptLog"), receiptSigner), receiptLog);
-  const implementationAccount = create(
-    await artifact("LedgerAccount"),
-    exchangeExecutor,
-  );
-  assert.equal(implementationAccount, relay.ledgerAccountImplementation);
-  call(registry, kyc, "enableLedgerAccounts", implementationAccount);
   call(currencyRegistry, currency, "setCurrency", mockUsdc, 2);
   for (const target of [JPYLA, USDLA]) {
     call(currencyRegistry, currency, "setCurrency", target, 1);

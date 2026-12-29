@@ -2,10 +2,12 @@
 pragma solidity 0.8.28;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
+import {Context} from "@openzeppelin/contracts/utils/Context.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
-contract MockUSDC is ERC20, EIP712 {
+contract MockUSDC is ERC20, ERC2771Context, EIP712 {
     bytes32 private constant RECEIVE_TYPEHASH = keccak256(
         "ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
     );
@@ -17,7 +19,11 @@ contract MockUSDC is ERC20, EIP712 {
     error InvalidAuthorization();
     error NotIssuer();
 
-    constructor(address issuer_) ERC20("Mock USDC", "USDC") EIP712("Mock USDC", "2") {
+    constructor(address issuer_, address forwarder)
+        ERC20("Mock USDC", "USDC")
+        ERC2771Context(forwarder)
+        EIP712("Mock USDC", "2")
+    {
         issuer = issuer_;
     }
 
@@ -62,5 +68,17 @@ contract MockUSDC is ERC20, EIP712 {
             revert InvalidAuthorization();
         }
         authorizationState[authorizer][nonce] = true;
+    }
+
+    function _msgSender() internal view override(Context, ERC2771Context) returns (address) {
+        return ERC2771Context._msgSender();
+    }
+
+    function _msgData() internal view override(Context, ERC2771Context) returns (bytes calldata) {
+        return ERC2771Context._msgData();
+    }
+
+    function _contextSuffixLength() internal view override(Context, ERC2771Context) returns (uint256) {
+        return ERC2771Context._contextSuffixLength();
     }
 }
