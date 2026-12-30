@@ -7,7 +7,7 @@ const artifacts = {
   ledgerForwarderAbi: "LedgerForwarder",
   exchangeExecutorAbi: "ExchangeExecutor",
   exchangeRegistryAbi: "ExchangeRegistry",
-  currencyRegistryAbi: "CurrencyRegistry",
+  contractRegistryAbi: "ContractRegistry",
   mockUsdcAbi: "MockUSDC",
   consortiumSafeAbi: "GnosisSafeL2",
 } as const;

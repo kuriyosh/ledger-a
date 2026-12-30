@@ -30,7 +30,7 @@ const deployment = {
     USDLA: address,
     exchangeExecutor: address,
     exchangeRegistry: address,
-    currencyRegistry: address,
+    contractRegistry: address,
     mockUsdc: address,
     consortiumSafe: address,
   },

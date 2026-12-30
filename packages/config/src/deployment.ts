@@ -43,7 +43,7 @@ export const deploymentSchema = z
       USDLA: address,
       exchangeExecutor: address,
       exchangeRegistry: address,
-      currencyRegistry: address,
+      contractRegistry: address,
       mockUsdc: address,
       consortiumSafe: address,
     }),

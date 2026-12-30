@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AccountKind, IKycRegistry} from "./interfaces/IKycRegistry.sol";
-import {CurrencyRegistry} from "./CurrencyRegistry.sol";
+import {ContractRegistry} from "./ContractRegistry.sol";
 
 contract ExchangeRegistry is ERC2771Context {
     struct Terms {
@@ -24,8 +24,9 @@ contract ExchangeRegistry is ERC2771Context {
         bool isActive;
     }
 
-    CurrencyRegistry public immutable currencies;
+    ContractRegistry public immutable contractRegistry;
     IKycRegistry public immutable registry;
+    address private immutable _exchangeExecutor;
     mapping(uint32 vaspId => mapping(address tokenIn => mapping(address tokenOut => Terms))) private _terms;
 
     event TermsChanged(uint32 indexed vaspId, address indexed tokenIn, address indexed tokenOut, Terms terms);
@@ -34,15 +35,18 @@ contract ExchangeRegistry is ERC2771Context {
     error Unavailable();
     error InvalidAmount();
 
-    constructor(CurrencyRegistry currencies_, address forwarder) ERC2771Context(forwarder) {
-        currencies = currencies_;
-        registry = currencies_.registry();
+    constructor(ContractRegistry contractRegistry_, address forwarder, address exchangeExecutor_)
+        ERC2771Context(forwarder)
+    {
+        _exchangeExecutor = exchangeExecutor_;
+        contractRegistry = contractRegistry_;
+        registry = contractRegistry_.registry();
     }
 
-    function _check(uint32 id, address inventory) private view {
+    function _checkInventory(uint32 id, address inventory) private view {
         if (
-            !registry.canExchange(id) || !registry.isHolder(inventory)
-                || registry.kindOf(inventory) != AccountKind.VASP_TREASURY || registry.vaspOf(inventory) != id
+            !registry.canExchange(id) || registry.kindOf(inventory) != AccountKind.VASP_TREASURY
+                || registry.vaspOf(inventory) != id
         ) {
             revert InvalidInventory(inventory);
         }
@@ -51,12 +55,12 @@ contract ExchangeRegistry is ERC2771Context {
     function setTerms(Offer[] calldata offers) external {
         address inventory = _msgSender();
         uint32 id = registry.vaspOf(inventory);
-        _check(id, inventory);
+        _checkInventory(id, inventory);
         if (offers.length == 0) revert InvalidTerms();
         for (uint256 i; i < offers.length; ++i) {
             Offer calldata o = offers[i];
             if (o.isActive) {
-                currencies.requirePair(o.tokenIn, o.tokenOut);
+                contractRegistry.requirePair(o.tokenIn, o.tokenOut);
                 if (o.validUntil <= block.timestamp || o.rateNumerator == 0 || o.rateDenominator == 0) {
                     revert InvalidTerms();
                 }
@@ -76,11 +80,13 @@ contract ExchangeRegistry is ERC2771Context {
         view
         returns (address inventory, uint256 amountIn, uint256 amountOut)
     {
-        currencies.requirePair(tokenIn, tokenOut);
+        contractRegistry.requirePair(tokenIn, tokenOut);
         Terms storage t = _terms[id][tokenIn][tokenOut];
         if (!t.isActive || block.timestamp > t.validUntil) revert Unavailable();
         inventory = t.inventoryAddress;
-        _check(id, inventory);
+        _checkInventory(id, inventory);
+        // Executor は見積もりの在庫口座が検査済みの注文と一致する場合だけ決済する。
+        if (msg.sender != _exchangeExecutor && !registry.isHolder(inventory)) revert InvalidInventory(inventory);
         if (exactOutput) {
             amountOut = amount;
             amountIn = Math.mulDiv(amount, t.rateDenominator, t.rateNumerator, Math.Rounding.Ceil);

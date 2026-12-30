@@ -159,19 +159,19 @@ await withPostgres(async (databaseUrl) => {
         roles.VASP_A_ADMIN_PRIVATE_KEY as Hex,
       );
       const { reader } = registryChain(deployment, url, signerA, 1);
-      const query = {
+      const update = {
         signer: signerA,
         to: deployment.contracts.kycRegistry,
         gas: 100000n,
         data: encodeFunctionData({
           abi: kycRegistryAbi,
-          functionName: "vaspOf",
-          args: [signerA.address],
+          functionName: "setVaspEndpoint",
+          args: ["http://vasp-a:8621"],
         }),
       };
       const batch = await reader.signBatch(
         requestId(),
-        [query, query],
+        [update, update],
         Math.floor(Date.now() / 1000) + 120,
       );
       assert.notEqual(batch.requests[0].prevChainHash, zeroHash);

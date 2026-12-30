@@ -1,4 +1,8 @@
-import { ledgerForwarderAbi, ledgerTokenAbi } from "@ledgera/abis";
+import {
+  contractRegistryAbi,
+  ledgerForwarderAbi,
+  ledgerTokenAbi,
+} from "@ledgera/abis";
 import {
   type Address,
   encodeAbiParameters,
@@ -15,7 +19,7 @@ export const address = (index: number) =>
 export const contracts = {
   exchangeExecutor: address(1),
   exchangeRegistry: address(21),
-  currencyRegistry: address(22),
+  contractRegistry: address(22),
   mockUsdc: address(23),
   consortiumSafe: address(2),
   kycRegistry: address(4),
@@ -78,6 +82,54 @@ test("decodes known calls, Forwarder signers, and ABI amounts with full precisio
     },
   });
   expect(() => JSON.stringify(result)).not.toThrow();
+});
+
+test("identifies checker registration and the checker used by the Forwarder", () => {
+  const checker = address(30);
+  const target = contracts.JPYLA;
+  const decode = decoder(contracts);
+  const registration = decode({
+    type: 2,
+    from: contracts.consortiumSafe,
+    to: contracts.contractRegistry,
+    input: encodeFunctionData({
+      abi: contractRegistryAbi,
+      functionName: "setContract",
+      args: [target, 1, checker, true],
+    }),
+    logs: [],
+  });
+  expect(registration).toMatchObject({
+    kind: "REGISTRY_UPDATE",
+    call: { contract: "ContractRegistry", args: { target, checker } },
+  });
+  const args = {
+    requestId: "0x00000000000000000000000000000001",
+    target,
+    checker,
+  } as const;
+  const topics = encodeEventTopics({
+    abi: ledgerForwarderAbi,
+    eventName: "AmlCheckPassed",
+    args,
+  });
+  const result = decode({
+    type: 2,
+    from: address(12),
+    to: contracts.ledgerForwarder,
+    input: "0x",
+    logs: [
+      {
+        address: contracts.ledgerForwarder,
+        topics: topics.filter((topic) => typeof topic === "string"),
+        data: "0x",
+        logIndex: 0,
+      },
+    ],
+  });
+  expect(result.events).toEqual([
+    { contract: "ledgerForwarder", name: "AmlCheckPassed", logIndex: 0, args },
+  ]);
 });
 
 test("only recognizes ERC20 events emitted by the deployed tokens", () => {

@@ -1,6 +1,6 @@
 import { decodeErrorResult, type Hex, toHex } from "viem";
 import {
-  currencyRegistryAbi,
+  contractRegistryAbi,
   exchangeExecutorAbi,
   exchangeRegistryAbi,
   kycRegistryAbi,
@@ -24,7 +24,7 @@ function reason(data?: Hex): RejectionCode {
           ...kycRegistryAbi,
           ...exchangeExecutorAbi,
           ...exchangeRegistryAbi,
-          ...currencyRegistryAbi,
+          ...contractRegistryAbi,
           ...mockUsdcAbi,
           ...ledgerForwarderAbi,
         ],
@@ -37,6 +37,7 @@ function reason(data?: Hex): RejectionCode {
           return "INSUFFICIENT_AVAILABLE_BALANCE";
         case "AccountFrozen":
           return "ACCOUNT_FROZEN";
+        case "AmlCheckFailed":
         case "AccountNotEligible":
         case "SignerNotAllowed":
           return "ACCOUNT_NOT_ELIGIBLE";

@@ -52,25 +52,54 @@ flowchart TB
   S -->|事業者の管理| K
   F -->|レート登録| E[ExchangeRegistry]
   X --> E
-  X --> C[CurrencyRegistry]
+  F -->|呼び出し先の確認| C[ContractRegistry]
+  S -->|登録・停止| C
+  F -->|実行前の検査| A[IAmlChecker]
+  A --> K
+  E --> C
+  X --> C
   X --> T
   X --> U[Mock USDC]
-  X --> K
-  T --> K
+  X -->|口座種別・所属| K
+  T -->|発行・強制移転| K
 ```
 
 | コントラクト | 責務 |
 | --- | --- |
 | `KycRegistry` | 本人確認済み口座の許可リスト。事業者・権限・署名鍵と、口座の所属・種別・登録状態・期限を管理する。 |
 | [`Blocklist`](../contracts/src/Blocklist.sol) | コンソーシアムがアドレス単位で遮断・解除する。KYC 登録前でも遮断でき、登録の失効や所属変更では解除されない。 |
-| `CurrencyRegistry` | 通貨アドレスごとに管理通貨か外部通貨か、取り扱いを許可するかを管理する。 |
+| [ContractRegistry](../contracts/src/ContractRegistry.sol) | コントラクトごとに種別（管理通貨・外部通貨・業務コントラクト）、有効状態、AML 検査を担当する Checker を管理する。両替には有効な通貨だけを使える。 |
 | `ExchangeRegistry` | 両替事業者と方向別の通貨ペアごとにレート、有効期限、在庫アドレス、受付状態を管理する。 |
-| `LedgerForwarder` | 共通 Gateway からの依頼に限り、署名者、操作内容、期限、直前の取引連鎖ハッシュを検証する。成功した業務操作とキャンセルを記録する。 |
-| `LedgerToken` | 管理通貨（JPYLA・USDLA）の発行、焼却、移転、保有資格の検査、口座・残高の凍結、強制移転、一時停止と権限管理を担う。 |
+| `LedgerForwarder` | 共通 Gateway からの依頼に限り、署名者、操作内容、期限、直前の取引連鎖ハッシュを検証する。各操作の実行前に登録済みの Checker を呼ぶ。成功した業務操作とキャンセルを記録する。 |
+| `LedgerToken` | 管理通貨（JPYLA・USDLA）の発行、焼却、移転、口座・残高の凍結、強制移転、一時停止と権限管理を担う。 |
 | `ExchangeExecutor` | 本人宛ての両替と第三者宛ての異通貨送金で、両通貨の移転を 1 件の取引で執行する。 |
 | `ConsortiumSafe` | 事業者の権限付与や口座遮断など、コンソーシアムの操作に構成員 3 人中 2 人の承認を求める。 |
 
 口座の登録状態は `KycRegistry.getAccount`、顧客・自己勘定の KYC 資格は `isVerified`、遮断の有無は `Blocklist.isBlocked` で確認する。取引の可否は、遮断も含めて判定する `KycRegistry.isActive`（署名者）と `isHolder`（保有者）で確認する。Indexer も登録状態の `status` と遮断の有無を示す `blocked` を分けて返す。
+
+### 代理送信時の AML 検査
+
+コンソーシアムは `ContractRegistry.setContract` で呼び出し先と Checker を登録する。登録内容を変更すると、署名済みで未執行の依頼にも実行時点の設定が適用される。通貨を停止すると、代理送信と両替の両方に使えなくなる。
+
+[LedgerForwarder](../contracts/src/LedgerForwarder.sol) は呼び出し先が有効で、かつ自分を信頼していることを確認し、[IAmlChecker.check](../contracts/src/interfaces/IAmlChecker.sol) に署名者・呼び出し先・署名済みの操作データを渡す。Checker が `true` を返した場合だけ操作を実行する。
+
+| Checker | 検査対象 |
+| --- | --- |
+| [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) | `transfer` と `transferFrom` では残高を移す両口座の保有資格と遮断状態。`approve` では署名者の保有資格、承認先が両替執行コントラクトであること、承認額が無制限でないこと。 |
+| [ExchangeAmlChecker](../contracts/src/ExchangeAmlChecker.sol) | 両替・異通貨送金の支払人と署名者の一致、支払人・在庫口座・受取人の保有資格と遮断状態。 |
+| [RegistryAmlChecker](../contracts/src/RegistryAmlChecker.sol) | 口座管理と接続先変更では VASP 管理者と許可された操作、交換条件の登録では署名者の保有資格。対象口座の停止や失効は遮断後も可能。 |
+
+VASP は `LedgerForwarder` 経由で送金・承認・交換条件の登録を行う。`LedgerToken` と `ExchangeRegistry` は、信頼する Forwarder 経由では署名者を、それ以外では呼び出し元を操作主体とする。
+
+`LedgerToken.transfer`・`approve`・`transferFrom` と `ExchangeRegistry.setTerms` はコントラクトを直接呼び出すこともできる。その場合、Forwarder の署名検証・取引連鎖ハッシュの更新・AML 検査は行われず、保有資格や遮断状態は検査されない。通常の受付 RPC では顧客や VASP の口座からの直接送信を受け付けない。
+
+`LedgerToken` は通常の移転で一時停止・凍結・利用可能残高を確認する。発行と強制移転は Agent が直接実行するため、`LedgerToken` が受取口座の保有資格と遮断状態を検査する。
+
+`ExchangeExecutor` は `LedgerForwarder` 経由の注文だけを受け付ける。支払人と受取人が顧客であること、注文の在庫口座が見積もりと一致することを確認する。`ExchangeRegistry` は両替権限と在庫口座の種別・所属を常に確認し、`ExchangeExecutor` 以外からの見積もりでは在庫口座の保有資格と遮断状態も検査する。読み取り専用の `quote` は直接呼び出せる。
+
+`executeAll` でも各操作の直前に検査する。1 件でも拒否されれば、先行操作、取引連鎖ハッシュの更新、イベントをすべて取り消す。成功時は `AmlCheckPassed` に依頼 ID・呼び出し先・Checker が残る。資産を動かさない宛先ゼロのキャンセルでは Checker を呼ばない。
+
+この検査は台帳上の口座情報を使う。氏名の監視リスト照合と高額入金の検知は、入金後に受取側 VASP が行う。
 
 ## 取引を検査する箇所
 
@@ -82,7 +111,7 @@ flowchart TB
 | Gateway が受領したとき | 依頼元、署名、操作権限、期限、重複、費用上限。先行取引の取り込みを待って事前実行する。 | 拒否理由を署名付きで返す。Sequencer の受付通番は付かない。 |
 | Sequencer が受け付けるとき | 外側の署名、送信元の許可、チェーン ID、EVM nonce、ガス、必要資金、取引の重複 | 受付証を発行しない。 |
 | op-reth に提出するとき | 送信元の資格、nonce、ガス代などを検査する。 | 受付済みの取引が送れない場合は後続の処理を止め、同じ生取引で再試行する。 |
-| EVM 実行中 | Forwarder の署名・ハッシュ、当事者の資格、凍結、交換条件、在庫、引き出し枠 | Revert では資産移転やハッシュ更新を取り消す。失敗レシートが残り、外側の nonce とガスは消費する。 |
+| EVM 実行中 | Forwarder の署名・ハッシュ、呼び出し先の登録と AML 検査、当事者の資格、凍結、交換条件、在庫、引き出し枠 | Revert では資産移転やハッシュ更新を取り消す。失敗レシートが残り、外側の nonce とガスは消費する。 |
 
 ### 口座停止とトラベルルール
 

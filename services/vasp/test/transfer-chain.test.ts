@@ -96,7 +96,7 @@ function reader(
       blocklist: wrapper,
       exchangeExecutor: wrapper,
       exchangeRegistry: wrapper,
-      currencyRegistry: wrapper,
+      contractRegistry: wrapper,
       mockUsdc: wrapper,
       consortiumSafe: wrapper,
     },

@@ -7,6 +7,8 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC2771Context} from "@openzeppelin/contracts/metatx/ERC2771Context.sol";
 import {Test} from "forge-std/Test.sol";
 
+import {ContractRegistry} from "../src/ContractRegistry.sol";
+import {IAmlChecker} from "../src/interfaces/IAmlChecker.sol";
 import {KycRegistry} from "../src/KycRegistry.sol";
 import {LedgerForwarder} from "../src/LedgerForwarder.sol";
 import {AccountKind, IKycRegistry, VaspStatus} from "../src/interfaces/IKycRegistry.sol";
@@ -39,7 +41,14 @@ contract ForwardedToken is ERC20, ERC2771Context {
     }
 }
 
-contract LedgerForwarderTest is Test {
+contract RejectChecker is IAmlChecker {
+    function check(address, address, bytes calldata) external pure returns (bool) {
+        return false;
+    }
+}
+
+contract LedgerForwarderTest is Test, IAmlChecker {
+    ContractRegistry private targets;
     uint256 private constant SIGNER_KEY = 3;
     address private constant VASP_ADMIN = address(0xA1);
     address private constant SPENDER = address(0xB2);
@@ -59,14 +68,77 @@ contract LedgerForwarderTest is Test {
         registry.registerVasp(1, VASP_ADMIN, VASP_ADMIN, "VASP A", "", 1);
         vm.prank(VASP_ADMIN);
         registry.registerAccount(signer, AccountKind.CUSTOMER, 0);
-        forwarder = new LedgerForwarder(address(registry), address(this));
+        targets = new ContractRegistry(registry);
+        forwarder = new LedgerForwarder(targets, address(this));
         token = new ForwardedToken(address(forwarder));
+        targets.setContract(address(token), ContractRegistry.Kind.APPLICATION, this, true);
+    }
+
+    function check(address from, address, bytes calldata data) external view returns (bool) {
+        return from == signer && data.length >= 4;
+    }
+
+    function testConsortiumControlsRegistrationAndSuspension() public {
+        address target = address(token);
+        vm.expectRevert(abi.encodeWithSelector(IKycRegistry.NotConsortium.selector, signer));
+        vm.prank(signer);
+        targets.setContract(target, ContractRegistry.Kind.APPLICATION, this, false);
+        vm.expectPartialRevert(ContractRegistry.InvalidChecker.selector);
+        targets.setContract(target, ContractRegistry.Kind.APPLICATION, IAmlChecker(signer), true);
+        vm.expectPartialRevert(ContractRegistry.InvalidContract.selector);
+        targets.setContract(signer, ContractRegistry.Kind.APPLICATION, this, true);
+        vm.expectPartialRevert(ContractRegistry.InvalidContract.selector);
+        targets.setContract(target, ContractRegistry.Kind.NONE, this, true);
+
+        LedgerForwarder.ForwardRequestData memory request =
+            _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, 2000);
+        targets.setContract(target, ContractRegistry.Kind.APPLICATION, this, false);
+        assertFalse(forwarder.verify(request));
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.UntrustedTarget.selector, target));
+        forwarder.execute(request);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
+        assertEq(token.lastSender(), address(0));
+    }
+
+    function testExecutionUsesLatestCheckerEvenAfterSignature() public {
+        LedgerForwarder.ForwardRequestData memory request =
+            _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, 2000);
+        assertTrue(forwarder.verify(request));
+        RejectChecker reject = new RejectChecker();
+        targets.setContract(address(token), ContractRegistry.Kind.APPLICATION, reject, true);
+        assertFalse(forwarder.verify(request));
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.AmlCheckFailed.selector, address(token), reject));
+        forwarder.execute(request);
+        assertEq(token.lastSender(), address(0));
+        targets.setContract(address(token), ContractRegistry.Kind.APPLICATION, this, true);
+        forwarder.execute(request);
+        assertEq(token.lastSender(), signer);
+    }
+
+    function testCheckerFailureRejectsAndPreservesHash() public {
+        LedgerForwarder.ForwardRequestData memory request =
+            _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, 2000);
+        bytes memory call = abi.encodeCall(IAmlChecker.check, (signer, address(token), request.data));
+        bytes memory failure =
+            abi.encodeWithSelector(LedgerForwarder.AmlCheckFailed.selector, address(token), address(this));
+        vm.mockCallRevert(address(this), call, hex"1234");
+        assertFalse(forwarder.verify(request));
+        vm.expectRevert(failure);
+        forwarder.execute(request);
+        vm.mockCall(address(this), call, abi.encode(uint256(2)));
+        assertFalse(forwarder.verify(request));
+        vm.expectRevert(failure);
+        forwarder.execute(request);
+        assertEq(forwarder.chainHashes(signer), bytes32(0));
+        assertEq(token.lastSender(), address(0));
     }
 
     function testUsesTheSignerAsSenderAndAdvancesChainHash() public {
         LedgerForwarder.ForwardRequestData memory request =
             _request(SIGNER_KEY, abi.encodeCall(ForwardedToken.record, ()), 0, uint48(block.timestamp));
         assertTrue(forwarder.verify(request));
+        vm.expectEmit(address(forwarder));
+        emit LedgerForwarder.AmlCheckPassed(request.requestId, address(token), address(this));
         forwarder.execute(request);
         assertEq(token.lastSender(), signer);
         assertEq(forwarder.chainHashes(signer), forwarder.hashRequest(request));
@@ -113,6 +185,7 @@ contract LedgerForwarderTest is Test {
 
         valid.data = original;
         valid.to = address(registry);
+        targets.setContract(valid.to, ContractRegistry.Kind.APPLICATION, this, true);
         valid = _signed(SIGNER_KEY, valid);
         vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.UntrustedTarget.selector, address(registry)));
         forwarder.execute(valid);
@@ -194,6 +267,7 @@ contract LedgerForwarderTest is Test {
 
         address target = vm.parseJsonAddress(json, ".message.to");
         vm.etch(target, address(new ForwardedToken(verifier)).code);
+        targets.setContract(target, ContractRegistry.Kind.APPLICATION, this, true);
         LedgerForwarder.ForwardRequestData memory request = LedgerForwarder.ForwardRequestData({
             from: vm.parseJsonAddress(json, ".message.from"),
             to: target,
@@ -223,6 +297,10 @@ contract LedgerForwarderTest is Test {
         vm.expectPartialRevert(LedgerForwarder.InvalidChainHash.selector);
         forwarder.execute(second);
         forwarder.execute(first);
+        assertFalse(forwarder.verify(second));
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.UntrustedTarget.selector, second.to));
+        forwarder.execute(second);
+        targets.setContract(second.to, ContractRegistry.Kind.APPLICATION, this, true);
         assertTrue(forwarder.verify(second));
         uint256 snap = vm.snapshotState();
         forwarder.execute(second);

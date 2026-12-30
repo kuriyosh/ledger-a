@@ -1,7 +1,7 @@
 import {
   blocklistAbi,
   consortiumSafeAbi,
-  currencyRegistryAbi,
+  contractRegistryAbi,
   exchangeExecutorAbi,
   exchangeRegistryAbi,
   kycRegistryAbi,
@@ -62,7 +62,7 @@ export type Event = {
 const abis: Record<Contract, Abi> = {
   exchangeExecutor: exchangeExecutorAbi,
   exchangeRegistry: exchangeRegistryAbi,
-  currencyRegistry: currencyRegistryAbi,
+  contractRegistry: contractRegistryAbi,
   mockUsdc: mockUsdcAbi,
   consortiumSafe: consortiumSafeAbi,
   kycRegistry: kycRegistryAbi,
@@ -75,7 +75,7 @@ const abis: Record<Contract, Abi> = {
 const labels: Record<Contract, string> = {
   exchangeExecutor: "ExchangeExecutor",
   exchangeRegistry: "ExchangeRegistry",
-  currencyRegistry: "CurrencyRegistry",
+  contractRegistry: "ContractRegistry",
   mockUsdc: "MockUSDC",
   consortiumSafe: "ConsortiumSafe",
   kycRegistry: "KycRegistry",
@@ -137,7 +137,9 @@ function kind(
   )
     return "SWAP";
   const registry = (item: { contract?: Contract }) =>
-    item.contract === "kycRegistry" || item.contract === "blocklist";
+    item.contract === "kycRegistry" ||
+    item.contract === "blocklist" ||
+    item.contract === "contractRegistry";
   if (
     events.some(registry) ||
     calls.some((item) => registry(item) && item.mutates)

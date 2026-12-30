@@ -142,8 +142,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
             _requireNotFrozen(from);
             _requireNotFrozen(to);
             _requireUnfrozenBalance(from, amount);
-            _requireHolder(from);
-            _requireHolder(to);
         }
         super._update(from, to, amount);
     }
