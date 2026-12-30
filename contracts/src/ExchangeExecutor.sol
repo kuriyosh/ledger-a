@@ -80,7 +80,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
     }
 
     function _customer(address account) private view returns (bool) {
-        return registry.isHolder(account) && registry.kindOf(account) == AccountKind.CUSTOMER;
+        return registry.kindOf(account) == AccountKind.CUSTOMER;
     }
 
     function _execute(Order calldata o, bytes calldata authorization) private {
@@ -89,7 +89,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
             !isTrustedForwarder(msg.sender) || o.payer != _msgSender() || !_customer(o.payer) || executed[digest]
                 || o.deadline < block.timestamp || o.limit == 0
         ) revert InvalidOrder();
-        if (!_customer(o.recipient)) revert InvalidRecipient();
+        if (o.recipient != o.payer && !_customer(o.recipient)) revert InvalidRecipient();
         (address inventory, uint256 amountIn, uint256 amountOut) =
             market.quote(o.vaspId, o.tokenIn, o.tokenOut, o.exactOutput, o.amount);
         if (o.inventory != inventory) revert InvalidOrder();

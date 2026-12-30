@@ -226,6 +226,7 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     "JPYLA",
     registry,
     ledgerForwarder,
+    relay.exchangeExecutor,
     admin.address,
   );
   const USDLA = create(
@@ -234,10 +235,16 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     "USDLA",
     registry,
     ledgerForwarder,
+    relay.exchangeExecutor,
     admin.address,
   );
   assert.deepEqual([JPYLA, USDLA], relay.tokens);
-  const exchangeRegistry = create(market, contractRegistry, ledgerForwarder);
+  const exchangeRegistry = create(
+    market,
+    contractRegistry,
+    ledgerForwarder,
+    relay.exchangeExecutor,
+  );
   const exchangeExecutor = create(executor, exchangeRegistry, ledgerForwarder);
   const mockUsdc = create(external, address("ISSUER"), ledgerForwarder);
   assert.deepEqual(

@@ -30,7 +30,8 @@ contract ExchangeExecutorTest is Test {
     address constant ADMIN = address(0xA1);
     address constant BANK = address(0xB1);
     address constant DEALER = address(0xC1);
-    address constant INVENTORY = address(0xD1);
+    uint256 constant INVENTORY_KEY = 5;
+    address immutable INVENTORY = vm.addr(INVENTORY_KEY);
     address constant RECIPIENT = address(0xE1);
     uint256 constant CUSTOMER_KEY = 3;
     uint256 constant TR_KEY = 4;
@@ -57,8 +58,10 @@ contract ExchangeExecutorTest is Test {
         registry.registerAccount(INVENTORY, AccountKind.VASP_TREASURY, 0);
         targets = new ContractRegistry(registry);
         forwarder = new LedgerForwarder(targets, address(this));
-        market = new ExchangeRegistry(targets, address(forwarder));
+        address expectedExecutor = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+        market = new ExchangeRegistry(targets, address(forwarder), expectedExecutor);
         executor = new ExchangeExecutor(market, address(forwarder));
+        assertEq(address(executor), expectedExecutor);
         tokenChecker = new TokenAmlChecker(registry, address(executor));
         targets.setContract(
             address(executor), ContractRegistry.Kind.APPLICATION, new ExchangeAmlChecker(registry), true
@@ -80,7 +83,7 @@ contract ExchangeExecutorTest is Test {
     }
 
     function _token(string memory name) private returns (LedgerToken t) {
-        t = new LedgerToken(name, name, address(registry), address(forwarder), address(this));
+        t = new LedgerToken(name, name, address(registry), address(forwarder), address(executor), address(this));
         t.addAgent(address(this));
         targets.setContract(address(t), ContractRegistry.Kind.MANAGED_CURRENCY, tokenChecker, true);
     }
@@ -165,6 +168,57 @@ contract ExchangeExecutorTest is Test {
         (,, uint256 received) = market.quote(3, address(yen), address(usd), false, amount);
         assertEq(received, amount * 2 / 3);
         assertEq(cost, (amount * 3 + 1) / 2);
+    }
+
+    function testExchangeChecksInventoryAndRecipientOnlyOnce() public {
+        ExchangeExecutor.Order memory o = _order();
+        o.recipient = RECIPIENT;
+        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o);
+        // 支払人は払出承認・交換・承認解除の各操作で 1 回ずつ検査する。
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (customer)), 3);
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (INVENTORY)), 1);
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (RECIPIENT)), 1);
+        forwarder.executeAll(calls);
+        assertEq(usd.balanceOf(RECIPIENT), 100);
+    }
+
+    function testSelfExchangeChecksCustomerOncePerOperation() public {
+        LedgerForwarder.ForwardRequestData[] memory calls = _batch(_order());
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (customer)), 3);
+        forwarder.executeAll(calls);
+        assertEq(usd.balanceOf(customer), 100);
+    }
+
+    function testForwardedTermsCheckInventoryOnce() public {
+        ExchangeRegistry.Offer[] memory offers = new ExchangeRegistry.Offer[](1);
+        offers[0] = ExchangeRegistry.Offer(address(yen), address(usd), 1, 150, 2000, true);
+        LedgerForwarder.ForwardRequestData memory request =
+            _request(address(market), abi.encodeCall(ExchangeRegistry.setTerms, (offers)));
+        request.from = INVENTORY;
+        request.signature = _sign(INVENTORY_KEY, forwarder.hashRequest(request));
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (INVENTORY)), 1);
+        forwarder.execute(request);
+        assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 150);
+    }
+
+    function testEligibleTreasuryIsNotACustomerRecipient() public {
+        ExchangeExecutor.Order memory o = _order();
+        o.recipient = INVENTORY;
+        LedgerForwarder.ForwardRequestData[] memory calls = _batch(o);
+        vm.expectRevert(ExchangeExecutor.InvalidRecipient.selector);
+        forwarder.executeAll(calls);
+    }
+
+    function testBlockedInventoryRejectedByCheckerAndDirectMarketCalls() public {
+        LedgerForwarder.ForwardRequestData[] memory calls = _batch(_order());
+        registry.blocklist().blockAccount(INVENTORY, bytes32(0));
+        vm.expectPartialRevert(LedgerForwarder.AmlCheckFailed.selector);
+        forwarder.executeAll(calls);
+        bytes memory denied = abi.encodeWithSelector(ExchangeRegistry.InvalidInventory.selector, INVENTORY);
+        vm.expectRevert(denied);
+        market.quote(3, address(yen), address(usd), false, 16000);
+        vm.expectRevert(denied);
+        _publish(address(yen), 1, 160);
     }
 
     function testSlippageAndOneChainStep() public {

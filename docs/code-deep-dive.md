@@ -172,7 +172,7 @@ POST /v1/treasury/:vasp/issue          services/demo-tools/src/index.ts
 1. ハンドラは VASP、通貨、金額、操作を識別する `requestId` を確かめ、[`services/demo-tools/src/treasury.ts:81`](../services/demo-tools/src/treasury.ts#L81) の `issue` を呼ぶ。`issue` は、[resume](../services/demo-tools/src/mint.ts#L256) で同じ ID の発行記録を探す。通貨・金額・宛先が一致すれば保存した取引の処理を再開し、異なれば `MINT_KEY_CONFLICT` を返す。
 2. 自己勘定が未登録なら、`issue` は所属 VASP の [POST /internal/treasury](../services/vasp/src/treasury.ts#L35) に `action: "register"` を送る。VASP は管理者鍵で自己勘定の登録を依頼する。`issue` は登録簿で自己勘定の種別・所属・有効性を確認してから [mintService.submit](../services/demo-tools/src/mint.ts#L260) を呼ぶ。[mint](../services/demo-tools/src/mint.ts#L74) が `LedgerToken.mint(自己勘定, 金額)` の呼び出しを作り、[build](../services/demo-tools/src/mint.ts#L84) が発行体の鍵で署名する。
 3. `submit` は署名済み取引とハッシュをデモ用 DB に保存し、[`services/demo-tools/src/mint.ts:191`](../services/demo-tools/src/mint.ts#L191) の `settle` を呼ぶ。`settle` は [`packages/shared/src/sequencer.ts:74`](../packages/shared/src/sequencer.ts#L74) の `submit` で Sequencer の `POST /rpc` に送り（フロー 7）、チェーンの実行結果に応じて記録を `confirmed` か `failed` に更新する。
-4. チェーンでは [`contracts/src/LedgerToken.sol:75`](../contracts/src/LedgerToken.sol#L75) の `mint` が動く。呼び出せるのは発行権限を持つアドレスだけである。残高を増やす前に、[`contracts/src/LedgerToken.sol:131`](../contracts/src/LedgerToken.sol#L131) の `_update` が発行先の保有資格と凍結の有無を確かめる。
+4. チェーンでは [`contracts/src/LedgerToken.sol:56`](../contracts/src/LedgerToken.sol#L56) の `mint` が動く。呼び出せるのは発行権限を持つアドレスだけである。残高を増やす前に、[`contracts/src/LedgerToken.sol:134`](../contracts/src/LedgerToken.sol#L134) の `_update` が発行先の保有資格と凍結の有無を確かめる。
 
 発行体が宛先を直接指定する [POST /v1/issuer/mint](../services/demo-tools/src/index.ts#L67) は [USDLA のみ](../services/demo-tools/src/treasury.ts#L211)を扱う。JPYLA は自己勘定へ発行してから顧客に振り替える。
 
@@ -195,7 +195,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 2. VASP の [POST /internal/treasury](../services/vasp/src/treasury.ts#L35) はデモ用トークンと依頼内容を確認する。保存済みの依頼があれば再署名せずに結果を照会する。新規の依頼なら、振替先が自社の有効な顧客であることを確かめる。
 3. VASP は指定された通貨の `transfer` に自己勘定の鍵で署名し、署名付き代理送信依頼を DB に保存する。
 4. Gateway が事前実行し、成功した場合のみ外側の取引に署名する。
-5. チェーンでは [`contracts/src/LedgerForwarder.sol:150`](../contracts/src/LedgerForwarder.sol#L150) の `execute` が [`contracts/src/LedgerForwarder.sol:115`](../contracts/src/LedgerForwarder.sol#L115) の `_advance` を呼ぶ。`_advance` は依頼の署名者（自己勘定）の資格と直前のハッシュを検証する。続いて `_call` が [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) で両口座を検査し、署名者の名義でトークンの `transfer` を呼ぶ。トークン側では [`contracts/src/LedgerToken.sol:131`](../contracts/src/LedgerToken.sol#L131) の `_update` が、送り手と受け手の保有資格を確かめてから残高を移す。
+5. チェーンでは [`contracts/src/LedgerForwarder.sol:150`](../contracts/src/LedgerForwarder.sol#L150) の `execute` が [`contracts/src/LedgerForwarder.sol:115`](../contracts/src/LedgerForwarder.sol#L115) の `_advance` を呼ぶ。`_advance` は依頼の署名者（自己勘定）の資格と直前のハッシュを検証する。続いて `_call` が [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) で両口座を検査し、署名者の名義でトークンの `transfer` を呼ぶ。トークン側では [`contracts/src/LedgerToken.sol:134`](../contracts/src/LedgerToken.sol#L134) の `_update` が、一時停止・凍結・利用可能残高を確かめてから残高を移す。
 6. VASP は最長 8 秒間、取引の確定を待つ。成功時は `confirmed` と取引ハッシュ、結果が不明なら `PENDING`（HTTP 503）を返す。
 
 **テスト**　[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で両 VASP に発行し、同じキーで再送しても重複発行されないことを確かめる。[`chain/scripts/e2e-local.ts`](../chain/scripts/e2e-local.ts) で自己勘定から顧客に振り替え、両方の残高を照合する。
@@ -271,7 +271,7 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 11. `tr_approved` なら [approvalExpiry](../services/vasp/src/travel-rules.ts#L432) が依頼内容、受取側の署名鍵と承認期限を再確認する。`route` は受付ログの末尾の次の通番を、再開時の検索開始位置として取得する。
 12. [TransferStore.prepare](../services/vasp/src/db/transfers.ts#L278) は、残高を取得する確定ブロックで両口座の資格、所属、承認の要否を再確認する。受取人の所属が変わっていれば署名しない。確定残高から凍結額と同じ通貨の[予約額](../services/vasp/src/db/pending.ts#L52)を引く。支払える場合は [plan](../services/vasp/src/transfer-chain.ts#L185) が `transfer` の呼び出しを作る。依頼の期限は 5 分後と承認期限のうち早い方にする。[sign](../services/vasp/src/transfer-chain.ts#L86) が顧客の鍵で署名し、[reserve](../services/vasp/src/db/pending.ts#L73) が支払額を予約する。署名済み依頼、検索開始位置、次の署名に使うハッシュは同じ DB トランザクションで保存する。
 13. 新規の依頼は [sequencerRelay.forward](../services/vasp/src/sequencer-relay.ts#L93) から Gateway に送る（[フロー 7](#7-sequencer-の受付)）。再開時は [find](../services/vasp/src/sequencer-relay.ts#L124) で同じ呼び出しデータを持つ受付証を探し、なければ確定結果を調べてから再送する。受付証があれば `txHash` と `receiptSeq` を保存して `submitted` にする。応答が不明なら状態を変えずに次の処理を待つ。
-14. チェーンでは [`contracts/src/LedgerForwarder.sol:150`](../contracts/src/LedgerForwarder.sol#L150) の `execute` が、署名者である顧客の資格と直前の取引連鎖ハッシュを確かめる。呼び出し先に登録された [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) が送金元・送金先の保有資格と遮断状態を検査し、合格した場合だけ顧客の名義でトークンを呼ぶ。[LedgerToken._update](../contracts/src/LedgerToken.sol#L131) が保有資格と凍結を確かめて残高を移す。トラベルルールの承認署名は VASP が保管し、Gateway やチェーンには渡さない。
+14. チェーンでは [`contracts/src/LedgerForwarder.sol:150`](../contracts/src/LedgerForwarder.sol#L150) の `execute` が、署名者である顧客の資格と直前の取引連鎖ハッシュを確かめる。呼び出し先に登録された [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) が送金元・送金先の保有資格と遮断状態を検査し、合格した場合だけ顧客の名義でトークンを呼ぶ。[LedgerToken._update](../contracts/src/LedgerToken.sol#L134) が一時停止・凍結・利用可能残高を確かめて残高を移す。トラベルルールの承認署名は VASP が保管し、Gateway やチェーンには渡さない。
 
 ### 結果を確かめる
 
@@ -321,16 +321,16 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 ### 交換条件の登録と見積もり
 
-1. 両替事業者が[管理画面](../apps/web/src/swap-history.tsx#L131)から [POST /v1/admin/swaps/settings](../services/vasp/src/http.ts#L336) を呼ぶ。[configure](../services/vasp/src/quotes.ts#L98) は 3 通貨の在庫に対する `approve` と [ExchangeRegistry.setTerms](../contracts/src/ExchangeRegistry.sol#L51) を自己勘定の鍵でまとめて署名する。交換条件は方向別に 6 組あり、有効期間は 24 時間。登録時には両替権限、自己勘定の資格、[通貨の組み合わせ](../contracts/src/ContractRegistry.sol#L49)を確認する。
+1. 両替事業者が[管理画面](../apps/web/src/swap-history.tsx#L131)から [POST /v1/admin/swaps/settings](../services/vasp/src/http.ts#L336) を呼ぶ。[configure](../services/vasp/src/quotes.ts#L98) は 3 通貨の在庫に対する `approve` と [ExchangeRegistry.setTerms](../contracts/src/ExchangeRegistry.sol#L55) を自己勘定の鍵でまとめて署名する。交換条件は方向別に 6 組あり、有効期間は 24 時間。登録時には両替権限、自己勘定の資格、[通貨の組み合わせ](../contracts/src/ContractRegistry.sol#L49)を確認する。
 2. [acquire](../services/vasp/src/quotes.ts#L170) は同じ確定ブロックの交換条件と受取人の資格を調べる。`vaspId` を省略すると自社の条件を使い、`recipient` を省略すると本人宛てになる。他社の顧客宛てなら受取人の氏名も必要になる。
-3. [ExchangeRegistry.quote](../contracts/src/ExchangeRegistry.sol#L74) は、支払額（`sellAmount`）を固定すると受取額を切り捨て、受取額（`buyAmount`）を固定すると支払額を切り上げる。[SwapStore.quote](../services/vasp/src/db/swaps.ts#L46) は見積もりを `quoted` で保存する。期限は最長 10 分で、交換条件の有効期限を超えない。
+3. [ExchangeRegistry.quote](../contracts/src/ExchangeRegistry.sol#L78) は、支払額（`sellAmount`）を固定すると受取額を切り捨て、受取額（`buyAmount`）を固定すると支払額を切り上げる。[SwapStore.quote](../services/vasp/src/db/swaps.ts#L46) は見積もりを `quoted` で保存する。期限は最長 10 分で、交換条件の有効期限を超えない。
 4. [SwapStore.submit](../services/vasp/src/db/swaps.ts#L94) は見積もりの期限と同じ顧客の未完了の送金・交換を確認し、`quoteId` に `requestId` を対応付ける。送金と違い、交換はこの時点で `submitted` になる。まだ署名も Sequencer の受付も済んでいない場合がある。`receiptSeq` に通番が入っていれば、VASP は受付証を確認済みである。
 
 ### 署名と約定
 
 5. [process](../services/vasp/src/swaps.ts#L104) は支払人と受取人の所属 VASP が異なる場合に [exchangeApprovalExpiry](../services/vasp/src/travel-rules.ts#L256) で受取側の承認を得る。両替指図から再計算したハッシュを、見積時に保存したハッシュと承認電文の参照 ID の両方に照らして確認する。両替事業者の個別承認は求めない。
 6. [funding](../services/vasp/src/swap-chain.ts#L41) で両口座の資格、所属と支払人の利用可能残高を確認し、[plan](../services/vasp/src/swap-chain.ts#L71) が支払通貨に応じて署名済み依頼を作る。JPYLA・USDLA は支払上限までの `approve`、交換、`approve(0)` を [executeAll](../contracts/src/LedgerForwarder.sol#L164) で一括実行する。Mock USDC の場合は、両替指図のハッシュを nonce とする `ReceiveWithAuthorization` の署名を交換の呼び出しに添える。
-7. 本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L72) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L77) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L86) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。異なる VASP の顧客間では、受取額が指図と一致することも確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると在庫や承認枠の変更も含めて全体が巻き戻る。
+7. [ExchangeAmlChecker](../contracts/src/ExchangeAmlChecker.sol) が支払人・在庫口座・受取人の保有資格と遮断状態を検査する。本人宛ての [exchange](../contracts/src/ExchangeExecutor.sol#L72) と第三者宛ての [exchangeTransfer](../contracts/src/ExchangeExecutor.sol#L77) は、どちらも [_execute](../contracts/src/ExchangeExecutor.sol#L86) で現在の条件から金額を再計算する。支払上限または最低受取額を満たすことを確かめる。異なる VASP の顧客間では、受取額が指図と一致することも確認する。その後、支払通貨を自己勘定へ、受取通貨を受取人へ移す。片方でも失敗すると在庫や承認枠の変更も含めて全体が巻き戻る。
 8. [settle](../services/vasp/src/swaps.ts#L26) は [swapChain.receipt](../services/vasp/src/swap-chain.ts#L137) で提出した呼び出しデータと `ChainHashUpdated`、`Exchanged` を照合する。確定後、実際の支払額と受取額を `settledIn`、`settledOut` に保存する。
 
 **テスト**　[コントラクトテスト](../contracts/test/ExchangeExecutor.t.sol)で丸め、権限、承認の再利用と失敗時の巻き戻しを、[E2E](../e2e/swaps.ts)でレート変更、他社を指定した異通貨送金と外部通貨の両替を確認する。
@@ -444,10 +444,11 @@ VASP の `deliver` は応答が不明なら `ledgera_getIntent` で結果を照�
 | 代理送信の受付 | [changeIntent](../chain/execution/sequencer.ts) が L2 の最新状態を確認する。通常の送金で `KycRegistry.getMembership` が署名者を無効または遮断中と判定すれば `SENDER_NOT_ALLOWED` で提出を拒否する | 署名者の所属・種別・状態。自己勘定からの振替では宛先も検査する |
 | Sequencer の受付 | [`chain/execution/sequencer.ts`](../chain/execution/sequencer.ts) の `validate`。`SENDER_NOT_ALLOWED` を返す | 外側の取引の送信者 |
 | L2 への送信 | フォーク版 op-reth が登録状態を検査する。拒否された場合は後続の受付を止める | 外側の取引の送信者 |
-| 代理送信の実行 | [`contracts/src/LedgerForwarder.sol:96`](../contracts/src/LedgerForwarder.sol#L96) の `_advance`。`SignerNotAllowed` で失敗する | 依頼に署名した顧客 |
-| 資産の移転 | [`contracts/src/LedgerToken.sol:157`](../contracts/src/LedgerToken.sol#L157) の `_update`。[`contracts/src/KycRegistry.sol:236`](../contracts/src/KycRegistry.sol#L236) の `isHolder` を読み、`AccountNotEligible` で失敗する | 送り手と受け手 |
+| 代理送信の実行 | [`contracts/src/LedgerForwarder.sol:115`](../contracts/src/LedgerForwarder.sol#L115) の `_advance`。`SignerNotAllowed` で失敗する | 依頼に署名した顧客 |
+| 代理送金・両替 | [TokenAmlChecker](../contracts/src/TokenAmlChecker.sol) または [ExchangeAmlChecker](../contracts/src/ExchangeAmlChecker.sol) が拒否すると `AmlCheckFailed` で失敗する | 送り手と受け手。両替では在庫口座も検査する |
+| トークンの直接送金 | [LedgerToken._update](../contracts/src/LedgerToken.sol#L134)。[`contracts/src/KycRegistry.sol:236`](../contracts/src/KycRegistry.sol#L236) の `isHolder` を読み、`AccountNotEligible` で失敗する | 送り手と受け手 |
 
-例外は[資産を動かさないキャンセル](../contracts/src/LedgerForwarder.sol#L77)である。宛先がゼロでガス指定もデータもなければ、登録済みの署名者は遮断後もハッシュを進められる。未登録のアドレスは使えない。
+例外は[資産を動かさないキャンセル](../contracts/src/LedgerForwarder.sol#L95)である。宛先がゼロでガス指定もデータもなければ、登録済みの署名者は遮断後もハッシュを進められる。未登録のアドレスは使えない。
 
 **テスト**　[`services/vasp/test/aml-rules.test.ts:4`](../services/vasp/test/aml-rules.test.ts#L4) は顧客からの入金に対するアラートの判定を、[`contracts/test/KycRegistry.t.sol:333`](../contracts/test/KycRegistry.t.sol#L333) は遮断された管理者による登録の拒否を確かめる。
 

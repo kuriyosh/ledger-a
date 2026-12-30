@@ -20,6 +20,6 @@ contract ExchangeAmlChecker is IAmlChecker {
         }
         (ExchangeExecutor.Order memory order,) = abi.decode(data[4:], (ExchangeExecutor.Order, bytes));
         return signer == order.payer && registry.isHolder(order.payer) && registry.isHolder(order.inventory)
-            && registry.isHolder(order.recipient);
+            && (order.recipient == order.payer || registry.isHolder(order.recipient));
     }
 }

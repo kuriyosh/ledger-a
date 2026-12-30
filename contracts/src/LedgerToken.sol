@@ -23,6 +23,7 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     error AccountNotEligible(address account);
 
     IKycRegistry private immutable _registry;
+    address private immutable _exchangeExecutor;
 
     mapping(address account => bool authorized) private _agents;
     mapping(address account => bool frozen) private _frozenAccounts;
@@ -41,9 +42,11 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         string memory symbol_,
         address registry_,
         address trustedForwarder_,
+        address exchangeExecutor_,
         address owner_
     ) ERC20(name_, symbol_) ERC2771Context(trustedForwarder_) Ownable(owner_) {
         _registry = IKycRegistry(registry_);
+        _exchangeExecutor = exchangeExecutor_;
     }
 
     function decimals() public pure override returns (uint8) {
@@ -142,8 +145,11 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
             _requireNotFrozen(from);
             _requireNotFrozen(to);
             _requireUnfrozenBalance(from, amount);
-            _requireHolder(from);
-            _requireHolder(to);
+            // ERC-2771 の _msgSender() は署名者を返すため、検査済みの経路は実際の呼び出し元で区別する。
+            if (!isTrustedForwarder(msg.sender) && msg.sender != _exchangeExecutor) {
+                _requireHolder(from);
+                _requireHolder(to);
+            }
         }
         super._update(from, to, amount);
     }

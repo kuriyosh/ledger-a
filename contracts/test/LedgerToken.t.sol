@@ -52,7 +52,7 @@ contract LedgerTokenTest is Test {
 
         ContractRegistry targets = new ContractRegistry(registry);
         forwarder = new LedgerForwarder(targets, address(this));
-        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(this));
+        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(0), address(this));
         targets.setContract(
             address(token), ContractRegistry.Kind.MANAGED_CURRENCY, new TokenAmlChecker(registry, OUTSIDER), true
         );
@@ -239,6 +239,26 @@ contract LedgerTokenTest is Test {
         forwarder.execute(transfer);
         assertEq(token.balanceOf(alice), 990);
         assertEq(token.balanceOf(CAROL), 10);
+    }
+
+    function testForwardedTransferChecksEachHolderOnce() public {
+        LedgerForwarder.ForwardRequestData memory transfer = _signRequest(abi.encodeCall(IERC20.transfer, (BOB, 10)));
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (alice)), 1);
+        vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (BOB)), 1);
+        forwarder.execute(transfer);
+        assertEq(token.balanceOf(BOB), 10);
+    }
+
+    function testDirectTransferFromChecksHolderEvenWithAllowanceAndAppendedSigner() public {
+        vm.prank(alice);
+        token.approve(OUTSIDER, 10);
+        registry.blocklist().blockAccount(BOB, bytes32(0));
+        vm.prank(OUTSIDER);
+        (bool ok, bytes memory reason) = address(token)
+            .call(abi.encodePacked(abi.encodeCall(IERC20.transferFrom, (alice, BOB, 10)), address(forwarder)));
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSelector(LedgerToken.AccountNotEligible.selector, BOB));
+        assertEq(token.allowance(alice, OUTSIDER), 10);
     }
 
     function testForwarderChecksRecipientAndTransferFromOwner() public {
