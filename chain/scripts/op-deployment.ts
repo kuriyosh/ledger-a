@@ -226,7 +226,6 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     "JPYLA",
     registry,
     ledgerForwarder,
-    relay.exchangeExecutor,
     admin.address,
   );
   const USDLA = create(
@@ -235,7 +234,6 @@ export async function deploy(dir: string, url: string, opAdminKey: Hex) {
     "USDLA",
     registry,
     ledgerForwarder,
-    relay.exchangeExecutor,
     admin.address,
   );
   assert.deepEqual([JPYLA, USDLA], relay.tokens);

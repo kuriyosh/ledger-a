@@ -82,7 +82,7 @@ contract ExchangeExecutorTest is Test {
     }
 
     function _token(string memory name) private returns (LedgerToken t) {
-        t = new LedgerToken(name, name, address(registry), address(forwarder), address(executor), address(this));
+        t = new LedgerToken(name, name, address(registry), address(forwarder), address(this));
         t.addAgent(address(this));
         targets.setContract(address(t), ContractRegistry.Kind.MANAGED_CURRENCY, tokenChecker, true);
     }
@@ -214,13 +214,18 @@ contract ExchangeExecutorTest is Test {
         assertEq(usd.balanceOf(customer), 100);
     }
 
-    function testOnlyForwardedTermsCanChangeRate() public {
+    function testDirectTermsRequireDealerInventory() public {
         ExchangeRegistry.Offer[] memory offers = _offers(address(yen), 1, 150);
-        vm.expectRevert(abi.encodeWithSelector(ExchangeRegistry.UnauthorizedCaller.selector, INVENTORY));
+        vm.expectRevert(abi.encodeWithSelector(ExchangeRegistry.InvalidInventory.selector, customer));
+        vm.prank(customer);
+        market.setTerms(offers);
+
         vm.prank(INVENTORY);
         market.setTerms(offers);
-        assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 160);
+        assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 150);
+    }
 
+    function testForwardedTermsCheckInventoryOnce() public {
         vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (INVENTORY)), 1);
         _publish(address(yen), 1, 150);
         assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 150);

@@ -39,7 +39,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 代理送信前 | A は自社 DB で佐藤さんの本人確認が済んでいるか、登録簿で田中さんが JPYLA を保有できるかを調べます。Gateway が送信前に取引を試しに実行します。 | 送信しません。受付番号は付きません。 |
 | 受付時 | [受付サービス](../chain/execution/sequencer.ts)が署名と取引連鎖ハッシュを検査し、Gateway の支払い口座が `relayers` に含まれ、登録が有効で遮断されていないことを確認します。 | 受付を拒否し、受付証を発行しません。 |
-| 送金の実行中 | 台帳上のプログラム（スマートコントラクト）が[佐藤さんの署名、資格、直前のハッシュ](../contracts/src/LedgerForwarder.sol#L115)、[送金元と送金先の保有資格・遮断状態](../contracts/src/TokenAmlChecker.sol)、[凍結状態と利用可能残高](../contracts/src/LedgerToken.sol#L155)を確認します。 | 取引は失敗（Revert）としてブロックに残り、残高は移りません。 |
+| 送金の実行中 | 台帳上のプログラム（スマートコントラクト）が[佐藤さんの署名、資格、直前のハッシュ](../contracts/src/LedgerForwarder.sol#L115)、[送金元と送金先の保有資格・遮断状態](../contracts/src/TokenAmlChecker.sol)、[凍結状態と利用可能残高](../contracts/src/LedgerToken.sol#L131)を確認します。 | 取引は失敗（Revert）としてブロックに残り、残高は移りません。 |
 
 ## 受付順の確認
 

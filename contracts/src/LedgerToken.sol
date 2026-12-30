@@ -16,7 +16,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     event AgentAdded(address indexed agent);
     event AgentRemoved(address indexed agent);
 
-    error UnauthorizedCaller(address caller);
     error NotAgent(address caller);
     error AccountFrozen(address account);
     error InsufficientUnfrozenBalance(address account, uint256 available, uint256 needed);
@@ -24,7 +23,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     error AccountNotEligible(address account);
 
     IKycRegistry private immutable _registry;
-    address private immutable _exchangeExecutor;
 
     mapping(address account => bool authorized) private _agents;
     mapping(address account => bool frozen) private _frozenAccounts;
@@ -43,11 +41,9 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         string memory symbol_,
         address registry_,
         address trustedForwarder_,
-        address exchangeExecutor_,
         address owner_
     ) ERC20(name_, symbol_) ERC2771Context(trustedForwarder_) Ownable(owner_) {
         _registry = IKycRegistry(registry_);
-        _exchangeExecutor = exchangeExecutor_;
     }
 
     function decimals() public pure override returns (uint8) {
@@ -130,26 +126,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
 
     function version() external pure returns (string memory) {
         return "1";
-    }
-
-    function _requireForwarder() private view {
-        // ERC-2771 の _msgSender() は署名者なので、検査を通った経路の判定には使えない。
-        if (!isTrustedForwarder(msg.sender)) revert UnauthorizedCaller(msg.sender);
-    }
-
-    function transfer(address to, uint256 value) public override returns (bool) {
-        _requireForwarder();
-        return super.transfer(to, value);
-    }
-
-    function approve(address spender, uint256 value) public override returns (bool) {
-        _requireForwarder();
-        return super.approve(spender, value);
-    }
-
-    function transferFrom(address from, address to, uint256 value) public override returns (bool) {
-        if (msg.sender != _exchangeExecutor) _requireForwarder();
-        return super.transferFrom(from, to, value);
     }
 
     function _update(address from, address to, uint256 amount) internal override {

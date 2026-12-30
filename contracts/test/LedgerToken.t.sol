@@ -55,7 +55,7 @@ contract LedgerTokenTest is Test {
 
         ContractRegistry targets = new ContractRegistry(registry);
         forwarder = new LedgerForwarder(targets, address(this));
-        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), EXECUTOR, address(this));
+        token = new LedgerToken("JPYLA", "JPYLA", address(registry), address(forwarder), address(this));
         targets.setContract(
             address(token), ContractRegistry.Kind.MANAGED_CURRENCY, new TokenAmlChecker(registry, EXECUTOR), true
         );
@@ -118,20 +118,26 @@ contract LedgerTokenTest is Test {
         assertEq(token.balanceOf(TREASURY), 60);
     }
 
-    function testDirectTransferAndApprovalRejectedEvenForExecutor() public {
-        address[3] memory callers = [alice, ISSUER, EXECUTOR];
-        for (uint256 i; i < callers.length; ++i) {
-            bytes memory denied = abi.encodeWithSelector(LedgerToken.UnauthorizedCaller.selector, callers[i]);
-            vm.startPrank(callers[i]);
-            vm.expectRevert(denied);
-            token.transfer(BOB, 1);
-            vm.expectRevert(denied);
-            token.approve(EXECUTOR, 10);
-            vm.stopPrank();
-            assertEq(token.allowance(callers[i], EXECUTOR), 0);
-        }
-        assertEq(token.balanceOf(alice), 1000);
-        assertEq(token.balanceOf(BOB), 0);
+    function testDirectTransfersAndApprovalsUseCaller() public {
+        vm.startPrank(alice);
+        token.transfer(BOB, 10);
+        token.approve(CAROL, 15);
+        vm.stopPrank();
+        vm.prank(CAROL);
+        token.transferFrom(alice, BOB, 12);
+
+        assertEq(token.balanceOf(alice), 978);
+        assertEq(token.balanceOf(BOB), 22);
+        assertEq(token.allowance(alice, CAROL), 3);
+        assertEq(forwarder.chainHashes(alice), bytes32(0));
+    }
+
+    function testDirectTransferRespectsFreeze() public {
+        vm.prank(ISSUER);
+        token.setAddressFrozen(BOB, true);
+        vm.expectRevert(abi.encodeWithSelector(LedgerToken.AccountFrozen.selector, BOB));
+        vm.prank(alice);
+        token.transfer(BOB, 1);
     }
 
     function testPartialAndFullFreezes() public {
@@ -254,13 +260,13 @@ contract LedgerTokenTest is Test {
         assertEq(token.balanceOf(BOB), 10);
     }
 
-    function testDirectTransferFromRejectedEvenWithAppendedSigner() public {
+    function testDirectTransferFromIgnoresAppendedSigner() public {
         forwarder.execute(_signRequest(abi.encodeCall(IERC20.approve, (EXECUTOR, 10))));
         vm.prank(OUTSIDER);
         (bool ok, bytes memory reason) =
             address(token).call(abi.encodePacked(abi.encodeCall(IERC20.transferFrom, (alice, BOB, 10)), EXECUTOR));
         assertFalse(ok);
-        assertEq(reason, abi.encodeWithSelector(LedgerToken.UnauthorizedCaller.selector, OUTSIDER));
+        assertEq(reason, abi.encodeWithSelector(IERC20Errors.ERC20InsufficientAllowance.selector, OUTSIDER, 0, 10));
         assertEq(token.allowance(alice, EXECUTOR), 10);
 
         vm.prank(EXECUTOR);

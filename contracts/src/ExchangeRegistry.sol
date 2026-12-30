@@ -30,7 +30,6 @@ contract ExchangeRegistry is ERC2771Context {
     mapping(uint32 vaspId => mapping(address tokenIn => mapping(address tokenOut => Terms))) private _terms;
 
     event TermsChanged(uint32 indexed vaspId, address indexed tokenIn, address indexed tokenOut, Terms terms);
-    error UnauthorizedCaller(address caller);
     error InvalidInventory(address inventory);
     error InvalidTerms();
     error Unavailable();
@@ -54,7 +53,6 @@ contract ExchangeRegistry is ERC2771Context {
     }
 
     function setTerms(Offer[] calldata offers) external {
-        if (!isTrustedForwarder(msg.sender)) revert UnauthorizedCaller(msg.sender);
         address inventory = _msgSender();
         uint32 id = registry.vaspOf(inventory);
         _checkInventory(id, inventory);
