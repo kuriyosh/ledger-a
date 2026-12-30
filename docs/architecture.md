@@ -61,7 +61,7 @@ flowchart TB
   X --> T
   X --> U[Mock USDC]
   X -->|口座種別・所属| K
-  T -->|直接移転・発行・強制移転| K
+  T -->|発行・強制移転| K
 ```
 
 | コントラクト | 責務 |
@@ -89,9 +89,11 @@ flowchart TB
 | [ExchangeAmlChecker](../contracts/src/ExchangeAmlChecker.sol) | 両替・異通貨送金の支払人と署名者の一致、支払人・在庫口座・受取人の保有資格と遮断状態。 |
 | [RegistryAmlChecker](../contracts/src/RegistryAmlChecker.sol) | 口座管理と接続先変更では VASP 管理者と許可された操作、交換条件の登録では署名者の保有資格。対象口座の停止や失効は遮断後も可能。 |
 
-代理送信では、保有資格と遮断状態の判定を各 Checker に任せる。`LedgerToken` は `LedgerForwarder` と `ExchangeExecutor` からの通常移転ではこの判定を繰り返さず、一時停止・凍結・利用可能残高を確認する。直接の `transfer`・`transferFrom` では両口座、発行と強制移転では受取口座の保有資格と遮断状態も検査する。
+管理通貨の `LedgerToken.transfer`・`approve` と `ExchangeRegistry.setTerms` は、`LedgerForwarder` からの呼び出しだけを受け付ける。`LedgerToken.transferFrom` は両替の決済にも使うため、配備時に指定した `ExchangeExecutor` からも呼び出せる。いずれも署名者ではなく、直接の呼び出し元（`msg.sender`）で判定する。
 
-`ExchangeExecutor` は支払人と受取人が顧客であること、注文の在庫口座が見積もりと一致することを確認する。`ExchangeRegistry` は両替権限と在庫口座の種別・所属を常に確認し、代理送信を経ない条件登録や執行コントラクト以外からの見積もりでは、在庫口座の保有資格と遮断状態も検査する。
+通常の移転では保有資格と遮断状態の判定を各 Checker に任せ、`LedgerToken` は一時停止・凍結・利用可能残高を確認する。発行と強制移転は Agent が直接実行するため、`LedgerToken` が受取口座の保有資格と遮断状態を検査する。
+
+`ExchangeExecutor` は支払人と受取人が顧客であること、注文の在庫口座が見積もりと一致することを確認する。`ExchangeRegistry` は両替権限と在庫口座の種別・所属を常に確認し、`ExchangeExecutor` 以外からの見積もりでは在庫口座の保有資格と遮断状態も検査する。読み取り専用の `quote` は直接呼び出せる。
 
 `executeAll` でも各操作の直前に検査する。1 件でも拒否されれば、先行操作、取引連鎖ハッシュの更新、イベントをすべて取り消す。成功時は `AmlCheckPassed` に依頼 ID・呼び出し先・Checker が残る。資産を動かさない宛先ゼロのキャンセルでは Checker を呼ばない。
 

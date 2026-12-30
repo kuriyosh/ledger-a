@@ -30,6 +30,7 @@ contract ExchangeRegistry is ERC2771Context {
     mapping(uint32 vaspId => mapping(address tokenIn => mapping(address tokenOut => Terms))) private _terms;
 
     event TermsChanged(uint32 indexed vaspId, address indexed tokenIn, address indexed tokenOut, Terms terms);
+    error UnauthorizedCaller(address caller);
     error InvalidInventory(address inventory);
     error InvalidTerms();
     error Unavailable();
@@ -43,19 +44,20 @@ contract ExchangeRegistry is ERC2771Context {
         registry = contractRegistry_.registry();
     }
 
-    function _check(uint32 id, address inventory, bool amlChecked) private view {
+    function _checkInventory(uint32 id, address inventory) private view {
         if (
-            !registry.canExchange(id) || (!amlChecked && !registry.isHolder(inventory))
-                || registry.kindOf(inventory) != AccountKind.VASP_TREASURY || registry.vaspOf(inventory) != id
+            !registry.canExchange(id) || registry.kindOf(inventory) != AccountKind.VASP_TREASURY
+                || registry.vaspOf(inventory) != id
         ) {
             revert InvalidInventory(inventory);
         }
     }
 
     function setTerms(Offer[] calldata offers) external {
+        if (!isTrustedForwarder(msg.sender)) revert UnauthorizedCaller(msg.sender);
         address inventory = _msgSender();
         uint32 id = registry.vaspOf(inventory);
-        _check(id, inventory, isTrustedForwarder(msg.sender));
+        _checkInventory(id, inventory);
         if (offers.length == 0) revert InvalidTerms();
         for (uint256 i; i < offers.length; ++i) {
             Offer calldata o = offers[i];
@@ -84,8 +86,9 @@ contract ExchangeRegistry is ERC2771Context {
         Terms storage t = _terms[id][tokenIn][tokenOut];
         if (!t.isActive || block.timestamp > t.validUntil) revert Unavailable();
         inventory = t.inventoryAddress;
+        _checkInventory(id, inventory);
         // Executor は見積もりの在庫口座が検査済みの注文と一致する場合だけ決済する。
-        _check(id, inventory, msg.sender == _exchangeExecutor);
+        if (msg.sender != _exchangeExecutor && !registry.isHolder(inventory)) revert InvalidInventory(inventory);
         if (exactOutput) {
             amountOut = amount;
             amountIn = Math.mulDiv(amount, t.rateDenominator, t.rateNumerator, Math.Rounding.Ceil);

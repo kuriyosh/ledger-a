@@ -16,6 +16,7 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
     event AgentAdded(address indexed agent);
     event AgentRemoved(address indexed agent);
 
+    error UnauthorizedCaller(address caller);
     error NotAgent(address caller);
     error AccountFrozen(address account);
     error InsufficientUnfrozenBalance(address account, uint256 available, uint256 needed);
@@ -131,6 +132,26 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         return "1";
     }
 
+    function _requireForwarder() private view {
+        // ERC-2771 の _msgSender() は署名者なので、検査を通った経路の判定には使えない。
+        if (!isTrustedForwarder(msg.sender)) revert UnauthorizedCaller(msg.sender);
+    }
+
+    function transfer(address to, uint256 value) public override returns (bool) {
+        _requireForwarder();
+        return super.transfer(to, value);
+    }
+
+    function approve(address spender, uint256 value) public override returns (bool) {
+        _requireForwarder();
+        return super.approve(spender, value);
+    }
+
+    function transferFrom(address from, address to, uint256 value) public override returns (bool) {
+        if (msg.sender != _exchangeExecutor) _requireForwarder();
+        return super.transferFrom(from, to, value);
+    }
+
     function _update(address from, address to, uint256 amount) internal override {
         if (from == address(0)) {
             _requireHolder(to);
@@ -145,11 +166,6 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
             _requireNotFrozen(from);
             _requireNotFrozen(to);
             _requireUnfrozenBalance(from, amount);
-            // ERC-2771 の _msgSender() は署名者を返すため、検査済みの経路は実際の呼び出し元で区別する。
-            if (!isTrustedForwarder(msg.sender) && msg.sender != _exchangeExecutor) {
-                _requireHolder(from);
-                _requireHolder(to);
-            }
         }
         super._update(from, to, amount);
     }

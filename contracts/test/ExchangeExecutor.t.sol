@@ -76,8 +76,7 @@ contract ExchangeExecutorTest is Test {
         yen.mint(customer, 32000);
         usd.mint(INVENTORY, 500);
         usdc.mint(customer, 32000);
-        vm.prank(INVENTORY);
-        usd.approve(address(executor), 300);
+        _approveInventory(300);
         _publish(address(yen), 1, 160);
         _publish(address(usdc), 1, 160);
     }
@@ -88,11 +87,31 @@ contract ExchangeExecutorTest is Test {
         targets.setContract(address(t), ContractRegistry.Kind.MANAGED_CURRENCY, tokenChecker, true);
     }
 
-    function _publish(address input, uint256 numerator, uint256 denominator) private {
-        ExchangeRegistry.Offer[] memory offers = new ExchangeRegistry.Offer[](1);
+    function _inventoryRequest(address to, bytes memory data)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory request)
+    {
+        request = _request(INVENTORY, to, data);
+        request.signature = _sign(INVENTORY_KEY, forwarder.hashRequest(request));
+    }
+
+    function _approveInventory(uint256 amount) private {
+        forwarder.execute(_inventoryRequest(address(usd), abi.encodeCall(IERC20.approve, (address(executor), amount))));
+    }
+
+    function _offers(address input, uint256 numerator, uint256 denominator)
+        private
+        view
+        returns (ExchangeRegistry.Offer[] memory offers)
+    {
+        offers = new ExchangeRegistry.Offer[](1);
         offers[0] = ExchangeRegistry.Offer(input, address(usd), numerator, denominator, 2000, true);
-        vm.prank(INVENTORY);
-        market.setTerms(offers);
+    }
+
+    function _publish(address input, uint256 numerator, uint256 denominator) private {
+        bytes memory data = abi.encodeCall(ExchangeRegistry.setTerms, (_offers(input, numerator, denominator)));
+        forwarder.execute(_inventoryRequest(address(market), data));
     }
 
     function _order() private view returns (ExchangeExecutor.Order memory) {
@@ -106,9 +125,13 @@ contract ExchangeExecutorTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
-    function _request(address to, bytes memory data) private view returns (LedgerForwarder.ForwardRequestData memory) {
+    function _request(address signer, address to, bytes memory data)
+        private
+        view
+        returns (LedgerForwarder.ForwardRequestData memory)
+    {
         return LedgerForwarder.ForwardRequestData(
-            customer, to, 0, 900000, forwarder.chainHashes(customer), bytes16(uint128(1)), 3000, data, ""
+            signer, to, 0, 900000, forwarder.chainHashes(signer), bytes16(uint128(1)), 3000, data, ""
         );
     }
 
@@ -119,16 +142,18 @@ contract ExchangeExecutorTest is Test {
     {
         calls = new LedgerForwarder.ForwardRequestData[](3);
         calls[0] = _request(
+            customer,
             address(yen),
             abi.encodeCall(IERC20.approve, (address(executor), order.exactOutput ? order.limit : order.amount))
         );
         calls[1] = _request(
+            customer,
             address(executor),
             order.recipient == customer
                 ? abi.encodeCall(ExchangeExecutor.exchange, (order, ""))
                 : abi.encodeCall(ExchangeExecutor.exchangeTransfer, (order, ""))
         );
-        calls[2] = _request(address(yen), abi.encodeCall(IERC20.approve, (address(executor), 0)));
+        calls[2] = _request(customer, address(yen), abi.encodeCall(IERC20.approve, (address(executor), 0)));
         bytes memory signature = _sign(CUSTOMER_KEY, forwarder.hashBatch(calls, customer));
         for (uint256 i; i < 3; ++i) calls[i].signature = signature;
     }
@@ -189,15 +214,15 @@ contract ExchangeExecutorTest is Test {
         assertEq(usd.balanceOf(customer), 100);
     }
 
-    function testForwardedTermsCheckInventoryOnce() public {
-        ExchangeRegistry.Offer[] memory offers = new ExchangeRegistry.Offer[](1);
-        offers[0] = ExchangeRegistry.Offer(address(yen), address(usd), 1, 150, 2000, true);
-        LedgerForwarder.ForwardRequestData memory request =
-            _request(address(market), abi.encodeCall(ExchangeRegistry.setTerms, (offers)));
-        request.from = INVENTORY;
-        request.signature = _sign(INVENTORY_KEY, forwarder.hashRequest(request));
+    function testOnlyForwardedTermsCanChangeRate() public {
+        ExchangeRegistry.Offer[] memory offers = _offers(address(yen), 1, 150);
+        vm.expectRevert(abi.encodeWithSelector(ExchangeRegistry.UnauthorizedCaller.selector, INVENTORY));
+        vm.prank(INVENTORY);
+        market.setTerms(offers);
+        assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 160);
+
         vm.expectCall(address(registry), abi.encodeCall(IKycRegistry.isHolder, (INVENTORY)), 1);
-        forwarder.execute(request);
+        _publish(address(yen), 1, 150);
         assertEq(market.terms(3, address(yen), address(usd)).rateDenominator, 150);
     }
 
@@ -209,7 +234,7 @@ contract ExchangeExecutorTest is Test {
         forwarder.executeAll(calls);
     }
 
-    function testBlockedInventoryRejectedByCheckerAndDirectMarketCalls() public {
+    function testBlockedInventoryRejectedByCheckerAndDirectQuote() public {
         LedgerForwarder.ForwardRequestData[] memory calls = _batch(_order());
         registry.blocklist().blockAccount(INVENTORY, bytes32(0));
         vm.expectPartialRevert(LedgerForwarder.AmlCheckFailed.selector);
@@ -217,8 +242,11 @@ contract ExchangeExecutorTest is Test {
         bytes memory denied = abi.encodeWithSelector(ExchangeRegistry.InvalidInventory.selector, INVENTORY);
         vm.expectRevert(denied);
         market.quote(3, address(yen), address(usd), false, 16000);
-        vm.expectRevert(denied);
-        _publish(address(yen), 1, 160);
+        LedgerForwarder.ForwardRequestData memory request = _inventoryRequest(
+            address(market), abi.encodeCall(ExchangeRegistry.setTerms, (_offers(address(yen), 1, 160)))
+        );
+        vm.expectRevert(abi.encodeWithSelector(LedgerForwarder.SignerNotAllowed.selector, INVENTORY));
+        forwarder.execute(request);
     }
 
     function testSlippageAndOneChainStep() public {
@@ -229,12 +257,13 @@ contract ExchangeExecutorTest is Test {
         forwarder.executeAll(calls);
         assertEq(forwarder.chainHashes(customer), 0);
         _publish(address(yen), 101, 16000);
+        bytes32 inventoryHash = forwarder.chainHashes(INVENTORY);
         forwarder.executeAll(calls);
         assertEq(usd.balanceOf(customer), 101);
         assertEq(yen.balanceOf(INVENTORY), 16000);
         assertEq(usd.allowance(INVENTORY, address(executor)), 199);
         assertEq(forwarder.chainHashes(customer), forwarder.hashBatch(calls, customer));
-        assertEq(forwarder.chainHashes(INVENTORY), 0);
+        assertEq(forwarder.chainHashes(INVENTORY), inventoryHash);
         calls = _batch(o);
         vm.expectRevert(ExchangeExecutor.InvalidOrder.selector);
         forwarder.executeAll(calls);
@@ -327,7 +356,7 @@ contract ExchangeExecutorTest is Test {
             )
         );
         bytes memory auth = _sign(CUSTOMER_KEY, keccak256(abi.encodePacked(hex"1901", domain, message)));
-        request = _request(address(executor), abi.encodeCall(ExchangeExecutor.exchange, (o, auth)));
+        request = _request(customer, address(executor), abi.encodeCall(ExchangeExecutor.exchange, (o, auth)));
         request.signature = _sign(CUSTOMER_KEY, forwarder.hashRequest(request));
     }
 
@@ -342,14 +371,12 @@ contract ExchangeExecutorTest is Test {
         vm.expectRevert(MockUSDC.InvalidAuthorization.selector);
         forwarder.execute(request);
         _publish(address(usdc), 1, 160);
-        vm.prank(INVENTORY);
-        usd.approve(address(executor), 99);
+        _approveInventory(99);
         vm.expectRevert();
         forwarder.execute(request);
         assertFalse(usdc.authorizationState(customer, executor.hashOrder(o)));
         assertEq(usdc.balanceOf(customer), 32000);
-        vm.prank(INVENTORY);
-        usd.approve(address(executor), 100);
+        _approveInventory(100);
         forwarder.execute(request);
         assertTrue(usdc.authorizationState(customer, executor.hashOrder(o)));
         assertEq(usdc.balanceOf(INVENTORY), 16000);
