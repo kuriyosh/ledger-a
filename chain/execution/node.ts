@@ -17,7 +17,8 @@ export async function startNode(
   const node = await openSequencer(databaseUrl, relayers, signer, options);
   let running = true;
   let ready = false;
-  const writable = () => running && ready && !node.stopped();
+  const writable = () =>
+    running && ready && !node.stopped() && !node.evidenceConflict();
   const server = rpcServer(node, writable);
   const close = () => {
     if (!running) return;
@@ -40,14 +41,14 @@ export async function startNode(
       if (node.stopped()) throw new Error("Sequencer stopped");
       try {
         await node.pump();
-        ready = !node.evidenceConflict();
+        ready = true;
       } catch (error) {
         if (!(error instanceof OpUnavailable || error instanceof RpcError))
           throw error;
         ready = false;
         console.error("OP polling paused:", error.message);
       }
-      await sleep(ready ? 300 : 1000);
+      await sleep(writable() ? 300 : 1000);
     }
   };
   const done = run().finally(async () => {

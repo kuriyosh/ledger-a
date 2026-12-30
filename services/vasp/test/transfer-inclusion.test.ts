@@ -73,22 +73,17 @@ function fixture() {
     pending: async () => [row],
     prune: vi.fn(),
     recoveries: async () => [],
-    trackedTip: async () => ({ number: 8n, hash: blockHash }),
+    trackedTip: vi.fn(async () => ({ number: 8n, hash: blockHash })),
     trackedBlock: vi.fn(async (number: bigint) =>
       number === 8n ? { number, hash: blockHash } : undefined,
     ),
   };
-  const execution = vi.fn(async (_hash: Hex) => ({
-    ...included,
-    logIndex: included.logIndex as number | undefined,
-  }));
-  const finalizedRequest = vi.fn<
-    () => Promise<
-      | undefined
-      | { status: "expired" }
-      | { status: "consumed"; hash: Hex; blockHash: Hex }
-    >
-  >(async () => undefined);
+  type Execution = Omit<typeof included, "logIndex"> & { logIndex?: number };
+  const execution = vi.fn<(hash: Hex) => Promise<Execution | undefined>>(
+    async () => included,
+  );
+  const finalizedRequest =
+    vi.fn<ReturnType<typeof transferChain>["finalizedRequest"]>();
   const chain = {
     startBlock: 3n,
     block: vi.fn(
@@ -166,6 +161,86 @@ test("does not settle a later receipt when the tip changes after scanning", asyn
   await payment.sweep();
   expect(payment.execution).toHaveBeenCalled();
   expect(payment.update).not.toHaveBeenCalled();
+});
+
+test("holds a receipt until the scan covers its block", async () => {
+  const payment = fixture();
+  const next = { number: 9n, hash: alternative };
+  payment.chain.block
+    .mockResolvedValueOnce({ number: 8n, hash: blockHash })
+    .mockImplementation(async (input) =>
+      "blockNumber" in input && input.blockNumber === 8n
+        ? { number: 8n, hash: blockHash }
+        : next,
+    );
+  payment.execution.mockResolvedValue({
+    ...included,
+    blockNumber: next.number,
+    blockHash: next.hash,
+  });
+  await payment.sweep();
+  expect(payment.execution).toHaveBeenCalled();
+  expect(payment.update).not.toHaveBeenCalled();
+
+  payment.settled.trackedTip.mockResolvedValue(next);
+  payment.settled.trackedBlock.mockResolvedValue(next);
+  await payment.sweep();
+  expect(payment.update).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ status: "confirmed", blockNumber: next.number }),
+    expect.anything(),
+  );
+});
+
+test("accepts a canonical receipt below the pruned scan tip", async () => {
+  const payment = fixture();
+  payment.execution.mockResolvedValue({
+    ...included,
+    blockNumber: 7n,
+    blockHash: alternative,
+  });
+  payment.chain.block.mockImplementation(async (input) =>
+    "blockNumber" in input && input.blockNumber === 7n
+      ? { number: 7n, hash: alternative }
+      : { number: 8n, hash: blockHash },
+  );
+  await payment.sweep();
+  expect(payment.update).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ status: "confirmed", blockNumber: 7n }),
+    expect.anything(),
+  );
+});
+
+test("does not expire a transfer on a fork after scanning", async () => {
+  const payment = fixture();
+  payment.execution.mockResolvedValue(undefined);
+  payment.chain.block
+    .mockResolvedValueOnce({ number: 8n, hash: blockHash })
+    .mockResolvedValue({ number: 8n, hash: alternative });
+  payment.finalizedRequest.mockResolvedValue({
+    status: "expired",
+    blockNumber: 8n,
+    blockHash: alternative,
+  });
+  await payment.sweep();
+  expect(payment.finalizedRequest).toHaveBeenCalled();
+  expect(payment.update).not.toHaveBeenCalled();
+
+  payment.chain.block.mockResolvedValue({ number: 8n, hash: blockHash });
+  payment.finalizedRequest.mockResolvedValue({
+    status: "expired",
+    blockNumber: 8n,
+    blockHash,
+  });
+  await payment.sweep();
+  expect(payment.update).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      status: "failed",
+      errorCode: "FORWARD_REQUEST_EXPIRED",
+    }),
+  );
 });
 
 test("settles on the sequencer head without L1 finality", async () => {

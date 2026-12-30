@@ -41,8 +41,9 @@ export function transferService(
   let cursor: string | undefined;
 
   async function tracked(position: { blockNumber: bigint; blockHash: Hex }) {
-    const { latest } = await checkedTip();
-    if (latest.number < position.blockNumber) return false;
+    const { checkpoint } = await checkedTip();
+    // 走査済みの先端より先で確定すると、次の走査までに起きた再編成を検出できない。
+    if (!checkpoint || checkpoint.number < position.blockNumber) return false;
     const known = await store.trackedBlock(position.blockNumber);
     if (known && known.hash !== position.blockHash) return false;
     return (
@@ -86,7 +87,7 @@ export function transferService(
     async function confirm(
       result: NonNullable<Awaited<ReturnType<typeof evidence>>>,
     ) {
-      if (!(await tracked(result))) return false;
+      if (!(await tracked(result))) return;
       const confirmed =
         result.status === "success" && result.logIndex !== undefined;
       await store.update(
@@ -101,7 +102,6 @@ export function transferService(
         },
         executionEvidence(result),
       );
-      return true;
     }
 
     // 最新状態を取得
@@ -112,11 +112,8 @@ export function transferService(
       return confirm(receipt);
 
     const reverted =
-      receipt?.matches &&
-      receipt.status === "reverted" &&
-      (await tracked(receipt))
-        ? receipt
-        : undefined;
+      receipt?.matches && receipt.status === "reverted" ? receipt : undefined;
+    if (reverted && !(await tracked(reverted))) return;
     const failedPosition = reverted
       ? {
           blockNumber: reverted.blockNumber,
@@ -130,7 +127,7 @@ export function transferService(
         { ...failedPosition, status: "failed" },
         executionEvidence(reverted),
       );
-      return true;
+      return;
     }
 
     const state = await chain.finalizedRequest(request, row.forwardFirstBlock);
@@ -139,7 +136,7 @@ export function transferService(
         state.hash === receipt?.transactionHash
           ? receipt
           : await evidence(state.hash);
-      if (!actual || actual.blockHash !== state.blockHash) return false;
+      if (!actual || actual.blockHash !== state.blockHash) return;
       if (actual.matches && actual.executed && actual.status === "success")
         return confirm(actual);
       logService(
@@ -153,9 +150,10 @@ export function transferService(
           blockHash: state.blockHash,
         },
       );
-      return false;
+      return;
     }
     if (state?.status === "expired") {
+      if (!(await tracked(state))) return;
       await store.update(row, {
         status: "failed",
         errorCode:
@@ -165,9 +163,9 @@ export function transferService(
             : "FORWARD_REQUEST_EXPIRED"),
         ...failedPosition,
       });
-      return true;
+      return;
     }
-    return false;
+    return "open";
   }
 
   /** 送金レコードのステータスに応じて送金処理を次の段階に進める関数 */
@@ -254,7 +252,7 @@ export function transferService(
     let result: Awaited<ReturnType<Sequencer["forward"]>> | undefined = !fresh
       ? await sequencer.find(requested, initial)
       : undefined;
-    if (!result && !fresh && (await resolveInclusion(row))) return;
+    if (!result && !fresh && (await resolveInclusion(row)) !== "open") return;
     if (!result) {
       await checkedTip();
       result = await sequencer.forward(requested, row.id);

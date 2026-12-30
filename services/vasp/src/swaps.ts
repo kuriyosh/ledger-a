@@ -81,6 +81,7 @@ export function swapService(
 
     const state = await chain.finalizedRequest(fill, row.forwardFirstBlock);
     if (state?.status === "expired") {
+      if (!(await tracked(state))) return "observed";
       const absent = row.simulationError ?? "FORWARD_REQUEST_EXPIRED";
       await store.update(row, {
         status: "failed",

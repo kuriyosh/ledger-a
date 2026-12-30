@@ -64,7 +64,10 @@ function forward(logIndex: number, valid: boolean) {
     data: encodeAbiParameters([{ type: "bytes32" }], [valid ? next : zeroHash]),
   };
 }
-function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
+function reader(
+  logs: Array<{ address: Hex; data: Hex; logIndex: number }>,
+  timestamp = BigInt(payload.deadline),
+) {
   const deployment: Deployment = {
     environment: "op",
     receiptLog: wrapper,
@@ -99,10 +102,8 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
     },
   };
   const client = {
-    getBlock: async () => ({
-      hash: zeroHash,
-      timestamp: BigInt(payload.deadline),
-    }),
+    getBlock: async () => ({ number: 10n, hash: zeroHash, timestamp }),
+    readContract: async () => payload.prevChainHash,
     getTransaction: async () => ({
       hash: zeroHash,
       blockHash: zeroHash,
@@ -119,6 +120,17 @@ function reader(logs: Array<{ address: Hex; data: Hex; logIndex: number }>) {
   } as unknown as Parameters<typeof transferChain>[0];
   return transferChain(client, deployment, 1);
 }
+
+test("anchors expiry to the block strictly after the signed deadline", async () => {
+  const atDeadline = reader([]);
+  expect(await atDeadline.finalizedRequest(payload, 1n)).toBeUndefined();
+  const expired = reader([], BigInt(payload.deadline) + 1n);
+  expect(await expired.finalizedRequest(payload, 1n)).toEqual({
+    status: "expired",
+    blockNumber: 10n,
+    blockHash: zeroHash,
+  });
+});
 
 function read(logs: Parameters<typeof reader>[0]) {
   return reader(logs).execution(zeroHash, payload, beneficiary, 25n);

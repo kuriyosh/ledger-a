@@ -31,6 +31,7 @@ import {
 import { indexerRpc } from "../../services/indexer/src/rpc.ts";
 import { registryChain } from "../../services/vasp/src/chain.ts";
 import { startNode } from "../execution/node.ts";
+import { openSequencer } from "../execution/sequencer.ts";
 import { checkRelay } from "./check-relay.ts";
 import { deploy, finalizeOp, initialize } from "./op-deployment.ts";
 import { withPostgres } from "./test-postgres.ts";
@@ -252,7 +253,25 @@ await withPostgres(async (databaseUrl) => {
       const records = instance.node.book.records;
       instance.close();
       await instance.done;
-      await test.revert({ id: beforeExpiry });
+      // ポーリングとの競合でテストが偶然通らないよう、pump の実行時点を固定する。
+      const admission = await openSequencer(
+        databaseUrl,
+        genesis.relayers,
+        signer,
+        options,
+      );
+      try {
+        await admission.pump();
+        assert(!admission.evidenceConflict());
+        await test.revert({ id: beforeExpiry });
+        await assert.rejects(
+          admission.changeIntent("ledgera_expireIntent", { intentHash }),
+          /INTENT_EVIDENCE_CONFLICT/,
+        );
+        assert.equal(admission.evidenceConflict(), expiry.hash);
+      } finally {
+        await admission.close();
+      }
       instance = await startNode(databaseUrl, genesis.relayers, signer, {
         ...options,
         port: instance.port,

@@ -226,7 +226,11 @@ export function transferChain(
       const current = await chainHash(request.from, head.hash);
       if (current === request.prevChainHash)
         return head.timestamp > BigInt(request.deadline)
-          ? { status: "expired" as const }
+          ? {
+              status: "expired" as const,
+              blockNumber: head.number,
+              blockHash: head.hash,
+            }
           : undefined;
       for (
         let fromBlock = firstBlock;

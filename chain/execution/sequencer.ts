@@ -499,7 +499,8 @@ export async function openSequencer(
     return result;
   }
   function write<T>(operation: () => Promise<T>) {
-    return ordered(() => {
+    return ordered(async () => {
+      await reconcileEvidence();
       if (conflict) throw new InvalidRequest("INTENT_EVIDENCE_CONFLICT");
       return operation();
     });
