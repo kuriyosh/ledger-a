@@ -210,6 +210,23 @@ describe("swap settlement", () => {
     });
   });
 
+  it("holds an expired batch without resubmitting until its block is tracked", async () => {
+    const test = fixture();
+    const expiry = { status: "expired" as const, blockNumber: 4n, blockHash };
+    test.chain.finalizedRequest.mockResolvedValue(expiry);
+    test.tracked.mockResolvedValueOnce(false);
+    await test.sweep();
+    expect(test.tracked).toHaveBeenCalledWith(expiry);
+    expect(test.store.update).not.toHaveBeenCalled();
+    expect(test.sequencer.forward).not.toHaveBeenCalled();
+
+    await test.sweep();
+    expect(test.read()).toMatchObject({
+      status: "failed",
+      errorCode: "FORWARD_REQUEST_EXPIRED",
+    });
+  });
+
   it("settles a preflight rejection without waiting for expiry", async () => {
     const test = fixture();
     test.sequencer.forward.mockResolvedValue({
@@ -238,7 +255,11 @@ describe("swap settlement", () => {
       errorCode: "QuoteExpired",
       blockNumber: 3n,
     });
-    test.chain.finalizedRequest.mockResolvedValue({ status: "expired" });
+    test.chain.finalizedRequest.mockResolvedValue({
+      status: "expired",
+      blockNumber: 4n,
+      blockHash: replacementBlock,
+    });
     await test.sweep();
     expect(test.read()).toMatchObject({
       status: "failed",

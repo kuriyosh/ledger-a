@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { Hex } from "viem";
+import { settlement } from "../../packages/shared/src/settlement.ts";
 import { RpcError } from "./op.ts";
 import { type Admission, InvalidRequest, type Sequencer } from "./sequencer.ts";
 
@@ -49,10 +50,17 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
   async function dispatch(method: string, params: unknown[]) {
     const [a, b] = params;
     const op = node.op;
-    if (method === "ledgera_waitForFinality") {
+    if (
+      method === "ledgera_waitForFinality" ||
+      method === settlement.waitMethod
+    ) {
       const timeout = b ?? 10000;
       check(typeof timeout === "number" && timeout >= 0 && timeout <= 30000);
-      return op.wait(hash(a), timeout);
+      return op.wait(
+        hash(a),
+        timeout,
+        method === settlement.waitMethod ? settlement.blockTag : "finalized",
+      );
     }
     if (method === "ledgera_getReceiptCommitments") {
       check(
@@ -189,6 +197,7 @@ export function rpcServer(node: Sequencer, writable: () => boolean) {
           lastCommittedSeq: String(node.entries.length - node.pending()),
           queueLength: node.pending(),
           blocked: node.op.blocked(),
+          evidenceConflict: node.evidenceConflict(),
         });
       if (url.pathname === "/v1/log/head")
         return send(200, {

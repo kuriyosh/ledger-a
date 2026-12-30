@@ -13,6 +13,56 @@ test("applies both the calldata floor and the access list charge", () => {
   expect(feeCap(0n)).toBeGreaterThanOrEqual(7n);
 });
 
+test("settlement requires a matching canonical receipt and preserves reverts", async () => {
+  const signer = privateKeyToAccount(pad("0x01"));
+  const hash = pad("0x02");
+  const receipt = {
+    transactionHash: hash,
+    blockNumber: "0x2",
+    blockHash: pad("0x03"),
+    status: "0x0",
+  };
+  let canonical = receipt.blockHash;
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const { method, params } = JSON.parse(String(init.body));
+    const ok = (result: unknown) => Response.json({ id: 1, result });
+    switch (method) {
+      case "eth_chainId":
+        return ok("0x1");
+      case "eth_call":
+        return ok(pad(signer.address));
+      case "eth_getTransactionReceipt":
+        return ok(receipt);
+      case "eth_getBlockByNumber":
+        if (params[0] === "0x0") return ok({ hash: zeroHash });
+        if (params[0] === "finalized") return ok({ number: "0x1" });
+        return ok({ hash: canonical, number: "0x2" });
+      default:
+        throw Error(method);
+    }
+  });
+  try {
+    const op = await openOp(
+      {
+        url: "http://local",
+        genesis: zeroHash,
+        receiptLog: zeroAddress,
+        start: 1,
+      },
+      1,
+      zeroAddress,
+      signer,
+    );
+    expect(await op.wait(hash, 0, "latest")).toEqual(receipt);
+    expect(await op.wait(hash, 0, "finalized")).toBeNull();
+    expect(await op.wait(zeroHash, 0, "latest")).toBeNull();
+    canonical = zeroHash;
+    expect(await op.wait(hash, 0, "latest")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test("the OP queue retains the same raw transaction through a pool refusal and an RPC outage", async () => {
   const signer = privateKeyToAccount(pad("0x01"));
   const tx: Admission = {

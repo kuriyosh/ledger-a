@@ -6,7 +6,7 @@ VASP A の佐藤さんが VASP B の Lim さんに 500,000 JPYLA を送ります
 
 ## 事前準備
 
-[README のローカル開発手順](../README.md#ローカル開発)に従い、`DEMO_MODE=true mise run local-up` を実行します。口座登録、発行や着金の反映には L1 経由の確定が必要です。待っている間は `mise run local-status` で確定高を確認できます。
+[README のローカル開発手順](../README.md#ローカル開発)に従い、`DEMO_MODE=true mise run local-up` を実行します。口座登録、発行や着金は L2 での実行成功を確認すると確定します。L1 の確定は `mise run local-status` で別に確認できます。
 
 [Web](http://127.0.0.1:13000/) を開き、環境表示が「OP Stack · Local」であることを確認します。画面の役割を切り替えるか、次のパスを同じホストの別タブで開きます。
 
@@ -101,7 +101,7 @@ mise exec -- cast receipt --rpc-url "$RPC" "$TX"
 2. 氏名が「非開示」であることを確認し、「理由の分類」と請求理由を入力して「開示を請求」を押します。
 3. VASP B の「開示請求」で内容を確認して承認します。監査者画面で Lim さんの氏名を確認します。
 
-## 場面 7　L2 の確定を確認する
+## 場面 7　L1 に基づく L2 の確定を確認する
 
 `mise run local-status` で `unsafe`、`safe`、`finalized` の高さを確認します。場面 3 のブロック番号が `finalized` 以下なら、正規チェーン上のレシートを確認します。`mise run test-local` では新しいブロックの確定と Indexer への反映を自動で検査できます。
 

@@ -16,6 +16,7 @@ import {
 } from "@ledgera/shared/intent";
 import { hashReceiptDigest, hashReceiptEntry } from "@ledgera/shared/receipt";
 import { logService, type serviceApp } from "@ledgera/shared/server";
+import { settlement } from "@ledgera/shared/settlement";
 import { sql } from "drizzle-orm";
 import {
   type Address,
@@ -349,7 +350,7 @@ export function intentStore(
       status: Hex;
       blockHash: Hex;
       blockNumber: Hex;
-    } | null>("ledgera_waitForFinality", hash, timeout);
+    } | null>(settlement.waitMethod, hash, timeout);
   return {
     forward,
     load,

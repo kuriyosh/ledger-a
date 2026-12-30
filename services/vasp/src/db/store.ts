@@ -247,7 +247,7 @@ export class VaspStore {
       }
       return {
         ...balances,
-        finalizedBlock: String(base.number),
+        settlementBlock: String(base.number),
         funds: { JPYLA: await details("JPYLA"), USDLA: await details("USDLA") },
       };
     });
@@ -333,7 +333,7 @@ export class VaspStore {
       }
       const signed = await sign(address, validUntil);
       if (!signed) return unchanged();
-      // Admin operations may await finality together but must never sign competing successors.
+      // Admin operations may await settlement together but must never sign competing successors.
       const [conflict] = await tx
         .select({ id: registryRequests.requestId })
         .from(registryRequests)

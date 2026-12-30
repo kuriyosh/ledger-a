@@ -26,7 +26,7 @@
 | VASP | 顧客の口座と鍵を預かる事業者。VASP A と VASP B の 2 社がある。 |
 | 代理送信 | Gateway が署名付き依頼を外側の取引に包み、全 VASP 共通の鍵で署名してガス代を払う。 |
 | Sequencer | OP Stack の L2 ブロックを作る。アプリの受付サービスはその手前で受付順を管理する。 |
-| 受付ログ | PostgreSQL の `admission.journal` に取引の受付、代理送信依頼の受領・判定を記録する。L2 の確定は L1 に従う。 |
+| 受付ログ | PostgreSQL の `admission.journal` に取引の受付、代理送信依頼の受領・判定を記録する。業務上の確定は L2 の実行結果に従う。 |
 | 受付証 | 通番などに Sequencer が署名した記録。実行が成功したかどうかは示さない。 |
 | 実行レシート | ブロックに入った取引の成否・ガス使用量・イベントを示す Ethereum 形式の記録。 |
 | ワーカー | HTTP の応答とは別に動くループ。DB の未完了処理を進める。 |
@@ -361,9 +361,9 @@ POST /v1/treasury/:vasp/deposit        services/demo-tools/src/index.ts
 
 1. VASP の [append](../services/vasp/src/intents.ts#L94) は署名済みの呼び出しデータのハッシュ、依頼 ID、署名者、期限、VASP ID をまとめて VASP の鍵で署名し、`intents` に保存する。[deliver](../services/vasp/src/intents.ts#L129) が依頼を Gateway に送る。
 2. Gateway の [processRelay](../services/gateway/src/index.ts#L203) は VASP の署名を確認し、[validateCalls](../packages/shared/src/intent.ts#L262) で依頼の署名者・宛先・操作・ガス上限を検査する。初回は `ledgera_ackIntent` で受領を記録する。この `ack` は取引の受付証ではなく、まだ通番はない。
-3. 確定ブロックの時刻が依頼の期限を過ぎていれば、`ledgera_expireIntent` で期限切れを記録する。それ以外は署名者の所属 VASP を確認し、[reserve](../services/gateway/src/index.ts#L187) で VASP ごとの日次件数枠と費用枠を確保する。枠を確保できない場合は未処理のまま HTTP 202 を返す。
+3. 最新 L2 ブロックの時刻が依頼の期限を過ぎていれば、`ledgera_expireIntent` で期限切れを記録する。それ以外は署名者の所属 VASP を確認し、[reserve](../services/gateway/src/index.ts#L187) で VASP ごとの日次件数枠と費用枠を確保する。枠を確保できない場合は未処理のまま HTTP 202 を返す。
 4. [withPayer](../services/gateway/src/index.ts) は共通口座からの送信を直列化する。先行取引が L2 に未取り込みなら `eth_call(pending)` は保留となる。拒否の証拠には確定ブロックのハッシュを使う。
-5. 事前実行で Revert し、その間に確定ブロックが変わっていなければ、Gateway は拒否理由に署名して `ledgera_rejectIntent` で拒否を記録する。事前実行が成功すれば共通口座の `pending` nonce を使って外側の取引に署名し、DB に保存してから [submit](../services/gateway/src/index.ts#L157) で `ledgera_submitIntent` を呼ぶ。
+5. 事前実行で Revert し、最新 L2 ブロックでの再実行でも Revert データが一致すれば、Gateway は拒否理由に署名して `ledgera_rejectIntent` で拒否を記録する。事前実行が成功すれば共通口座の `pending` nonce を使って外側の取引に署名し、DB に保存してから [submit](../services/gateway/src/index.ts#L157) で `ledgera_submitIntent` を呼ぶ。
 
 ### Sequencer が通番を割り当てる
 
@@ -385,7 +385,7 @@ VASP の `deliver` は応答が不明なら `ledgera_getIntent` で結果を照�
 
 1. [受付ノード](../chain/execution/node.ts) は [OP アダプター](../chain/execution/op.ts) の `pump` を呼んで未処理の取引を op-reth に送る。正規チェーン上での取り込みを確認してから次の取引を受け付ける。
 2. op-node と op-reth が生成したブロックはまず Unsafe となる。op-batcher が L1 に投稿したデータから導出された後、L1 の確定に伴って Finalized になる。
-3. [受付 RPC](../chain/execution/rpc.ts) は `ledgera_waitForFinality` を `op.wait` に渡す。正規チェーン上のレシートと確定高を照合し、時間内に確定しなければ `null` を返す。
+3. [受付 RPC](../chain/execution/rpc.ts) は `ledgera_waitForSettlement` では `latest`、`ledgera_waitForFinality` では `finalized` を `op.wait` に渡す。正規チェーン上のレシートと指定した高さを照合し、時間内に確定しなければ `null` を返す。
 
 **テスト**　[OP の結合テスト](../chain/scripts/test-op.ts) は再編成時の再送と確定待ちを検証する。
 
@@ -580,6 +580,6 @@ Sepolia の HA 構成で [op-conductor](op-stack.md#sequencer-の冗長化) が�
 | 代理送信依頼がどこまで進んだか | [ledgera_getIntent](../chain/execution/rpc.ts) | `intentHash` または `vaspId` と `requestId` の組で照会する。`ack` は受領、`result.kind` は `accepted`・`rejected`・`expired` のいずれか。`denied` は提出を拒否した記録で、再提出後も残り得る。 |
 | Sequencer が受け付けたか | [`chain/execution/rpc.ts`](../chain/execution/rpc.ts) の `proof` | `GET /v1/receipts/{hash}` の通番と署名を見る。`queued` は未処理、`forwarded` はブロックに収録済み。収録だけでは実行の成功は分からない。 |
 | 受付後に送信が止まったか | [OP アダプター](../chain/execution/op.ts) | `GET /v1/status` の `blocked` で通番と停止理由を確認する。 |
-| 取引が確定して成功したか | [wait](../chain/execution/op.ts) | `ledgera_waitForFinality` の結果の `status` は成功が `0x1`、失敗が `0x0`。`null` は時間切れを示す。 |
+| 取引が確定して成功したか | [wait](../chain/execution/op.ts) | `ledgera_waitForSettlement` の結果の `status` は成功が `0x1`、失敗が `0x0`。`null` は時間切れを示す。 |
 | VASP が着金を確認したか | [`services/vasp/src/transfers.ts:268`](../services/vasp/src/transfers.ts#L268) の `track` | 受取側の入金履歴で取引ハッシュと金額を確認する。 |
 | 検索・監査が追いついたか | [`services/indexer/src/db/store.ts:132`](../services/indexer/src/db/store.ts#L132) の `append` と [`services/auditor/src/db/store.ts:111`](../services/auditor/src/db/store.ts#L111) の `persist` | Indexer の `GET /v1/status` と監査の `GET /v1/fifo/summary` の高さをレシートのブロック番号と比較する。 |

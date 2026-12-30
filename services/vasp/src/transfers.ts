@@ -1,6 +1,8 @@
 import { setTimeout } from "node:timers/promises";
 import type { openDatabase } from "@ledgera/shared/db";
+import { ServiceError } from "@ledgera/shared/errors";
 import { logService } from "@ledgera/shared/server";
+import { settlement } from "@ledgera/shared/settlement";
 import {
   type Address,
   bytesToHex,
@@ -39,16 +41,11 @@ export function transferService(
   let cursor: string | undefined;
 
   async function tracked(position: { blockNumber: bigint; blockHash: Hex }) {
+    const { checkpoint } = await checkedTip();
+    // 走査済みの先端より先で確定すると、次の走査までに起きた再編成を検出できない。
+    if (!checkpoint || checkpoint.number < position.blockNumber) return false;
     const known = await store.trackedBlock(position.blockNumber);
-    if (!known) {
-      if (
-        (await chain.block({ blockTag: "finalized" })).number <
-        position.blockNumber
-      )
-        return false;
-    } else if (known.hash !== position.blockHash) {
-      return false;
-    }
+    if (known && known.hash !== position.blockHash) return false;
     return (
       (await chain.block({ blockNumber: position.blockNumber })).hash ===
       position.blockHash
@@ -90,7 +87,7 @@ export function transferService(
     async function confirm(
       result: NonNullable<Awaited<ReturnType<typeof evidence>>>,
     ) {
-      if (!(await tracked(result))) return false;
+      if (!(await tracked(result))) return;
       const confirmed =
         result.status === "success" && result.logIndex !== undefined;
       await store.update(
@@ -105,7 +102,6 @@ export function transferService(
         },
         executionEvidence(result),
       );
-      return true;
     }
 
     // 最新状態を取得
@@ -116,11 +112,8 @@ export function transferService(
       return confirm(receipt);
 
     const reverted =
-      receipt?.matches &&
-      receipt.status === "reverted" &&
-      (await tracked(receipt))
-        ? receipt
-        : undefined;
+      receipt?.matches && receipt.status === "reverted" ? receipt : undefined;
+    if (reverted && !(await tracked(reverted))) return;
     const failedPosition = reverted
       ? {
           blockNumber: reverted.blockNumber,
@@ -134,7 +127,7 @@ export function transferService(
         { ...failedPosition, status: "failed" },
         executionEvidence(reverted),
       );
-      return true;
+      return;
     }
 
     const state = await chain.finalizedRequest(request, row.forwardFirstBlock);
@@ -143,13 +136,13 @@ export function transferService(
         state.hash === receipt?.transactionHash
           ? receipt
           : await evidence(state.hash);
-      if (!actual || actual.blockHash !== state.blockHash) return false;
+      if (!actual || actual.blockHash !== state.blockHash) return;
       if (actual.matches && actual.executed && actual.status === "success")
         return confirm(actual);
       logService(
         "vasp",
         "error",
-        "Finalized Forwarder event was not found in its receipt",
+        "Canonical Forwarder event was not found in its receipt",
         null,
         {
           id: row.id,
@@ -157,9 +150,10 @@ export function transferService(
           blockHash: state.blockHash,
         },
       );
-      return false;
+      return;
     }
     if (state?.status === "expired") {
+      if (!(await tracked(state))) return;
       await store.update(row, {
         status: "failed",
         errorCode:
@@ -169,9 +163,9 @@ export function transferService(
             : "FORWARD_REQUEST_EXPIRED"),
         ...failedPosition,
       });
-      return true;
+      return;
     }
-    return false;
+    return "open";
   }
 
   /** 送金レコードのステータスに応じて送金処理を次の段階に進める関数 */
@@ -258,9 +252,11 @@ export function transferService(
     let result: Awaited<ReturnType<Sequencer["forward"]>> | undefined = !fresh
       ? await sequencer.find(requested, initial)
       : undefined;
-    if (!result && !fresh && (await resolveInclusion(row))) return;
-    // gateway に送信 (services/gateway/src/index.ts の /v1/relayes)
-    result ??= await sequencer.forward(requested, row.id);
+    if (!result && !fresh && (await resolveInclusion(row)) !== "open") return;
+    if (!result) {
+      await checkedTip();
+      result = await sequencer.forward(requested, row.id);
+    }
     if (result.status === "unavailable") return;
     if (result.status === "rejected" && !result.receipt) {
       await store.update(row, { status: "failed", errorCode: result.code });
@@ -283,16 +279,28 @@ export function transferService(
         .catch(() => {});
   }
 
-  async function track() {
-    const latest = await chain.block({ blockTag: "finalized" });
+  async function checkedTip() {
     const checkpoint = await store.trackedTip();
-    if (
-      checkpoint &&
-      (checkpoint.number > latest.number ||
-        (checkpoint.number === latest.number &&
-          checkpoint.hash !== latest.hash))
-    )
-      throw new Error("Sequencer tip conflicts with finalized transfers");
+    const latest = await chain.block({ blockTag: settlement.blockTag });
+    if (checkpoint) {
+      const canonical =
+        checkpoint.number === latest.number
+          ? latest
+          : checkpoint.number < latest.number
+            ? await chain.block({ blockNumber: checkpoint.number })
+            : undefined;
+      if (canonical?.hash !== checkpoint.hash)
+        throw new ServiceError(
+          "SETTLEMENT_HISTORY_CONFLICT",
+          "Sequencer tip conflicts with settled transfers",
+          503,
+        );
+    }
+    return { latest, checkpoint };
+  }
+
+  async function track() {
+    const { latest, checkpoint } = await checkedTip();
     const base = checkpoint?.number ?? chain.startBlock - 1n;
     const maximum = base + 32n;
     const end = latest.number < maximum ? latest.number : maximum;
@@ -304,7 +312,10 @@ export function transferService(
           : await chain.block({ blockNumber: number });
       if (parent && block.parentHash !== parent)
         throw new Error("L2 changed while scanning transfers");
-      await store.saveBlock(block, await chain.events(block.hash));
+      const events = await chain.events(block.hash);
+      if ((await chain.block({ blockNumber: number })).hash !== block.hash)
+        throw new Error("L2 changed while reading transfer events");
+      await store.saveBlock(block, events);
       parent = block.hash;
     }
     await store.prune(end);
@@ -361,14 +372,7 @@ export function transferService(
   }
 
   async function sweep(signal: AbortSignal) {
-    try {
-      await track();
-    } catch (error) {
-      if (!signal.aborted)
-        logService("vasp", "error", "Transfer scan did not advance", null, {
-          errorName: error instanceof Error ? error.name : "Error",
-        });
-    }
+    await track();
 
     const pending = await store.pending(cursor, batchSize);
     cursor = pending.length === batchSize ? pending.at(-1)?.id : undefined;
@@ -424,7 +428,7 @@ export function transferService(
         beneficiaryName?: Transfer["beneficiaryName"];
       },
     ) {
-      // 実行
+      await checkedTip();
       const row = await store.create(id, {
         ...command,
         token: chain.tokens[command.symbol],

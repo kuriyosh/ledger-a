@@ -30,7 +30,7 @@ type Page = {
 export async function auditIntents(
   app: ReturnType<typeof serviceApp>,
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
-  network: Deployment,
+  network: Pick<Deployment, "chainId" | "relay" | "receiptSigner">,
   env: z.infer<typeof auditorEnv>,
   signal: AbortSignal,
 ) {
@@ -63,14 +63,11 @@ export async function auditIntents(
         "Head rollback or fork",
       );
   }
-  const mark = (id: number, position: number, hash: Hex) =>
-    db.execute(
-      sql`update intent_heads set verified=true where vasp_id=${id} and position=${position} and hash=${hash}`,
-    );
   let book = new IntentBook(network);
   let through = 0;
   const verifiedRejections = new Set<Hex>();
   const accepted = new Map<number, Hex>();
+  const pendingAnchors = new Map<Hex, Hex>();
   async function networkLog() {
     let page = await rpc<Page>(
       "ledgera_getIntentLog",
@@ -79,15 +76,13 @@ export async function auditIntents(
     );
     const head = page.checkpoint;
     assert(head);
+    const proof = { ...head, admitted: page.admitted };
     await verify(
       network.receiptSigner,
-      digest(network, "OpIntentCheckpoint", {
-        ...head,
-        admitted: page.admitted,
-      }),
+      digest(network, "OpIntentCheckpoint", proof),
       head.signature,
     );
-    await observe(0, head.position, head.recordHash, head);
+    await observe(0, head.position, head.recordHash, proof);
     const block = await rpc<{ number: Hex }>(
       "eth_getBlockByHash",
       head.blockHash,
@@ -147,7 +142,9 @@ export async function auditIntents(
             event.proof.blockHash,
             false,
           );
-          assert(anchor && BigInt(anchor.number) <= BigInt(block.number));
+          assert(anchor);
+          if (BigInt(anchor.number) > BigInt(block.number))
+            pendingAnchors.set(event.proof.blockHash, anchor.number);
           const canonical = await rpc<{ hash: Hex }>(
             "eth_getBlockByNumber",
             anchor.number,
@@ -180,7 +177,22 @@ export async function auditIntents(
     }
     assert.equal(newReceipts.size, 0);
     assert.equal(book.head().recordHash, head.recordHash);
-    await mark(0, head.position, head.recordHash);
+    // 拒否・期限切れの根拠は署名済みチェックポイントの L1 確定高より先に進み得る。
+    for (const [hash, number] of pendingAnchors) {
+      if (BigInt(number) > BigInt(block.number)) continue;
+      const canonical = await rpc<{ hash: Hex }>(
+        "eth_getBlockByNumber",
+        number,
+        false,
+      );
+      assert.equal(canonical.hash, hash);
+      pendingAnchors.delete(hash);
+    }
+    if (!pendingAnchors.size)
+      await db.execute(
+        sql`update intent_heads set verified=true, proof=${JSON.stringify(proof)}
+            where vasp_id=0 and position=${head.position} and hash=${head.recordHash}`,
+      );
     return head;
   }
   async function local({ id, url, key }: (typeof bankList)[number]) {
@@ -211,6 +223,18 @@ export async function auditIntents(
         seen.add(intentHash);
         const state = book.get(intent);
         if (state) assert.equal(state.ack.intentHash, intentHash);
+        if (
+          (state?.result?.kind === "rejected" ||
+            state?.result?.kind === "expired") &&
+          pendingAnchors.has(state.result.proof.blockHash)
+        ) {
+          pending.push({
+            requestId: intent.requestId,
+            reason: "L1_FINALITY_PENDING",
+            overdue: false,
+          });
+          continue;
+        }
         if (
           state?.result?.kind === "rejected" &&
           !verifiedRejections.has(intentHash)
@@ -318,6 +342,7 @@ export async function auditIntents(
         });
     } catch {
       summary = { status: "unverified" };
+      pendingAnchors.clear();
       book = new IntentBook(network);
       accepted.clear();
       verifiedRejections.clear();
