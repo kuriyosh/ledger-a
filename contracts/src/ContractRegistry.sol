@@ -6,10 +6,10 @@ import {IAmlChecker} from "./interfaces/IAmlChecker.sol";
 
 contract ContractRegistry {
     enum Kind {
-        NONE,
-        MANAGED_CURRENCY,
-        EXTERNAL_CURRENCY,
-        APPLICATION
+        NONE, // 未登録。利用停止は種別を変えずに active = false で表す。
+        MANAGED_CURRENCY, // 管理通貨（JPYLA・USDLA）。両替時は事前承認に基づき transferFrom で引き落とす。
+        EXTERNAL_CURRENCY, // 外部通貨（Mock USDC）。両替時は支払人の署名を使い receiveWithAuthorization で受け取る。
+        APPLICATION // 業務コントラクト（ExchangeExecutor など）。代理送信の宛先にできるが、両替ペアには含められない。
     }
 
     struct ContractInfo {
