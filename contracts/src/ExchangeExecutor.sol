@@ -65,6 +65,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
         registry = market_.registry();
     }
 
+    // 外部通貨の支払承認を別の注文に流用できないよう、注文ハッシュを承認の nonce にも使う。
     function hashOrder(Order calldata order) public view returns (bytes32) {
         return keccak256(abi.encode(block.chainid, address(this), order));
     }
@@ -83,6 +84,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
         return registry.kindOf(account) == AccountKind.CUSTOMER;
     }
 
+    // 見積もり後にレートや在庫口座が変わり得るため、決済直前に署名済みの条件と照合する。
     function _execute(Order calldata o, bytes calldata authorization) private {
         bytes32 digest = hashOrder(o);
         if (
@@ -103,6 +105,7 @@ contract ExchangeExecutor is ERC2771Context, ReentrancyGuardTransient {
         _settle(o, amountIn, amountOut, digest, authorization);
     }
 
+    // 送金が成功しても手数料などで着金額が不足し得るため、受取人の残高差で判定する。
     function _settle(
         Order calldata o,
         uint256 amountIn,

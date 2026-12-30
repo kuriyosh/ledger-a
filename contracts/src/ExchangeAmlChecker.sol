@@ -12,6 +12,7 @@ contract ExchangeAmlChecker is IAmlChecker {
         registry = registry_;
     }
 
+    // Executor がトークンを直接呼ぶため、在庫口座も注文の段階で検査する。
     function check(address signer, address, bytes calldata data) external view returns (bool) {
         if (data.length < 4) return false;
         bytes4 selector = bytes4(data[:4]);

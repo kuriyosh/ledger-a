@@ -52,6 +52,7 @@ contract ExchangeRegistry is ERC2771Context {
         }
     }
 
+    // 通貨の停止後も交換条件を無効にできるよう、有効にする条件だけ通貨ペアを検査する。
     function setTerms(Offer[] calldata offers) external {
         address inventory = _msgSender();
         uint32 id = registry.vaspOf(inventory);
@@ -75,6 +76,7 @@ contract ExchangeRegistry is ERC2771Context {
         return _terms[id][tokenIn][tokenOut];
     }
 
+    // 端数による徴収不足や過払いを防ぐため、支払額は切り上げ、受取額は切り捨てる。
     function quote(uint32 id, address tokenIn, address tokenOut, bool exactOutput, uint256 amount)
         external
         view

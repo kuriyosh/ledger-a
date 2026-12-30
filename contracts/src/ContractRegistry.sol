@@ -30,6 +30,7 @@ contract ContractRegistry {
         registry = registry_;
     }
 
+    // Checker の差し替えは署名済みの未執行依頼にも適用される。
     function setContract(address target, Kind kind, IAmlChecker checker, bool active) external {
         if (msg.sender != registry.consortium()) revert IKycRegistry.NotConsortium(msg.sender);
         if (kind == Kind.NONE || target.code.length == 0) revert InvalidContract(target);
@@ -46,6 +47,7 @@ contract ContractRegistry {
         return info.kind;
     }
 
+    // 片方の通貨を停止すると、登録済みの交換条件も使えなくなる。
     function requirePair(address tokenIn, address tokenOut) external view returns (Kind input) {
         if (tokenIn == tokenOut) revert InvalidCurrency(tokenIn);
         input = currencyKind(tokenIn);

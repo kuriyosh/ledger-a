@@ -14,6 +14,7 @@ contract TokenAmlChecker is IAmlChecker {
         executor = executor_;
     }
 
+    // transferFrom の署名者は引落元とは限らないため、残高が動く両口座を検査する。
     function check(address signer, address, bytes calldata data) external view returns (bool) {
         if (data.length < 4) return false;
         bytes4 selector = bytes4(data[:4]);

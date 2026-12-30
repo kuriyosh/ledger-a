@@ -14,6 +14,7 @@ contract RegistryAmlChecker is IAmlChecker {
         market = market_;
     }
 
+    // 交換条件には自己勘定の鍵で署名するため、口座管理とは異なる資格が必要になる。
     function check(address signer, address target, bytes calldata data) external view returns (bool) {
         if (data.length < 4) return false;
         bytes4 selector = bytes4(data[:4]);

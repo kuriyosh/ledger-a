@@ -57,6 +57,7 @@ contract LedgerForwarder is EIP712 {
         if (msg.sender != gateway) revert UnauthorizedGateway();
     }
 
+    // EIP-712 のドメインで別チェーンや別の Forwarder への署名の流用を防ぐ。
     function hashRequest(ForwardRequestData calldata request) public view returns (bytes32) {
         return _hashTypedDataV4(
             keccak256(
@@ -75,9 +76,11 @@ contract LedgerForwarder is EIP712 {
         );
     }
 
+    // ERC-2771 では宛先が信頼する Forwarder からの呼び出しでしか署名者を復元できない。
     function _checker(address target) private view returns (IAmlChecker) {
         (, IAmlChecker checker, bool active) = contractRegistry.contracts(target);
         if (!active) return IAmlChecker(address(0));
+        // 宛先が照会に対応していなくても verify が revert しないようにする。
         (bool ok, bytes memory result) =
             target.staticcall(abi.encodeCall(ERC2771Context.isTrustedForwarder, (address(this))));
         if (!ok || result.length < 32 || abi.decode(result, (uint256)) != 1) return IAmlChecker(address(0));
@@ -92,6 +95,7 @@ contract LedgerForwarder is EIP712 {
         return ok && result.length == 32 && abi.decode(result, (uint256)) == 1;
     }
 
+    // 遮断後も未執行の依頼を取り消せるよう、キャンセルには口座の有効性を求めない。
     function _eligible(ForwardRequestData calldata request) private view returns (bool) {
         if (request.to == address(0)) {
             return request.gas == 0 && request.data.length == 0
@@ -105,6 +109,7 @@ contract LedgerForwarder is EIP712 {
         return err == ECDSA.RecoverError.NoError && signer == request.from;
     }
 
+    // 事前検証後に口座状態や Checker が変わり得るため、検証に通っても実行は保証されない。
     function verify(ForwardRequestData calldata request) external view returns (bool) {
         return request.value == 0 && request.requestId != 0 && request.deadline >= block.timestamp
             && request.prevChainHash == chainHashes[request.from] && _eligible(request)
@@ -112,16 +117,18 @@ contract LedgerForwarder is EIP712 {
             && (request.to == address(0) || _approved(_checker(request.to), request));
     }
 
+    // 同じ依頼の再実行を防ぐため、宛先を呼び出す前にハッシュを進める。
     function _advance(ForwardRequestData calldata request, bytes32 digest) private {
         if (request.value != 0 || request.requestId == 0) revert InvalidRequest();
         if (request.deadline < block.timestamp) revert ExpiredRequest(request.deadline);
         if (!_eligible(request)) revert SignerNotAllowed(request.from); // kyc ステータスチェック
         bytes32 expected = chainHashes[request.from];
-        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash); // チェーンハッシュの更新
+        if (request.prevChainHash != expected) revert InvalidChainHash(expected, request.prevChainHash);
         if (!_signed(request, digest)) revert InvalidSignature(); // 署名の正当性
         chainHashes[request.from] = digest;
     }
 
+    // 一括実行では先行操作で検査条件が変わり得るため、各操作の直前に Checker を呼ぶ。
     function _call(ForwardRequestData calldata request) private {
         IAmlChecker checker = _checker(request.to);
         if (address(checker) == address(0)) revert UntrustedTarget(request.to);
@@ -147,20 +154,22 @@ contract LedgerForwarder is EIP712 {
         emit ChainHashUpdated(request.from, request.prevChainHash, request.requestId, chainHashes[request.from]);
     }
 
+    // 宛先ゼロのキャンセルは、資産を動かさずに同じ直前ハッシュの依頼を無効にする。
     function execute(ForwardRequestData calldata request) external {
         _requireGateway(); // gateway からのアクセスのみ許可
         _advance(request, hashRequest(request));
-        // The zero target is reserved for a signed, asset-free invalidation.
         if (request.to != address(0)) _call(request);
         _emit(request);
     }
 
+    // 操作の抜き取りや並べ替えを防ぐため、各署名者が順序を含めた全件に署名する。
     function hashBatch(ForwardRequestData[] calldata requests, address signer) public view returns (bytes32) {
         bytes32[] memory digests = new bytes32[](requests.length);
         for (uint256 i; i < requests.length; ++i) digests[i] = hashRequest(requests[i]);
         return _hashTypedDataV4(keccak256(abi.encode(BATCH_TYPEHASH, signer, keccak256(abi.encodePacked(digests)))));
     }
 
+    // 同じ署名者の操作が複数あっても、一括署名は取引連鎖の 1 件として扱う。
     function executeAll(ForwardRequestData[] calldata requests) external {
         _requireGateway();
         if (requests.length < 2 || requests.length > 4) revert InvalidRequest();

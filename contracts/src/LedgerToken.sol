@@ -58,6 +58,7 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         _burn(account, amount);
     }
 
+    // 遮断済みの口座からも資産を回収できるよう、保有資格は移転先だけに求める。
     function forcedTransfer(address from, address to, uint256 amount) external onlyAgent returns (bool) {
         _forcedTransfer = true;
         _transfer(from, to, amount);
@@ -128,6 +129,7 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         return "1";
     }
 
+    // 通常移転の保有資格は Checker に任せるため、直接呼び出しでは検査されない。
     function _update(address from, address to, uint256 amount) internal override {
         if (from == address(0)) {
             _requireHolder(to);
@@ -159,6 +161,7 @@ contract LedgerToken is ERC20, ERC2771Context, Ownable, Pausable {
         if (!_registry.isHolder(account)) revert AccountNotEligible(account);
     }
 
+    // 焼却や強制移転の後に凍結額が残高を超えると、利用可能残高の計算でアンダーフローする。
     function _releaseFrozenShortfall(address account, uint256 amount) private {
         uint256 balance = balanceOf(account);
         if (balance < amount) revert ERC20InsufficientBalance(account, balance, amount);
